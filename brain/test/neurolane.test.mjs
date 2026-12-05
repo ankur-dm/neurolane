@@ -48,6 +48,19 @@ test('a prompt fires the code neuron that owns the concept', () => {
   assert.match(s.neurolane('ignite', '--files', 'src/server/validators/signup.ts', '--dry'), /be\.signup-validator/);
 });
 
+test('fired, impact, pack and read show where the code lives', () => {
+  const s = sandbox(); seed(s);
+  s.neurolane('update', 'be.signup-validator', '--refs', 'src/server/routes/signup.ts#L10,https://example.com/spec');
+  const code = /code: src\/server\/validators\/\*\*, src\/server\/routes\/signup\.ts(?!#)/;
+  const fired = s.neurolane('ignite', '--text', 'Change the validation on signup', '--dry');
+  assert.match(fired, code);
+  assert.match(fired, /extend the files under `code:`/);
+  assert.doesNotMatch(fired, /example\.com/, 'urls are not code locations');
+  assert.match(s.neurolane('impact', 'concept.validation'), code);
+  assert.match(s.neurolane('pack', 'story.signup'), code);
+  assert.match(s.neurolane('read', 'be.signup-validator'), code);
+});
+
 test('short-term memory suppresses repeats', () => {
   const s = sandbox(); seed(s);
   s.neurolane('ignite', '--text', 'signup validation');

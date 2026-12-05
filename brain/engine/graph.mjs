@@ -19,6 +19,23 @@ export function parseWeighted(raw, dflt = 1) {
   return m ? { term: m[1].trim(), weight: Number(m[2]) } : { term: String(raw).trim(), weight: dflt };
 }
 
+// Where a neuron's code lives today: its path receptors, then its refs, without weights or
+// duplicates. Shown wherever a neuron is shown, so agents open and extend these files
+// instead of creating new ones.
+export function codeOf(n, max = 5) {
+  const seen = new Set();
+  for (const raw of [...(n.receptors?.paths || []), ...(n.refs || [])]) {
+    const p = parseWeighted(raw, 1).term.split('#')[0];
+    if (p && !/^[a-z]+:\/\//i.test(p)) seen.add(p);
+  }
+  const all = [...seen];
+  return all.length > max ? [...all.slice(0, max), `+${all.length - max} more`] : all;
+}
+export const codeLine = (n, pad = '') => {
+  const c = codeOf(n);
+  return c.length ? `${pad}code: ${c.join(', ')}` : '';
+};
+
 // ---------- index ----------
 function lite(n) {
   return {
@@ -195,6 +212,8 @@ export function readNode(brain, id, tier = 'summary') {
   const out = [`${n.title || n.id}  (${n.id}, ${n.kind}, ${n.lifecycle}${n.status ? `, ${n.status}` : ''}${n.lane ? `, lane ${n.lane}` : ''})`];
   if (n.summary) out.push(`Summary: ${n.summary}`);
   if (n.on_fire) out.push(`Current state: ${n.on_fire}`);
+  const code = codeLine(n);
+  if (code) out.push(`${code} (extend these before adding files)`);
   if (tier === 'digest') {
     const dg = section(n.body, 'Digest');
     if (dg) out.push('', dg);
@@ -244,6 +263,8 @@ export function impact(brain, idx, id, opts = {}) {
     out.push(`- ${k} (${n.kind}) charge ${v.charge.toFixed(2)}${mig}: ${n.summary || n.title}`);
     out.push(`    why: ${v.why}`);
     if (n.on_fire) out.push(`    now: ${n.on_fire}`);
+    const code = codeLine(n, '    ');
+    if (code) out.push(code);
   }
   return out.join('\n');
 }
@@ -269,7 +290,7 @@ export function pack(brain, idx, id, { budget = 4000 } = {}) {
   const lines = [];
   for (const [k, v] of ranked) {
     const o = idx.nodes[k];
-    const l = `- ${k} (${o.kind}, ${v.charge.toFixed(2)}): ${o.summary || o.title}${o.on_fire ? ` | now: ${o.on_fire}` : ''}`;
+    const l = `- ${k} (${o.kind}, ${v.charge.toFixed(2)}): ${o.summary || o.title}${o.on_fire ? ` | now: ${o.on_fire}` : ''}${codeOf(o).length ? ` | code: ${codeOf(o).join(', ')}` : ''}`;
     if (used + approxTokens(lines.join('\n') + l) + 20 > budget) break;
     lines.push(l);
   }
