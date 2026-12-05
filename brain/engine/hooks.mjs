@@ -1,5 +1,5 @@
 // Claude Code hook handlers. Wired in .claude/settings.json; they read the hook
-// JSON on stdin and never need a server.
+// JSON on stdin and never need a server. Agents without hooks call `gate` and `ignite` directly.
 import path from 'node:path';
 import { globMatch } from './store.mjs';
 import { ignite, formatIgnition } from './ignite.mjs';
@@ -40,18 +40,24 @@ export async function onPrompt(brain) {
   emit('UserPromptSubmit', parts.join('\n\n'));
 }
 
-// PreToolUse (Edit/Write/MultiEdit/NotebookEdit): block code edits until a lane is open.
-export async function onPreEdit(brain) {
-  const input = await readStdin();
+// The change-lane gate, shared by the pre-edit hook and the `gate <path>` command
+// (which agents without hooks run themselves). Returns 0 to allow, 2 to block.
+export function gate(brain, file) {
   if (!brain.exists() || process.env.NEUROLANE_GATE === 'off') return 0;
   if (!brain.schema.lanes.required_for_code_edits) return 0;
-  const rel = relPath(brain, input.tool_input?.file_path || input.tool_input?.notebook_path);
+  const rel = relPath(brain, file);
   if (!rel || isExempt(brain, rel)) return 0;
   if (currentLane(brain)) return 0;
   process.stderr.write(`Blocked by the brain's change-lane protocol: no open lane on branch ${brain.branch()}.\n`
     + `Before editing ${rel}: 1) validate the ask: node brain/neurolane.mjs ignite --text "<ask>" 2) node brain/neurolane.mjs lane open --ask "<ask>" `
     + `3) add provisional neurons/synapses for what changes (neurolane add / neurolane link) and mark replaced ones (neurolane lane remove <id>). Then retry the edit.\n`);
   return 2;
+}
+
+// PreToolUse (Edit/Write/MultiEdit/NotebookEdit): block code edits until a lane is open.
+export async function onPreEdit(brain) {
+  const input = await readStdin();
+  return gate(brain, input.tool_input?.file_path || input.tool_input?.notebook_path);
 }
 
 // PostToolUse: fire neurons that own the edited file and record it in the lane.

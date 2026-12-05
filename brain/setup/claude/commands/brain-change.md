@@ -2,7 +2,7 @@
 description: Run the change-lane protocol for a requested change before touching code
 argument-hint: <what should change>
 ---
-Change request: "$ARGUMENTS". Follow the protocol in CLAUDE.md section 2 exactly.
+Change request: "$ARGUMENTS". Follow section 2 of the neurolane protocol (in CLAUDE.md, AGENTS.md or GEMINI.md) exactly.
 
 1. Validate: `node brain/neurolane.mjs ignite --text "$ARGUMENTS" --dry`, then `impact <id>` for the strongest neurons. Summarise for the user in a few lines: what it touches, feasibility, bottlenecks, migration, open questions. Stop and ask if something blocks.
 2. `node brain/neurolane.mjs lane open --ask "$ARGUMENTS"`.

@@ -17,3 +17,17 @@ jobs:
       - run: git config --global user.email ci@example.com && git config --global user.name ci
       - run: npm test
       - run: node brain/neurolane.mjs check
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Build the release archives (checks versions and changelog)
+        run: npm run build
+      - uses: actions/upload-artifact@v4
+        with:
+          name: neurolane-dist
+          path: dist/
+          retention-days: 7

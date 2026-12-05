@@ -1,0 +1,16 @@
+name: claude-project-thread-75qvhn
+branch: claude/project-thread-75qvhn
+status: open
+opened: 2026-12-05
+ask: "Add proper versioning so people can install stable versions of neurolane and its /brain-* skills: semver, changelog, tagged GitHub releases with packaged archives, and a CI build/release pipeline."
+validation:
+  fired: []
+nodes: [impl-infra.release, concept.any-agent]
+links:
+  - "impl-infra.release|depends_on|impl-be.cli"
+  - "impl-infra.release|depends_on|impl-be.skills"
+  - "impl-be.skills|depends_on|impl-be.cli"
+  - "concept.any-agent|about|impl-be.skills"
+  - "concept.any-agent|about|impl-be.cli"
+removals: []
+files: []

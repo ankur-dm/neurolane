@@ -50,7 +50,7 @@ export const DEFAULT_SCHEMA = {
   },
   lanes: {
     required_for_code_edits: true,
-    exempt_paths: ['brain/**', '.claude/**', 'CLAUDE.md', '**/*.md', '.gitignore'],
+    exempt_paths: ['brain/**', '.claude/**', '.agents/**', '.gemini/**', '.github/skills/**', '**/*.md', '.gitignore'],
     stale_after_days: 30,
   },
   summary_words: { summary: 40, digest: 250, on_fire: 60 },

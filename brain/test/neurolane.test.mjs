@@ -122,6 +122,44 @@ test('check flags missing refs and rollup tracks stale parents', () => {
   assert.match(s.read('be.signup-validator'), /v2: add ref/);
 });
 
+test('version matches package.json and the changelog has its section', () => {
+  const repo = path.dirname(SRC);
+  const pkg = JSON.parse(fs.readFileSync(path.join(repo, 'package.json'), 'utf8')).version;
+  const s = sandbox();
+  assert.equal(s.neurolane('version').trim(), pkg);
+  assert.equal(s.neurolane('--version').trim(), pkg);
+  assert.match(fs.readFileSync(path.join(repo, 'CHANGELOG.md'), 'utf8'), new RegExp(`^## \\[${pkg.replace(/\./g, '\\.')}\\] - \\d{4}-\\d{2}-\\d{2}$`, 'm'));
+});
+
+test('install wires every agent platform and is idempotent', () => {
+  const s = sandbox(); seed(s);
+  fs.writeFileSync(path.join(s.dir, 'AGENTS.md'), '# Our own rules\n');
+  s.neurolane('install', '--target', 'all');
+  const out = s.neurolane('install', '--target', 'all');
+  assert.match(out, /AGENTS\.md updated/);
+  const agents = fs.readFileSync(path.join(s.dir, 'AGENTS.md'), 'utf8');
+  assert.match(agents, /^# Our own rules\n/, 'keeps what was there');
+  assert.equal(agents.match(/neurolane:begin/g).length, 1, 'one managed block after two installs');
+  for (const f of ['CLAUDE.md', 'GEMINI.md']) assert.match(fs.readFileSync(path.join(s.dir, f), 'utf8'), /change lane \(mandatory\)/);
+  for (const d of ['.agents/skills', '.gemini/skills', '.github/skills']) {
+    const skill = fs.readFileSync(path.join(s.dir, d, 'brain-change/SKILL.md'), 'utf8');
+    assert.match(skill, /^---\nname: brain-change\ndescription: ".+"\n/);
+    assert.doesNotMatch(skill, /\$ARGUMENTS/);
+  }
+  assert.ok(fs.existsSync(path.join(s.dir, '.claude/commands/brain-map.md')));
+  assert.equal(JSON.parse(fs.readFileSync(path.join(s.dir, '.claude/settings.json'), 'utf8')).hooks.PreToolUse.length, 1);
+  assert.throws(() => s.neurolane('install', '--target', 'nope'), /Unknown install target/);
+});
+
+test('gate blocks code edits for agents without hooks', () => {
+  const s = sandbox(); seed(s);
+  const run = (p) => spawnSync('node', ['brain/neurolane.mjs', 'gate', p], { cwd: s.dir, encoding: 'utf8' });
+  assert.equal(run('src/app.ts').status, 2);
+  assert.equal(run('docs/notes.md').status, 0, 'docs are exempt');
+  s.neurolane('lane', 'open', '--ask', 'change signup');
+  assert.equal(run('src/app.ts').status, 0);
+});
+
 test('queries stay small and the viewer renders', () => {
   const s = sandbox(); seed(s);
   assert.match(s.neurolane('expand', 'domain.accounts', '--depth', '2'), /be\.signup-validator/);
