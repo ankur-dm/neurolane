@@ -1,6 +1,6 @@
 name: claude-project-thread-jchnhq
 branch: claude/project-thread-jchnhq
-status: open
+status: promoted
 opened: 2026-12-05
 ask: Users report agents create new files instead of extending existing ones and ignore the repo structure. Make the brain surface where code lives and make the protocol and skills extend existing files before adding new ones.
 validation:
@@ -23,3 +23,5 @@ removals: []
 files: []
 asks:
   - "Full fix, warn mode: a layout command that records the repo's folder layout, naming and test placement as a brain facet, and a warning when an edit creates a file no neuron covers, naming existing owners and siblings to extend."
+merged: 2026-12-06
+promoted: 2026-12-06
