@@ -1,6 +1,6 @@
 name: claude-project-thread-vt1ftd
 branch: claude/project-thread-vt1ftd
-status: open
+status: promoted
 opened: 2026-12-06
 ask: "Rewrite the README in simple English: explain what neurolane is and what has been built (releases and install for any agent v0.1.0, extend-first and repo layout v0.2.0, parallel lanes v0.3.0, ecosystem plugs and sockets alpha in PR 7), with Mermaid design diagrams"
 validation:
@@ -31,3 +31,5 @@ links: []
 removals: []
 files: []
 updates: [impl-infra.release]
+merged: 2026-12-06
+promoted: 2026-12-06

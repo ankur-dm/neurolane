@@ -4,6 +4,12 @@ All notable changes to neurolane are recorded here. The format follows [Keep a C
 
 ## [Unreleased]
 
+## [0.4.1] - 2026-12-06
+
+### Changed
+
+- The README is rewritten in simple English, with diagrams of the design and a section per release (v0.1.0 to v0.4.0) on the problem it solves and how it works.
+
 ## [0.4.0] - 2026-12-06
 
 ### Added
@@ -66,7 +72,8 @@ First tagged release.
 - `version` (also `--version`) prints the installed release.
 - Versioned releases: `scripts/release/bump.mjs` and `scripts/release/build.mjs`, and a GitHub Actions workflow that publishes `.tar.gz` and `.zip` archives with `SHA256SUMS` as soon as a new version lands on main (or a `vX.Y.Z` tag is pushed).
 
-[Unreleased]: https://github.com/ankur-dm/neurolane/compare/v0.4.0...HEAD
+[Unreleased]: https://github.com/ankur-dm/neurolane/compare/v0.4.1...HEAD
+[0.4.1]: https://github.com/ankur-dm/neurolane/compare/v0.4.0...v0.4.1
 [0.4.0]: https://github.com/ankur-dm/neurolane/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/ankur-dm/neurolane/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/ankur-dm/neurolane/compare/v0.1.0...v0.2.0
