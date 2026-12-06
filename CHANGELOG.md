@@ -12,10 +12,13 @@ All notable changes to neurolane are recorded here. The format follows [Keep a C
 - `lane open --connection "<id>"` scopes a lane to one plug-to-socket connection; parallel lanes on the same connection or socket are reported to each other.
 - Fired neurons that own a socket or plug end with an `edges:` line; lanes that change them list those edges for review in `lane status` and `check` until edited or confirmed with `eco ok`. Edits to an edge's code and asks about clients, limits or config get a one-line `[eco]` pointer.
 - The `brain-eco` skill maps a service's ecosystem, asking the user first which discovery sources to use (code, connectors such as GitHub or Slack, a local scan).
+- `eco update <id>` and `eco remove <id>` change or delete one entry; inside a lane, `lane drop` restores the old file.
+- `plug_base` / `socket_base` in `service.yaml` (and `--base` per entry) for clients whose baseURL ends in a prefix such as `/api`; `external` plugs (`saas`, `db`, `cache`, `file` by default) are listed apart instead of as dangling; optional reads (`field?`) and `contract.any_of` groups; `--retries 3:exponential:429`.
 - YAML reader: inline maps (`{a: b}`), nested inline lists and trailing `# comments`.
 
 ### Fixed
 
+- From a first trial on a three-app system: client path params (`${id}`, `$id`, `#{id}`, `{{id}}`) and full URLs now normalise; `--fields` keeps `enum(A,B)` and `map<K,V>` whole; folder paths in `--paths` cover their files; plug-only services get a real fingerprint; `eco connections` shows reasons, dangling, open and external entries; shared-limit notes say whether a limit is keyed per user or per IP; `edges:` counts known clients and says so; `eco check` warns about plugs that still hold template text or lack a base.
 - `lane status` prints "Temporary synapses: none" with its space again.
 
 ## [0.3.0] - 2026-12-06

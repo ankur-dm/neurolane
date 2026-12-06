@@ -370,7 +370,7 @@ test('eco: the brain stays small but points at edges, and lanes must review edge
   const s = ecoSandbox();
   // Ignite never loads the ecosystem, only names the edges of a fired neuron.
   const fired = s.neurolane('ignite', '--text', 'change the orders checkout route', '--dry');
-  assert.match(fired, /be\.orders-route[\s\S]*edges: socket orders-create \(1 client\(s\)\)/);
+  assert.match(fired, /be\.orders-route[\s\S]*edges: socket orders-create \(1 known client\(s\)\)/);
   assert.doesNotMatch(fired, /cart_id/);
   // A prompt about clients gets a one-line pointer, not the ecosystem.
   const p = s.hook('prompt', { prompt: 'which clients call the orders endpoint?' });
@@ -426,4 +426,51 @@ test('eco: local discovery finds other services and specs, only in the folders n
   assert.match(out, /Added 1 peer/);
   assert.match(fs.readFileSync(path.join(s.dir, 'brain/ecosystem/service.yaml'), 'utf8'), /discovery:\n  local:/);
   assert.match(s.neurolane('eco', 'join'), /orders-api\s+-> payments-service/);
+});
+
+test('eco: fixes from the first real trial (client path params, base paths, enums, optional reads, externals)', () => {
+  // Client-side interpolation and full URLs normalise like server params.
+  assert.equal(eco.normSig('http POST /api/advisor/signals/${id}/dismiss'), 'http POST /api/advisor/signals/{}/dismiss');
+  assert.equal(eco.normSig('http GET /api/goals/$goalId/page'), 'http GET /api/goals/{}/page');
+  assert.equal(eco.normSig('http GET https://api.example.com/api/users/me'), 'http GET /api/users/me');
+  assert.equal(eco.normSig('http POST /auth/login', '/api'), 'http POST /api/auth/login');
+  assert.equal(eco.normSig('http POST /api/auth/login', '/api'), 'http POST /api/auth/login');
+  assert.deepEqual(eco.parseFieldList('type:enum(INCOME,EXPENSE)!,tags:list<string>,meta:map<string,int>'), { type: 'enum(INCOME,EXPENSE)!', tags: 'list<string>', meta: 'map<string,int>' });
+  const server = { service: 'be', socket_base: '/api', ops: {}, sockets: [
+    { id: 'tx', direction: 'socket', signature: 'http POST /transactions', contract: { version: '1.0.0', request: { amount: 'number!', originalAmount: 'number!', note: 'string' }, any_of: [['amount', 'originalAmount']], response: { id: 'string!' } }, limits: ['default'] },
+  ], plugs: [{ id: 'db', direction: 'plug', signature: 'db mongodb expense' }] };
+  server.ops.limits = { limits: { default: { rate: '300/min per user' } } };
+  const web = { service: 'web', plug_base: '/api', ops: {}, sockets: [], plugs: [{ id: 'tx', direction: 'plug', signature: 'http POST /transactions', sends: { amount: 'number!' }, reads: { id: 'string!', data: 'any?' } }] };
+  const app = { service: 'app', ops: {}, sockets: [], plugs: [{ id: 'tx', direction: 'plug', signature: 'http POST /api/transactions', sends: { note: 'string' } }] };
+  const j = eco.join([server, web, app]);
+  const v = Object.fromEntries(j.pairs.map((p) => [p.from.service, p]));
+  assert.equal(v.web.verdict, 'fits');
+  assert.match(v.web.problems[0].text, /optional read data is never returned/);
+  assert.equal(v.app.verdict, 'drift');
+  assert.match(v.app.problems[0].text, /one of amount, originalAmount/);
+  assert.equal(j.dangling.length, 0);
+  assert.deepEqual(j.external.map((e) => e.plug.id), ['db']);
+  const limit = eco.interdeps([server, web, app], j).find((d) => d.kind === 'shared-limit');
+  assert.match(limit.text, /keyed per user/);
+  assert.match(eco.formatConnections(j), /external/);
+});
+
+test('eco: update and remove change only what is given, and lane drop restores them', () => {
+  const s = ecoSandbox();
+  s.git('checkout', '-q', '-b', 'tweak');
+  s.neurolane('lane', 'open', '--ask', 'tweak the orders edges');
+  s.neurolane('eco', 'update', 'orders-create', '--version', '2.4.0', '--fields', 'cart_id:string!,currency:string,coupon:string');
+  const f = path.join(s.dir, 'brain/ecosystem/sockets/orders-create.yaml');
+  const now = parseYaml(fs.readFileSync(f, 'utf8'));
+  assert.equal(now.contract.version, '2.4.0');
+  assert.deepEqual(now.contract.response, { order_id: 'string!' });
+  assert.deepEqual(now.paths, ['src/routes/orders.ts']);
+  s.neurolane('eco', 'remove', 'charge-payment');
+  assert.ok(!fs.existsSync(path.join(s.dir, 'brain/ecosystem/plugs/charge-payment.yaml')));
+  s.neurolane('lane', 'drop', 'tweak');
+  assert.equal(parseYaml(fs.readFileSync(f, 'utf8')).contract.version, '2.3.0');
+  assert.ok(fs.existsSync(path.join(s.dir, 'brain/ecosystem/plugs/charge-payment.yaml')));
+  // A plain folder in --paths covers the files under it.
+  s.neurolane('eco', 'update', 'charge-payment', '--paths', 'src/payments');
+  assert.doesNotMatch(s.neurolane('eco', 'check'), /matches no file/);
 });

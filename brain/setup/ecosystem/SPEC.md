@@ -33,6 +33,8 @@ Every YAML file starts with `format: neurolane-eco/v1`. Unknown fields are kept 
 | --- | --- |
 | `service` | Required. Unique name other services use in `target` and `known_clients`. |
 | `summary`, `owner`, `repo`, `runtime`, `environments` | Optional description. |
+| `plug_base` | Path prefix this service's HTTP plugs leave out, such as a client baseURL ending in `/api`. Added to every plug path that does not already start with it. |
+| `socket_base` | The same for sockets, such as a server context path. |
 | `discovery` | Written by tools: which discovery sources the person approved and when they last ran. |
 
 ## Sockets and plugs
@@ -48,6 +50,8 @@ Socket only:
 | `contract.errors`, `contract.spec` | Error list; pointer to an OpenAPI, protobuf or AsyncAPI definition. |
 | `known_clients` | Services known to plug in, including ones without a brain. |
 | `calls` | Plug ids its handler calls (builds chains). |
+| `contract.any_of` | Groups of request fields where at least one is required, such as `[[amount, originalAmount]]`. |
+| `base` | Overrides `socket_base` for this socket. |
 | `sla` | For example `{p99_ms: 300, availability: 99.9}`. |
 
 Plug only:
@@ -59,14 +63,17 @@ Plug only:
 | `sends` / `reads` | Field maps of what it sends and what it reads back. |
 | `timeout_ms`, `retries` (`{max, backoff}`), `fallback` | Failure handling. |
 | `via` | Socket ids whose handler makes this call (builds chains). |
+| `base` | Overrides `plug_base` for this plug. |
+| `external` | `true` for something that will never have a brain (it is listed as external, not dangling). `saas`, `db`, `cache` and `file` plugs are external by default; set `false` to expect a peer. |
+| `retries.on` | Statuses or errors it retries on, such as `[429, 503]`. |
 
-Field types: `string`, `int`, `number`, `bool`, `enum(a,b)`, `object`, `list<T>`, `any`. `int` fits `number`; an enum fits `string`.
+Field types: `string`, `int`, `number`, `bool`, `enum(a,b)`, `object`, `list<T>`, `map<K,V>`, `any`. `int` fits `number`; an enum fits `string`. A trailing `!` marks a required field. A trailing `?` on a read (name or type) marks an optional read, such as a `x ?? y` fallback: when the socket never returns it, the connection gets a note, not drift.
 
 ## Signatures
 
 `<kind> <address>`. Kinds: `http METHOD /path`, `grpc pkg.Service/Method`, `graphql <operation>`, `ws /path`, `event <bus> <topic>`, `queue <system> <name>`, `webhook <provider> <event>`, `db <engine> <name>`, `cache <engine> <keyspace>`, `cron <name>`, `saas <vendor> <api>`, `file <system> <path>`.
 
-Normalisation: the kind is lowercased. For `http`, the method is uppercased, the query and trailing slash are dropped, and path parameters (`{id}`, `:id`, `<id>`, `*`) become `{}`. For `grpc`, a leading `/` is dropped. For other kinds, the middle words are lowercased and the last word (topic, queue or table name) is kept as written.
+Normalisation: the kind is lowercased. For `http`, a scheme and host are dropped, the method is uppercased, the query and trailing slash are dropped, the service's base is added where missing, and path parameters become `{}`: server forms `{id}`, `:id`, `<id>`, `*`, and client interpolation `${id}`, `$id`, `#{id}`, `{{id}}`. For `grpc`, a leading `/` is dropped. For other kinds, the middle words are lowercased and the last word (topic, queue or table name) is kept as written.
 
 ## Connections and verdicts
 
@@ -79,12 +86,12 @@ A connection's id is `<client>/<plug> -> <service>/<socket>`. Each is judged on 
 | `drift` | A required socket field is missing from `sends`, the plug sends a field the socket does not accept, reads one it does not return, or types disagree. |
 | `auth-mismatch` | The two sides use different auth kinds (`mtls`, `oauth`, `jwt`, `api-key`, `hmac`, `basic`, `iam`, `session`, `none`). |
 
-Plugs with no loaded socket are **dangling**; sockets with no loaded plug are **open**.
+Plugs with no loaded socket are **dangling**, except external ones; sockets with no loaded plug are **open**.
 
 Interdependencies between connections: **shared-contract** (several plugs use one socket), **shared-limit** (clients of a socket share a limit id), **chain** (a socket's handler calls a plug, found through `calls`, `via` or overlapping `paths`; timeouts, retries and the socket's SLA are checked along it), **fan-out** (one socket calls several plugs), **shared-auth** and **shared-config** (several entries use one credential or key).
 
 ## Fingerprint
 
-`card.json` carries `fingerprint`: a hash of every socket's normalised signature, version and field shape. A reader holding an older card can tell the service's sockets changed without comparing them.
+`card.json` carries `fingerprint`: a hash of every socket's and plug's normalised signature, version or range, and field shape. A reader holding an older card can tell the service's sockets changed without comparing them.
 
 A JSON Schema for single socket and plug files is in `eco.schema.json`.

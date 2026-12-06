@@ -30,3 +30,4 @@ files: []
 updates: [impl-be.cli, impl-be.skills, vision]
 asks:
   - "Also: optional discovery that asks the user which sources (connectors, local scan) to use; each plug-to-socket connection isolated as its own lane with interdependencies reported; neuron changes linked to the edges they affect"
+  - "Fix the ecosystem alpha's gaps found in the Dheemoney trial: client path params, base paths, enum fields, optional reads, external plugs, eco update/remove"

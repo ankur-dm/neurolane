@@ -120,7 +120,7 @@ export function dropLane(brain, name) {
   const keep = syn.filter((s) => s.lane !== lane.name);
   syn.length = 0; syn.push(...keep);
   brain.saveSynapses();
-  dropEco(brain, lane.name);
+  dropEco(brain, lane);
   for (const r of lane.removals) {
     const n = brain.get(r.id);
     if (!n) continue;

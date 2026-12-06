@@ -16,7 +16,7 @@ import { writeViewer } from './engine/viewer.mjs';
 import { analyzeLayout, formatLayout, repoFiles, writeLayout, LAYOUT_ID } from './engine/layout.mjs';
 import { VERSION } from './engine/version.mjs';
 import { publishLane, relatedPeers, formatPeers, collectPeers } from './engine/peers.mjs';
-import { loadOwn, initEco, addEco, addPeer, exportCard, checkEco, overviewEco, showEco, impactEco, join, formatJoin, loadPeers, ecoDir, findConnection, formatConnections, showConnection, interdeps, formatInterdeps, markOk, discoverLocal, recordDiscovery, reviewNeeded, formatReview } from './engine/ecosystem.mjs';
+import { loadOwn, initEco, addEco, updateEco, removeEco, addPeer, exportCard, checkEco, overviewEco, showEco, impactEco, join, formatJoin, loadPeers, ecoDir, findConnection, formatConnections, showConnection, interdeps, formatInterdeps, markOk, discoverLocal, recordDiscovery, reviewNeeded, formatReview } from './engine/ecosystem.mjs';
 
 const HELP = `neurolane ${VERSION}: neural knowledge graph for AI agents (no server, files in brain/)
 
@@ -64,10 +64,15 @@ Change lanes (every code change goes through one)
 
 Ecosystem (a service's edges, in brain/ecosystem/; never loaded by ignite)
   eco init --service <name> [--summary S] [--owner O] [--runtime R]
+      [--plug-base /api] [--socket-base /api]   path prefix the code leaves out (baseURL, context path)
   eco add socket|plug <id> --sig "http POST /v1/orders" [--summary S] [--fields a:string!,b:int]
       [--returns x:string] [--version 1.0.0] [--clients a,b] [--target svc] [--expects ^1.2]
       [--auth A] [--limits L] [--config K] [--paths "src/**"] [--owner O] [--source S]
-      [--calls plug,plug] (socket) [--via socket] [--timeout-ms N] [--retries N] (plug)
+      [--calls plug,plug] [--any-of "a,b;c,d"] (socket) [--via socket] [--timeout-ms N]
+      [--retries 3:exponential:429] [--base /api] [--external] (plug). Fields: name:type, "!" required,
+      "?" optional (reads only), enum(A,B) and list<T> allowed.
+  eco update <id> --field value ...     change given fields only (lane drop restores the old file)
+  eco remove <id>                       delete a socket or plug (lane drop restores it)
   eco overview                          sockets, plugs, ops and peers, one line each
   eco show <id> | eco show ops/<devops|config|security|limits>
   eco check                             validate against neurolane-eco/v1
@@ -229,7 +234,7 @@ function eco(brain, [sub, ...args], f) {
   const everything = (names = []) => { const own = loadOwn(brain); const cards = [own, ...peersFor(own, names)]; return { own, cards, j: join(cards) }; };
   switch (sub) {
     case 'init': {
-      const dir = initEco(brain, { service: f.service, summary: f.summary, owner: f.owner, repo: f.repo, runtime: f.runtime });
+      const dir = initEco(brain, { service: f.service, summary: f.summary, owner: f.owner, repo: f.repo, runtime: f.runtime, plugBase: f['plug-base'], socketBase: f['socket-base'] });
       return `Created ${path.relative(process.cwd(), dir)} for ${f.service}. Next: eco add socket|plug <id> --sig "..." for each inbound and outbound integration (the brain-eco skill walks through it, including optional discovery), fill ops/*.yaml, then eco export.`;
     }
     case 'add': {
@@ -238,6 +243,8 @@ function eco(brain, [sub, ...args], f) {
       if (lane) { lane.edges = [...new Set([...(lane.edges || []), `${it.direction}/${it.id}`])]; brain.saveLane(lane); }
       return `Added ${it.direction} ${it.id} (${it.signature})${it.lane ? `, provisional in lane ${it.lane}` : ''}. Link the neuron that owns its code: neurolane update <neuron> --refs eco:${it.direction}/${it.id} (or give both the same --paths). Run eco export when the lane's edges are final.`;
     }
+    case 'update': { const it = updateEco(brain, args[0], f, currentLane(brain)); return `Updated ${it.direction} ${it.id} (${it.signature}).${it.direction === 'socket' ? ' If its shape changed, bump --version too.' : ''}`; }
+    case 'remove': { const key = removeEco(brain, args[0], currentLane(brain)); return `Removed ${key}.${currentLane(brain) ? ' lane drop restores it.' : ''}`; }
     case 'overview': case undefined: return overviewEco(loadOwn(brain));
     case 'show': return showEco(loadOwn(brain), args[0]);
     case 'export': { const { file, card } = exportCard(brain); return `Wrote ${path.relative(process.cwd(), file)}: ${card.sockets.length} socket(s), ${card.plugs.length} plug(s), fingerprint ${card.fingerprint}.`; }
@@ -286,7 +293,7 @@ function eco(brain, [sub, ...args], f) {
       recordDiscovery(brain, 'local', { folders });
       return out.join('\n');
     }
-    default: throw new UserError(`Unknown eco command "${sub}". Known: init, add, overview, show, check, export, ok, peer add, join, connections, connection, impact, discover. Data lives in ${path.relative(process.cwd(), ecoDir(brain))}.`);
+    default: throw new UserError(`Unknown eco command "${sub}". Known: init, add, update, remove, overview, show, check, export, ok, peer add, join, connections, connection, impact, discover. Data lives in ${path.relative(process.cwd(), ecoDir(brain))}.`);
   }
 }
 
