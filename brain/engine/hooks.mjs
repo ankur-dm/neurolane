@@ -12,6 +12,8 @@ import { relatedPeers, formatPeers, unseen } from './peers.mjs';
 function peerNotice(brain, opts) {
   try { return formatPeers(unseen(brain, relatedPeers(brain, opts))); } catch { return ''; }
 }
+import { ecoNudge, ecoPointer, hasEco } from './ecosystem.mjs';
+import { changesPointer } from './registry.mjs';
 
 async function readStdin() {
   if (process.stdin.isTTY) return {};
@@ -31,6 +33,9 @@ function relPath(brain, p) {
   return path.relative(brain.root, abs).replace(/\\/g, '/');
 }
 
+// The ecosystem is optional: a broken file there must never break a hook.
+const safe = (fn) => { try { return fn(); } catch { return ''; } };
+
 const isExempt = (brain, rel) => rel.startsWith('..') || (brain.schema.lanes.exempt_paths || []).some((g) => globMatch(g, rel));
 
 // UserPromptSubmit: fire neurons for the prompt and remind about the lane protocol.
@@ -44,6 +49,10 @@ export async function onPrompt(brain) {
   if (fired) parts.push(fired);
   const peers = peerNotice(brain, { lane: currentLane(brain), text: prompt });
   if (peers) parts.push(peers);
+  const eco = safe(() => ecoPointer(brain, prompt));
+  if (eco) parts.push(eco);
+  const upstream = safe(() => (hasEco(brain) ? changesPointer(brain) : ''));
+  if (upstream) parts.push(upstream);
   if (brain.schema.lanes.required_for_code_edits && !currentLane(brain)) {
     parts.push(`[brain] No change lane is open on branch ${brain.branch()}. If this request changes code: validate it against the neurons above, then run \`node brain/neurolane.mjs lane open --ask "<the ask>"\`, add provisional neurons/links for what changes, and mark replaced neurons with \`lane remove <id>\`. Code edits are blocked until the lane exists.`);
   }
@@ -85,7 +94,14 @@ export async function onPostEdit(brain) {
   const input = await readStdin();
   if (!brain.exists()) return;
   const rel = relPath(brain, input.tool_input?.file_path || input.tool_input?.notebook_path);
-  if (!rel || rel.startsWith('..') || rel.startsWith('brain/')) return;
+  if (!rel || rel.startsWith('..')) return;
+  const eco = rel.match(/^brain\/ecosystem\/(socket|plug)s\/(.+)\.ya?ml$/);
+  if (eco) {
+    const l = currentLane(brain);
+    if (l) { l.edges = [...new Set([...(l.edges || []), `${eco[1]}/${eco[2]}`])]; brain.saveLane(l); }
+    return;
+  }
+  if (rel.startsWith('brain/')) return;
   const lane = currentLane(brain);
   const first = lane && !lane.files.includes(rel);
   if (first) { lane.files.push(rel); brain.saveLane(lane); }
@@ -93,5 +109,5 @@ export async function onPostEdit(brain) {
   const advice = first && (lane.created || []).includes(rel) ? newFileAdvice(brain, rel) : '';
   const res = ignite(brain, { files: [rel], signal: 'code-change' });
   const peers = peerNotice(brain, { lane, files: [rel] });
-  emit('PostToolUse', [advice, formatIgnition(res), peers].filter(Boolean).join('\n\n'));
+  emit('PostToolUse', [advice, formatIgnition(res), peers, safe(() => ecoNudge(brain, rel))].filter(Boolean).join('\n\n'));
 }

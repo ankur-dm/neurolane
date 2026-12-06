@@ -56,6 +56,8 @@ Read [`CHANGELOG.md`](CHANGELOG.md) before a minor upgrade while neurolane is on
 
 Restart your agent, then ask it to run the `brain-map` skill (`/brain-map` in Claude Code) to grow the graph. `node brain/neurolane.mjs help` lists every command, and `node brain/neurolane.mjs view` writes a browsable map you can open in a browser.
 
+To describe how this service connects to others (its clients, the services it calls, rate limits, config, security and deploy), run the `brain-eco` skill. It keeps that map in `brain/ecosystem/`, out of everyday context, and `node brain/neurolane.mjs eco join --with ../other-service` combines two services' maps so an agent sees one system. Across many services, each one publishes its card to a shared registry folder (`eco publish`), hears only about changes that reach its own plugs (`eco changes`), and can see how far a change would travel (`eco cascade`). This is an alpha: see [the spec](brain/setup/ecosystem/SPEC.md).
+
 In your deploy pipeline, after a successful production deploy, run:
 
 ```sh
@@ -67,6 +69,7 @@ Then commit the `brain/` changes.
 ## Docs
 
 - [`brain/setup/protocol.md`](brain/setup/protocol.md): the protocol every agent session follows. `install` copies it into `CLAUDE.md`, `AGENTS.md` or `GEMINI.md`.
+- [`brain/setup/ecosystem/SPEC.md`](brain/setup/ecosystem/SPEC.md): the open `neurolane-eco/v1` format for sockets, plugs and ops (alpha).
 - [`CHANGELOG.md`](CHANGELOG.md): what changed in each release.
 - [`RELEASING.md`](RELEASING.md): what a version number promises, and how to cut a release.
 - [`brain/README.md`](brain/README.md): file layout, neuron fields, how ignition and lanes work.

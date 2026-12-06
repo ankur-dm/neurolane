@@ -1,0 +1,4 @@
+format: neurolane-eco/v1
+sources: [env, aws-ssm]
+keys:
+  ORDERS_MAX_ITEMS: {default: 50, source: env}

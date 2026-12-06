@@ -4,6 +4,7 @@ import path from 'node:path';
 import { isLive, today } from './store.mjs';
 import { buildIndex, childrenHash } from './graph.mjs';
 import { uncoveredNewFiles } from './layout.mjs';
+import { reviewNeeded, formatReview } from './ecosystem.mjs';
 
 const words = (s) => String(s || '').trim().split(/\s+/).filter(Boolean).length;
 const daysSince = (d) => (Date.now() - Date.parse(d)) / 864e5;
@@ -40,6 +41,12 @@ export function check(brain) {
     if (live) {
       for (const r of n.refs || []) {
         if (/^[a-z]+:\/\//i.test(r)) continue;
+        if (String(r).startsWith('eco:')) {
+          const [, dir, id] = String(r).match(/^eco:(socket|plug)\/(.+)$/) || [];
+          if (!dir) warnings.push(`${n.id}: ref ${r} should be eco:socket/<id> or eco:plug/<id>`);
+          else if (!fs.existsSync(path.join(brain.dir, 'ecosystem', `${dir}s`, `${id}.yaml`))) candidates.push(`${n.id}: ref ${r} names no ecosystem entry`);
+          continue;
+        }
         const p = String(r).split('#')[0];
         if (p && !p.includes('*') && !fs.existsSync(path.join(brain.root, p))) candidates.push(`${n.id}: ref ${p} no longer exists`);
       }
@@ -54,6 +61,8 @@ export function check(brain) {
       for (const f of uncoveredNewFiles(brain, l)) warnings.push(`new file ${f} (lane ${l.name}) is covered by no neuron: fold it into an existing file or add it to the owning neuron's --paths`);
     }
   }
+  const mine = [...lanes.values()].find((l) => l.status === 'open' && l.branch === brain.branch());
+  try { const r = formatReview(reviewNeeded(brain, mine)); if (r) warnings.push(r); } catch { /* the ecosystem is optional */ }
   const stale = staleSummaries(brain, idx);
   for (const s of stale) warnings.push(`${s}: summary is stale (children changed); run /brain-rollup`);
   return { errors, warnings, candidates, stale };

@@ -8,14 +8,16 @@ import { Brain, UserError, DEFAULT_SCHEMA, today, findBrain } from './engine/sto
 import { stringifyYaml } from './engine/yaml.mjs';
 import { buildIndex, loadIndex, overview, expand, pathTo, readNode, links, search, impact, pack } from './engine/graph.mjs';
 import { ignite, formatIgnition } from './engine/ignite.mjs';
-import { openLane, currentLane, markRemoval, mergeLane, syncMain, promoteLane, promoteMerged, dropLane, laneStatus } from './engine/lanes.mjs';
+import { openLane, currentLane, currentLane as laneOf, markRemoval, mergeLane, syncMain, promoteLane, promoteMerged, dropLane, laneStatus } from './engine/lanes.mjs';
 import { check, rollup } from './engine/maintenance.mjs';
 import { onPrompt, onPreEdit, onPostEdit, gate } from './engine/hooks.mjs';
 import { install, parseTargets } from './engine/install.mjs';
 import { writeViewer } from './engine/viewer.mjs';
 import { analyzeLayout, formatLayout, repoFiles, writeLayout, LAYOUT_ID } from './engine/layout.mjs';
 import { VERSION } from './engine/version.mjs';
-import { publishLane, relatedPeers, formatPeers } from './engine/peers.mjs';
+import { publishLane, relatedPeers, formatPeers, collectPeers } from './engine/peers.mjs';
+import { loadOwn, initEco, addEco, updateEco, removeEco, addPeer, exportCard, checkEco, overviewEco, showEco, impactEco, join, formatJoin, loadPeers, ecoDir, findConnection, formatConnections, showConnection, interdeps, formatInterdeps, markOk, discoverLocal, recordDiscovery, reviewNeeded, formatReview, redundantCopies, contractFor, resolvePeers, formatPeerStatus, updatePeers, mapPeer } from './engine/ecosystem.mjs';
+import { registryDir, registryCardsFor, dependents, formatDependents, publish, changes, formatChanges, formatNeighbourhood, cascade, formatCascade, readObserved, observed, formatObserved } from './engine/registry.mjs';
 
 const HELP = `neurolane ${VERSION}: neural knowledge graph for AI agents (no server, files in brain/)
 
@@ -44,7 +46,9 @@ Write
   unlink <from> <to> --type T
 
 Change lanes (every code change goes through one)
-  lane open --ask "..."                 validate the ask and open a lane for this branch
+  lane open --ask "..." [--connection "<id>"]
+                                        validate the ask and open a lane for this branch;
+                                        --connection scopes it to one plug-to-socket connection
   lane status [name] | lane list
   lane peers [--text "..."] [--files a,b] [--all]
                                         other sessions' open lanes that relate to this change
@@ -58,6 +62,60 @@ Change lanes (every code change goes through one)
   lane drop [name]                      closed branch, revert or rollback: undo the lane
   gate <path>                           exit 2 with the reason if editing <path> needs a lane that isn't open;
                                         for a new file no neuron covers, print what to extend instead
+
+Ecosystem (a service's edges, in brain/ecosystem/; never loaded by ignite)
+  eco init --service <name> [--summary S] [--owner O] [--runtime R]
+      [--plug-base /api] [--socket-base /api]   path prefix the code leaves out (baseURL, context path)
+      [--tier edge|core|data] [--registry <folder>]
+  eco add socket|plug <id> --sig "http POST /v1/orders" [--summary S] [--fields a:string!,b:int]
+      [--returns x:string] [--version 1.0.0] [--clients a,b] [--target svc] [--expects ^1.2]
+      [--auth A] [--limits L] [--config K] [--paths "src/**"] [--owner O] [--source S]
+      [--calls plug,plug] [--any-of "a,b;c,d"] (socket) [--via socket] [--timeout-ms N]
+      [--retries 3:exponential:429] [--base /api] [--external] (plug) [--passthrough] (the data
+      flows on unchanged, so a contract change cascades at full strength). Fields: name:type, "!" required,
+      "?" optional (reads only), enum(A,B) and list<T> allowed.
+  eco update <id> --field value ...     change given fields only (lane drop restores the old file)
+  eco remove <id>                       delete a socket or plug (lane drop restores it)
+  eco overview                          sockets, plugs, ops and peers, one line each
+  eco show <id> | eco show ops/<devops|config|security|limits>
+  eco check                             validate against neurolane-eco/v1
+  eco export                            write card.json (the published plug) and its fingerprint
+  eco peer add <name> <git url[#ref] | path> [--ref main]
+                                        another service: a link (only the link and a pinned commit are
+                                        stored; its brain/ecosystem is fetched on demand into a cache
+                                        keyed by commit) or a local repo, ecosystem folder or card.json
+  eco peers [update [name]]             each peer's status (resolved, cached, inferred, unmapped,
+                                        unresolved); update moves link pins to their ref's latest commit
+  eco peer map <name>                   start an inferred map of a linked repo with no ecosystem
+                                        (kept in the cache, never written to that repo)
+  eco join [peer ...] [--with path,path] [--budget 2000]
+                                        pair plugs to sockets across services, judge each pair,
+                                        and list how connections depend on each other
+  eco connections [--with ...]          every plug-to-socket connection, its verdict and lanes
+  eco connection "<id or part>"         one connection alone: both ends, verdict, dependencies
+  eco impact <socket-id> [--with ...]   clients, upstream and downstream connections a change reaches
+  eco ok <id> [--note "..."]            this lane reviewed a socket/plug and it is unchanged
+  eco contract <plug>                   the provider's contract for a plug, read where it lives (no copy)
+
+Ecosystem registry (many services: --registry <folder>, NEUROLANE_REGISTRY or service.yaml registry:)
+  eco publish [--main] [--copy]         publish this service: a link and commit when brain/ecosystem is
+                                        committed and pushed, else a copy of the card; from an open lane
+                                        it goes in flight; clients whose connection changed are notified
+  eco dependents [socket] [--observed traffic]
+                                        who calls this service: registry, peers and traffic; checks
+                                        known_clients; search terms for callers nobody registered
+  eco changes [--seen]                  upstream changes that reached this service's plugs, and open
+                                        lanes elsewhere that would change them
+  eco neighbourhood [--hops 1]          services within k hops, read from the index only
+  eco join|connections|impact --registry R [--hops 1]   join with registry cards (k hops when given)
+  eco cascade <socket> [--service S] [--kind contract|latency] [--decay 0.5] [--threshold 0.2]
+                                        how far a change travels upstream: tiers, indirect chains,
+                                        diamonds (routes), cycles; hubs summarised
+  eco observed <traffic file>           traffic (gateway logs, OTel) vs declared: seen-but-undeclared,
+                                        declared-but-unseen. Lines: "client server METHOD /path [count]"
+  eco discover --local <dir,dir> [--add]
+                                        find other services' brains and API specs on disk
+                                        (ask the person which folders first); --add makes them peers
 
 Lifecycle and health
   check                                 validate; list stale summaries and obsolete candidates
@@ -190,6 +248,141 @@ function unlink(brain, from, to, f) {
   return `Removed ${before - keep.length} synapse(s).`;
 }
 
+// Connection id -> lanes changing it: this checkout's open lanes plus other sessions' (parallel lanes).
+function lanesByConnection(brain) {
+  const m = new Map();
+  const add = (name, ids) => { for (const id of ids || []) m.set(id, [...new Set([...(m.get(id) || []), name])]); };
+  for (const l of brain.listLanes().filter((x) => x && x.status === 'open')) add(l.name, l.connections);
+  try { for (const p of collectPeers(brain)) add(p.name, p.connections); } catch { /* peers are best effort */ }
+  return m;
+}
+
+function eco(brain, [sub, ...args], f) {
+  // Pointed at another folder (an inferred map of a peer), eco commands never touch this branch's lane.
+  const currentLane = (b) => (process.env.NEUROLANE_ECO_DIR ? null : laneOf(b));
+  const peersFor = (own, names) => [...loadPeers(brain, own, names), ...(list(f.with) || []).map((p) => loadPeers(brain, {}, [path.resolve(p)])[0])];
+  // Cards to join: this service, its peers and --with paths, and with --registry the registry's
+  // cards (only those within --hops of this service when given). A service appears once.
+  const everything = (names = []) => {
+    const own = loadOwn(brain);
+    const reg = f.registry ? registryDir(brain, f.registry) : null;
+    const fromReg = reg ? registryCardsFor(reg, own, f.hops === undefined ? undefined : num(f.hops, 1)).slice(1) : [];
+    const seen = new Set();
+    const resolved = resolvePeers(brain, own, names);
+    const cards = [own, ...resolved.filter((p) => p.card).map((p) => p.card), ...(list(f.with) || []).map((p) => loadPeers(brain, {}, [path.resolve(p)])[0]), ...fromReg].filter((c) => !seen.has(c.service) && seen.add(c.service));
+    return { own, cards, j: join(cards), peerNote: formatPeerStatus(resolved) };
+  };
+  switch (sub) {
+    case 'init': {
+      const dir = initEco(brain, { service: f.service, summary: f.summary, owner: f.owner, repo: f.repo, runtime: f.runtime, plugBase: f['plug-base'], socketBase: f['socket-base'], tier: f.tier === true ? undefined : f.tier, registry: f.registry === true ? undefined : f.registry });
+      return `Created ${path.relative(process.cwd(), dir)} for ${f.service}. Next: eco add socket|plug <id> --sig "..." for each inbound and outbound integration (the brain-eco skill walks through it, including optional discovery), fill ops/*.yaml, then eco export.`;
+    }
+    case 'add': {
+      const lane = currentLane(brain);
+      const it = addEco(brain, args[0], args[1], f, lane);
+      if (lane) { lane.edges = [...new Set([...(lane.edges || []), `${it.direction}/${it.id}`])]; brain.saveLane(lane); }
+      return `Added ${it.direction} ${it.id} (${it.signature})${it.lane ? `, provisional in lane ${it.lane}` : ''}. Link the neuron that owns its code: neurolane update <neuron> --refs eco:${it.direction}/${it.id} (or give both the same --paths). Run eco export when the lane's edges are final.`;
+    }
+    case 'update': { const it = updateEco(brain, args[0], f, currentLane(brain)); return `Updated ${it.direction} ${it.id} (${it.signature}).${it.direction === 'socket' ? ' If its shape changed, bump --version too.' : ''}`; }
+    case 'remove': { const key = removeEco(brain, args[0], currentLane(brain)); return `Removed ${key}.${currentLane(brain) ? ' lane drop restores it.' : ''}`; }
+    case 'overview': case undefined: return overviewEco(loadOwn(brain));
+    case 'show': return showEco(loadOwn(brain), args[0]);
+    case 'export': { const { file, card } = exportCard(brain); return `Wrote ${path.relative(process.cwd(), file)}: ${card.sockets.length} socket(s), ${card.plugs.length} plug(s), fingerprint ${card.fingerprint}.`; }
+    case 'check': {
+      const r = checkEco(brain, repoFiles(brain));
+      const review = reviewNeeded(brain, currentLane(brain));
+      if (review.length) r.warnings.push(formatReview(review));
+      try { const { own, cards, j } = everything(); if (cards.length > 1) r.warnings.push(...redundantCopies(own, j)); } catch { /* peers are optional here */ }
+      const out = [];
+      if (r.errors.length) out.push('Errors:', ...r.errors.map((e) => `  - ${e}`));
+      if (r.warnings.length) out.push('Warnings:', ...r.warnings.map((e) => `  - ${e}`));
+      if (r.errors.length) process.exitCode = 1;
+      return out.join('\n') || 'Ecosystem is valid.';
+    }
+    case 'ok': { const it = markOk(brain, currentLane(brain), args[0], f.note === true ? '' : f.note); return `Recorded: ${it.direction} ${it.id} reviewed in this lane.`; }
+    case 'peer': {
+      if (args[0] === 'map') {
+        const dir = mapPeer(brain, args[1], { service: f.service });
+        return `Inferred map for ${args[1]} at ${dir} (in the cache, never in that repo). Read its code, then add what you find there with the same commands, pointed at that folder:\n  NEUROLANE_ECO_DIR=${dir} node brain/neurolane.mjs eco add socket|plug <id> --sig "..." ...\nJoins mark it (inferred map) until the repo publishes its own brain/ecosystem, which then replaces it.`;
+      }
+      if (args[0] !== 'add') throw new UserError('Usage: neurolane eco peer add <name> <git url[#ref] | path> [--ref main] | eco peer map <name>');
+      const r = addPeer(brain, args[1], args[2], { ref: f.ref });
+      const what = r.card ? `${r.card.service}: ${r.card.sockets.length} socket(s), ${r.card.plugs.length} plug(s)` : formatPeerStatus([r]).split('\n')[1].trim();
+      return `Peer ${args[1]} -> ${args[2]}${r.commit ? ` pinned at ${r.commit.slice(0, 7)}` : ''} (${what}).${r.link ? ' Only the link is stored; its ecosystem is fetched when needed.' : ''} Run eco join.`;
+    }
+    case 'peers': {
+      if (args[0] === 'update') {
+        const r = updatePeers(brain, args.slice(1));
+        return r.map((x) => `${x.name}: ${x.error ? `not updated (${x.error})` : x.from === x.to ? `already at ${x.to.slice(0, 7)}` : `${x.from ? x.from.slice(0, 7) : '(unpinned)'} -> ${x.to.slice(0, 7)}`}`).join('\n') || 'No linked peers.';
+      }
+      return formatPeerStatus(resolvePeers(brain, loadOwn(brain)), { all: true }) || 'No peers. Add one: eco peer add <name> <git url | path>';
+    }
+    case 'dependents': {
+      const own = loadOwn(brain);
+      const reg = registryDir(brain, f.registry, { need: false });
+      const obs = f.observed && f.observed !== true ? readObserved(path.resolve(f.observed)) : [];
+      return formatDependents(dependents(own, { reg: reg && fs.existsSync(reg) ? reg : null, peers: loadPeers(brain, own), obs, socketId: args[0] }));
+    }
+    case 'join': {
+      const { cards, j, peerNote } = everything(args);
+      if (cards.length < 2 && !peerNote) throw new UserError('Nothing to join with. Add a peer (eco peer add <name> <path>) or pass --with <path>.');
+      if (cards.length < 2) return peerNote;
+      return [formatJoin(cards, j, { budget: num(f.budget, 2000) }), peerNote].filter(Boolean).join('\n');
+    }
+    case 'connections': {
+      const { cards, j } = everything(args);
+      const deps = formatInterdeps(interdeps(cards, j), { max: 999 });
+      return `${formatConnections(j, lanesByConnection(brain))}${deps ? `\n${deps}` : ''}`;
+    }
+    case 'connection': {
+      const { cards, j } = everything();
+      return showConnection(cards, j, findConnection(j, args.join(' ')), lanesByConnection(brain));
+    }
+    case 'impact': { const { own } = everything(); return impactEco(own, peersFor(own, []), args[0], lanesByConnection(brain)); }
+    case 'contract': { const { own, j } = everything(); return contractFor(own, j, args[0]); }
+    case 'publish': {
+      const reg = registryDir(brain, f.registry);
+      const lane = f.main ? null : currentLane(brain);
+      const r = publish(brain, reg, { lane, copy: !!f.copy });
+      const where = path.relative(process.cwd(), r.file);
+      const how = r.stored === 'copy' || r.mode === 'card' ? ` Stored a copy of the card because ${r.why}; once it is committed and pushed, publishing stores only a link.` : '';
+      if (r.unchanged) return `Unchanged (same fingerprint): nothing written to ${where}.${r.pruned?.length ? ` Pruned in-flight lane(s): ${r.pruned.join(', ')}.` : ''}`;
+      if (r.mode === 'inflight') return `Published in flight to ${where}${how ? '' : ' (link only)'}: clients see what lane ${lane.name} would change (eco changes) without it replacing the running card. Publish again with --main after the merge (the deploy step does this).`;
+      const out = [`Published ${where}${r.mode === 'link' ? ' (link and commit only; the card is read from the repo)' : ''}.${how}${r.pruned?.length ? ` Pruned in-flight lane(s): ${r.pruned.join(', ')}.` : ''}`];
+      out.push(r.notices.length ? `Notified ${new Set(r.notices.map((n) => n.to)).size} client(s):` : 'No client connection changed, so nobody was notified.');
+      for (const n of r.notices) out.push(`  - ${n.conn}: ${n.before} -> ${n.after}${n.version ? `, version ${n.version}` : ''}`);
+      return out.join('\n');
+    }
+    case 'changes': return formatChanges(changes(brain, registryDir(brain, f.registry), { markSeen: !!f.seen }));
+    case 'neighbourhood': case 'neighborhood': return formatNeighbourhood(registryDir(brain, f.registry), loadOwn(brain), num(f.hops, 1), num(f.budget, 2000));
+    case 'cascade': {
+      if (!args[0]) throw new UserError('Usage: neurolane eco cascade <socket> [--service S] [--kind contract|latency] [--decay 0.5] [--threshold 0.2] [--hops 8] [--registry R]');
+      const { own, cards } = everything();
+      return formatCascade(cascade(cards, f.service && f.service !== true ? f.service : own.service, args[0], { kind: f.kind === 'latency' ? 'latency' : 'contract', decay: num(f.decay, 0.5), threshold: num(f.threshold, 0.2), hops: num(f.depth, 8) }));
+    }
+    case 'observed': {
+      if (!args[0]) throw new UserError('Usage: neurolane eco observed <traffic file> [--registry R | --with ...]');
+      const { cards } = everything();
+      return formatObserved(observed(cards, readObserved(path.resolve(args[0]))));
+    }
+    case 'discover': {
+      const folders = list(f.local) || [];
+      const { brains, specs } = discoverLocal(brain, folders, { depth: num(f.depth, 4) });
+      const out = [`Scanned ${folders.join(', ')}:`];
+      out.push(brains.length ? `Services with an ecosystem (${brains.length}):` : 'No other service brains found.');
+      for (const b of brains) out.push(`  - ${b.card?.service || '(unreadable)'} at ${b.dir}${b.card ? ` (${b.card.sockets.length} socket(s), ${b.card.plugs.length} plug(s))` : ''}`);
+      if (specs.length) out.push(`API spec files (${specs.length}), candidates for sockets/plugs or for a peer's brain:`, ...specs.slice(0, 20).map((x) => `  - ${x}`), ...(specs.length > 20 ? [`  +${specs.length - 20} more`] : []));
+      if (f.add) {
+        for (const b of brains.filter((x) => x.card?.service)) addPeer(brain, b.card.service, path.relative(brain.root, b.dir) || '.');
+        out.push(`Added ${brains.filter((x) => x.card?.service).length} peer(s). Run eco join.`);
+      } else if (brains.length) out.push('Add them as peers with --add, after the person agrees.');
+      recordDiscovery(brain, 'local', { folders });
+      return out.join('\n');
+    }
+    default: throw new UserError(`Unknown eco command "${sub}". Known: init, add, update, remove, overview, show, check, export, ok, peer add, join, connections, connection, contract, impact, peers, peer map, dependents, publish, changes, neighbourhood, cascade, observed, discover. Data lives in ${path.relative(process.cwd(), ecoDir(brain))}.`);
+  }
+}
+
 async function main() {
   const [cmd, ...rest] = process.argv.slice(2);
   const { pos, flags } = parseArgs(rest);
@@ -240,6 +433,7 @@ async function main() {
       buildIndex(brain);
       return console.log(`${n.version > 1 ? 'Refreshed' : 'Wrote'} ${LAYOUT_ID}: ${n.on_fire}`);
     }
+    case 'eco': return console.log(eco(brain, pos, flags));
     case 'add': return console.log(addNode(brain, pos[0], flags));
     case 'update': return console.log(updateNode(brain, pos[0], flags));
     case 'link': return console.log(link(brain, pos[0], pos[1], flags));
@@ -248,11 +442,24 @@ async function main() {
       const [sub, arg] = pos;
       if (sub === 'open') {
         const { lane, reused, res } = openLane(brain, { ask: flags.ask === true ? '' : flags.ask || pos.slice(1).join(' ') });
+        let conn = '';
+        if (flags.connection && flags.connection !== true) {
+          const own = loadOwn(brain);
+          const cards = [own, ...loadPeers(brain, own, [])];
+          const j = join(cards);
+          const p = findConnection(j, flags.connection);
+          lane.connections = [...new Set([...(lane.connections || []), p.id])];
+          const mine = [p.from === own && `plug/${p.plug.id}`, p.to === own && `socket/${p.socket.id}`].filter(Boolean);
+          lane.edges = [...new Set([...(lane.edges || []), ...mine])];
+          brain.saveLane(lane);
+          const deps = interdeps(cards, j).filter((d) => d.conns.includes(p.id));
+          conn = `\nScoped to connection ${p.id} (${p.verdict}).${deps.length ? `\n${formatInterdeps(deps)}` : ''}\nOther connections of the same socket stay out of this lane; run eco impact ${p.socket.id} before changing the socket's contract.`;
+        }
         const fired = formatIgnition(res, { header: false });
         const lay = brain.get(LAYOUT_ID);
         const layout = lay?.on_fire ? `Repo layout (${LAYOUT_ID}): ${lay.on_fire}` : `No layout recorded yet: run neurolane layout --write so new files follow this repo's structure.`;
         const peers = formatPeers(relatedPeers(brain, { lane }), { max: 5 });
-        return console.log(`${reused ? 'Added the ask to open' : 'Opened'} lane ${lane.name} on branch ${lane.branch}.\n${fired ? `Validated against these neurons:\n${fired}` : 'No existing neuron fired: check search/overview for an owner before adding neurons for it.'}\n${layout}${peers ? `\n${peers}` : ''}\nNext: update the neurons that own this (neurolane update), add provisional neurons only for new capabilities (neurolane add), temporary synapses (neurolane link), and mark replaced neurons (neurolane lane remove <id>). Then edit the files under code:, creating new files only beside their siblings.`);
+        return console.log(`${reused ? 'Added the ask to open' : 'Opened'} lane ${lane.name} on branch ${lane.branch}.${conn}\n${fired ? `Validated against these neurons:\n${fired}` : 'No existing neuron fired: check search/overview for an owner before adding neurons for it.'}\n${layout}${peers ? `\n${peers}` : ''}\nNext: update the neurons that own this (neurolane update), add provisional neurons only for new capabilities (neurolane add), temporary synapses (neurolane link), and mark replaced neurons (neurolane lane remove <id>). Then edit the files under code:, creating new files only beside their siblings.`);
       }
       if (sub === 'peers') {
         const text = flags.text === true ? '' : flags.text || '';

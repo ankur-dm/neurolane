@@ -33,6 +33,7 @@ export function snapshotLane(brain, lane, getNode = (id) => brain.get(id)) {
       return { id: r.id, reason: r.reason || n?.deprecation_reason || '', superseded_by: n?.superseded_by || [] };
     }),
     files: [...new Set([...(lane.files || []), ...(lane.created || [])])],
+    connections: lane.connections || [], edges: lane.edges || [],
   };
 }
 
@@ -163,7 +164,7 @@ export function mineContext(brain, { lane, text = '', files = [] } = {}) {
   const idx = loadIndex(brain);
   const words = [text, lane?.ask, ...(lane?.asks || [])].filter(Boolean).join('\n');
   const fired = words ? ignite(brain, { text: words, files, remember: false, idx }).fired.map((f) => f.id) : [];
-  const snap = lane ? snapshotLane(brain, lane) : { nodes: [], updates: [], links: [], removals: [], files: [], fired: [] };
+  const snap = lane ? snapshotLane(brain, lane) : { nodes: [], updates: [], links: [], removals: [], files: [], fired: [], connections: [], edges: [] };
   const relies = new Set([...fired, ...snap.fired, ...snap.updates, ...linkEnds(snap.links), ...snap.nodes.map((n) => n.parent).filter(Boolean)]);
   const changes = new Set([...snap.updates, ...snap.nodes.map((n) => n.id)]);
   return { text: words, topic: text || words, files: [...new Set([...snap.files, ...files])], relies, changes, snap, idx };
@@ -195,6 +196,13 @@ export function relate(brain, me, peer) {
   for (const r of me.snap.removals) if (pTouch.has(r.id) || pNew.has(r.id)) add('conflict', 1, `you retire ${r.id}, which their change relies on`);
   for (const n of me.snap.nodes) if (pNew.has(n.id)) add('conflict', 1, `both lanes add a neuron called ${n.id}: one of you should build on the other's`);
   for (const id of peer.updates) if (me.changes.has(id)) add('overlap', 0.8, `both change ${id}: agree on its new facts before merging`);
+  // Ecosystem: the same plug-to-socket connection, or another connection of the same socket.
+  const myConns = me.snap.connections || [], theirConns = peer.connections || [];
+  for (const c of theirConns) if (myConns.includes(c)) add('overlap', 0.85, `both change connection ${c}: agree on the contract before merging`);
+  const socketOf = (c) => String(c).split(' -> ')[1];
+  for (const c of theirConns) for (const m of myConns) if (c !== m && socketOf(c) === socketOf(m)) add('related', 0.6, `they change ${c}, another connection of socket ${socketOf(c)}: a contract change must fit both`);
+  const sharedEdges = (peer.edges || []).filter((e) => (me.snap.edges || []).includes(e));
+  if (sharedEdges.length) add('overlap', 0.75, `both change ecosystem entries ${sharedEdges.slice(0, 3).join(', ')}`);
   const shared = peer.files.filter((x) => me.files.includes(x));
   if (shared.length) add('overlap', 0.8, `both edit ${shared.slice(0, 4).join(', ')}${shared.length > 4 ? ` +${shared.length - 4} more` : ''}`);
 

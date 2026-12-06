@@ -56,3 +56,16 @@ Commit the `brain/` changes with the code they describe.
 - `rollup` lists parents whose summaries went stale. Rewrite each one, then run `rollup --mark <id>`.
 - `layout --write` refreshes `facet.layout` after the repo's structure changes.
 - `view` writes `brain/viewer.html`, a browsable map where double-clicking a neuron expands it.
+
+## 5. Across services: the ecosystem
+
+`brain/ecosystem/` describes this service's edges, apart from the neurons so it costs no context until you need it: sockets (who calls this service, with what), plugs (what it calls), and ops (DevOps, config, security, rate limits). Format: `brain/setup/ecosystem/SPEC.md`.
+
+- You get pointers, not contents: a fired neuron that owns an edge ends with `edges: ...`, an edit to a socket's or plug's code adds an `[eco]` line, and an ask about clients, integrations, limits, config or deploy adds one line pointing at `eco overview`.
+- Before changing a socket's contract, run `eco impact <socket>`: its known clients, every connection into it, everything downstream, and lanes already changing them. Bump `contract.version` when the shape changes, then `eco export`.
+- When your lane changes a neuron or code linked to an edge, `lane status` and `check` list that socket or plug until you update its YAML or confirm it is unchanged with `eco ok <id>`.
+- For work across services, load them together: `eco join` (peers from `eco peer add`, or `--with <path>`) pairs plugs to sockets, judges each connection (fits, drift, version-gap, auth-mismatch) and lists how connections depend on each other. `eco connection "<id>"` shows one alone; `lane open --connection "<id>"` scopes a lane to it.
+- With many services, share a registry (a folder: `--registry`, `NEUROLANE_REGISTRY` or `registry:` in `service.yaml`). `eco publish` after `eco export` (from an open lane it is published as in flight), `eco changes` shows what reached your plugs, `eco join --registry R --hops 1` loads only your neighbours, and `eco cascade <socket>` shows how far a change travels before you make it breaking.
+- Peers and registry entries are links (`eco peer add <name> <git url>`): only the link and a pinned commit are stored, and the peer's ecosystem is fetched when a join needs it. For a repo with no ecosystem, `eco peer map <name>` builds an inferred map in the cache, never in that repo. `eco dependents <socket>` answers who calls this service (registry, peers, traffic) and checks `known_clients`.
+- Don't copy a provider's contract into a plug: list only the fields this client sends or reads, or none to inherit it. `eco contract <plug>` shows the provider's contract where it lives.
+- Discovery is optional: ask the user which sources to use (code, connectors such as GitHub or Slack, a local scan with `eco discover --local`) before looking beyond this repo. The `brain-eco` skill walks through it.

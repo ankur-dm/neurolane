@@ -1,6 +1,7 @@
 // Self-ignition: signals (prompt text, edited files) fire neurons whose receptors
 // match, charge spreads along synapses, and the agent gets a compact notice.
 import path from 'node:path';
+import { hasEco, loadOwn, edgeLine } from './ecosystem.mjs';
 import { isLive, globMatch, approxTokens } from './store.mjs';
 import { loadIndex, spread, stemmedLine, codeLine } from './graph.mjs';
 
@@ -65,13 +66,15 @@ export function ignite(brain, { text = '', files = [], signal, remember = true, 
 
   const fired = [];
   const still = [];
+  let card;
+  try { card = hasEco(brain) ? loadOwn(brain) : null; } catch { card = null; }
   let used = 0;
   for (const c of cands) {
     if (fired.length >= cfg.top_k) break;
     const mem = st.nodes[c.id];
     const recent = mem && mem.injected != null && st.turn - mem.injected <= cfg.refractory_turns && c.charge <= (mem.peak ?? 0) + 0.1;
     if (recent) { still.push(c.id); continue; }
-    const text1 = fmt(c);
+    const text1 = fmt(c, card);
     if (used + approxTokens(text1) > cfg.token_budget) break;
     used += approxTokens(text1);
     fired.push({ ...c, text: text1 });
@@ -85,12 +88,13 @@ export function ignite(brain, { text = '', files = [], signal, remember = true, 
   return { signal, fired, still, seeds: seeds.size };
 }
 
-function fmt(c) {
+function fmt(c, card) {
   const n = c.n;
   const flight = n.lifecycle === 'provisional' ? `\n    IN FLIGHT on lane ${n.lane} (not live yet)` : '';
   const dep = n.lifecycle === 'deprecated' ? `\n    DEPRECATED${n.pending_removal ? `, removal pending in lane ${n.pending_removal}` : ''}: plan migration` : '';
   const code = codeLine(n, '\n    ');
-  return `- ${n.id} (${n.kind}) ${c.charge.toFixed(2)} ${c.why}\n    ${n.summary || n.title}${n.on_fire ? `\n    now: ${n.on_fire}` : ''}${code}${flight}${dep}`;
+  const edges = card ? edgeLine(card, n) : '';
+  return `- ${n.id} (${n.kind}) ${c.charge.toFixed(2)} ${c.why}\n    ${n.summary || n.title}${n.on_fire ? `\n    now: ${n.on_fire}` : ''}${code}${edges}${flight}${dep}`;
 }
 
 export function formatIgnition(res, { header = true } = {}) {

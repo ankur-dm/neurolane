@@ -1,0 +1,5 @@
+format: neurolane-eco/v1
+build: GitHub Actions, docker image per commit
+deploy: Argo CD, staging on merge, production on tag
+scaling: HPA 3-20 pods on CPU 70%
+oncall: team-orders pager

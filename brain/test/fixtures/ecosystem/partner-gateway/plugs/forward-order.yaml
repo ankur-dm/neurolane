@@ -1,0 +1,8 @@
+format: neurolane-eco/v1
+id: forward-order
+direction: plug
+signature: http post /v1/orders/
+expects: ^2.1
+sends: {cart_id: string!, currency: string, partner_ref: string}
+timeout_ms: 5000
+auth: oauth-client-credentials
