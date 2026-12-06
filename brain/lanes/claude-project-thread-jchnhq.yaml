@@ -1,0 +1,25 @@
+name: claude-project-thread-jchnhq
+branch: claude/project-thread-jchnhq
+status: open
+opened: 2026-12-05
+ask: Users report agents create new files instead of extending existing ones and ignore the repo structure. Make the brain surface where code lives and make the protocol and skills extend existing files before adding new ones.
+validation:
+  fired:
+    - id: impl-be.skills
+      charge: 1
+      why: "matched \"skill\""
+    - id: concept.any-agent
+      charge: 0.68
+      why: "about (reverse) from impl-be.skills: skills are converted to each platform's format"
+    - id: impl-infra.release
+      charge: 0.6
+      why: "depends_on (reverse) from impl-be.skills: ships the skills in the same versioned archive"
+    - id: impl-be.cli
+      charge: 0.6
+      why: "depends_on from impl-be.skills: every skill shells out to the CLI"
+nodes: [concept.extend-first]
+links: ["concept.extend-first|about|impl-be.cli", "concept.extend-first|about|impl-be.skills"]
+removals: []
+files: []
+asks:
+  - "Full fix, warn mode: a layout command that records the repo's folder layout, naming and test placement as a brain facet, and a warning when an edit creates a file no neuron covers, naming existing owners and siblings to extend."

@@ -4,6 +4,7 @@
 // a dropped lane (closed branch, revert, rollback) undoes everything it added.
 import { today, UserError } from './store.mjs';
 import { ignite } from './ignite.mjs';
+import { uncoveredNewFiles } from './layout.mjs';
 
 export function currentLane(brain) {
   const lane = brain.loadLane(brain.laneName());
@@ -143,5 +144,9 @@ export function laneStatus(brain, name) {
   out.push(`Temporary synapses: ${lane.links.join(', ') || 'none'}`);
   out.push(`Marked for removal: ${lane.removals.map((r) => r.id).join(', ') || 'none'}`);
   if (lane.files?.length) out.push(`Code files touched: ${lane.files.join(', ')}`);
+  if (lane.created?.length) {
+    const loose = new Set(uncoveredNewFiles(brain, lane));
+    out.push(`New files: ${lane.created.map((f) => (loose.has(f) ? `${f} (no neuron covers it: extend an existing file or add it to a neuron's --paths)` : f)).join(', ')}`);
+  }
   return out.join('\n');
 }

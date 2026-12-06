@@ -47,6 +47,14 @@ Every code change goes through a lane. See section 2 of `setup/protocol.md` for 
 - **Production deploy:** `lane promote --merged` makes the lane's work permanent. Add it as a step in your deploy pipeline and commit the result.
 - **Closed branch, revert or rollback:** `lane drop <name>` undoes the lane.
 
+## Repo layout and new files
+
+Agents tend to add new files rather than extend existing ones. Three things push back:
+
+- Every neuron shown by ignition, `impact`, `pack` or `read` carries a `code:` line: its path receptors and refs. Agents open and extend those files.
+- `layout --write` records the repo's top folders, naming style and test placement in `facet.layout`. `lane open` prints it, so new files follow the target repo's structure. The brain folder itself is left out.
+- When an edit creates a file that no live neuron covers (or that looks like a copy, such as `foo2.ts` or `new_foo.ts`), the post-edit hook warns with the owning neurons, sibling files, naming mismatch and layout. Hookless agents get the same warning from `gate <path>`. It never blocks. `lane status` and `check` keep listing such files until they're folded into existing code or added to a neuron's `--paths`.
+
 ## Escape hatch
 
 `NEUROLANE_GATE=off` disables the pre-edit gate for one session. Use it for emergencies only.

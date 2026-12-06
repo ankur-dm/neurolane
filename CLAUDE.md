@@ -8,7 +8,7 @@ All commands below run with `node brain/neurolane.mjs <command>`. Run `help` to 
 
 - Hooks inject a `[brain] Neurons fired` block when your prompt or a file edit matches neurons. Read it before searching code. Each line says why the neuron fired and what exists today (`now:`).
 - If nothing fired, run `overview`, `search <words>` or `expand <id>`. Use `pack <id> --budget 4000` to load the context for a job, and `read <id> --tier full` only for the neuron you're actually changing.
-- Don't read whole directories to orient yourself. If the brain lacks something you needed, add it (step 3), so the next session finds it.
+- Don't read whole directories to orient yourself. Fired neurons list their files under `code:`: open those. If the brain lacks something you needed, add it (step 3), so the next session finds it.
 
 ## 2. Every change goes through a change lane (mandatory)
 
@@ -16,13 +16,17 @@ This applies to every change request, whether or not anyone invoked the brain co
 
 1. **Validate the ask.** Run `ignite --text "<the ask>" --dry` and `impact <id>` on the neurons it hits. Check feasibility, conflicts, bottlenecks and migration notes. Raise anything blocking with the user before you continue.
 2. **Open the lane.** Run `lane open --ask "<the ask>"`. Only one lane is open per branch, and later asks are appended to it.
-3. **Change the brain first.**
-   - New neurons go in with `add <id> --kind ... --parent ... --summary ... --on-fire ... --terms/--symbols/--paths ...`. Inside a lane they're provisional.
+3. **Change the brain first.** Extend before you add: most changes belong to a neuron that already exists.
+   - Neurons whose facts change get `update <id> --summary/--on-fire/--paths ... --note "why"`. This is the usual case.
+   - A new neuron is for a genuinely new capability, not for each change. New neurons go in with `add <id> --kind ... --parent ... --summary ... --on-fire ... --terms/--symbols/--paths ...`. Inside a lane they're provisional.
    - New influences go in with `link <from> <to> --type ... --note "..."`. Inside a lane they're temporary.
    - Neurons this change replaces or retires get `lane remove <id> --reason "..." --superseded-by <ids>`.
-   - Neurons whose facts change get `update <id> --summary/--on-fire ... --note "why"`.
-4. **Then change the code.** A pre-edit hook blocks code edits until the branch has an open lane. Edit code with the Edit/Write tools, not shell redirects, so the gate and post-edit ignition see each edit.
-5. **Before you finish:** check that every touched file is covered by some neuron's `--paths` or `refs`, refresh the `on_fire` notes so they describe the new state, and run `check`.
+4. **Then change the code, where it already lives.**
+   - Edit or append to the files listed under the owning neuron's `code:`. Add the new function, route, component or test next to the ones like it.
+   - Create a new file only when none of those files is a natural home (a new module, page or migration). Before you do, read the repo layout (`read facet.layout`; `layout --write` creates it) and list the sibling files in the target folder (`git ls-files <dir>`), then match their location, naming, exports and test placement. Never start a parallel folder or a `new_`/`v2` copy of an existing file.
+   - When you create a file that no neuron covers, neurolane warns you (post-edit hook, or `gate <path>` output) with the owners, siblings and lookalike files it found. Act on it: move the code into the existing file, or add the new file to the owning neuron's `--paths`.
+   - A pre-edit hook blocks code edits until the branch has an open lane. Edit code with the Edit/Write tools, not shell redirects, so the gate and post-edit ignition see each edit.
+5. **Before you finish:** review the files you created and fold any that duplicate an existing file's job back into it. Check that every touched file is covered by some neuron's `--paths` or `refs`, refresh the `on_fire` notes so they describe the new state, and run `check`.
 
 Lifecycle after the branch:
 
@@ -39,13 +43,14 @@ Commit the `brain/` changes with the code they describe.
 - Receptors decide self-ignition:
   - `--terms` for the words people use, with optional weights (`validation,validate:0.9`).
   - `--symbols` for code identifiers.
-  - `--paths` for file globs.
+  - `--paths` for file globs. These are also the `code:` list agents edit, so point them at the real files a neuron owns today, never at files you hope to create.
 - Put cross-cutting ideas such as validation, auth, payments or notifications in a `concept` neuron, linked with `about` to every neuron that implements them.
 - `kind`, facet types, synapse types and signals are registered in `brain/schema.yaml`. Add a new one there instead of misusing an existing one.
 - Never reuse an id. Never delete neuron files by hand: use lanes, then `archive` (only with the user's approval).
 
 ## 4. Housekeeping
 
-- `check` validates the graph and lists obsolete candidates. Review those with the user via `/brain-prune`.
+- `check` validates the graph, flags new files in your lane that no neuron covers, and lists obsolete candidates. Review those with the user via `/brain-prune`.
 - `rollup` lists parents whose summaries went stale. Rewrite each one, then run `rollup --mark <id>`.
+- `layout --write` refreshes `facet.layout` after the repo's structure changes.
 - `view` writes `brain/viewer.html`, a browsable map where double-clicking a neuron expands it.

@@ -2,7 +2,7 @@
 // match, charge spreads along synapses, and the agent gets a compact notice.
 import path from 'node:path';
 import { isLive, globMatch, approxTokens } from './store.mjs';
-import { loadIndex, spread, stemmedLine } from './graph.mjs';
+import { loadIndex, spread, stemmedLine, codeLine } from './graph.mjs';
 
 const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
@@ -89,13 +89,14 @@ function fmt(c) {
   const n = c.n;
   const flight = n.lifecycle === 'provisional' ? `\n    IN FLIGHT on lane ${n.lane} (not live yet)` : '';
   const dep = n.lifecycle === 'deprecated' ? `\n    DEPRECATED${n.pending_removal ? `, removal pending in lane ${n.pending_removal}` : ''}: plan migration` : '';
-  return `- ${n.id} (${n.kind}) ${c.charge.toFixed(2)} ${c.why}\n    ${n.summary || n.title}${n.on_fire ? `\n    now: ${n.on_fire}` : ''}${flight}${dep}`;
+  const code = codeLine(n, '\n    ');
+  return `- ${n.id} (${n.kind}) ${c.charge.toFixed(2)} ${c.why}\n    ${n.summary || n.title}${n.on_fire ? `\n    now: ${n.on_fire}` : ''}${code}${flight}${dep}`;
 }
 
 export function formatIgnition(res, { header = true } = {}) {
   if (!res.fired.length && !res.still.length) return '';
   const out = [];
-  if (header) out.push(`[brain] Neurons fired (signal: ${res.signal}). Look here before searching the codebase; deep dive with \`node brain/neurolane.mjs read <id> --tier digest|full\` or \`pack <id>\`.`);
+  if (header) out.push(`[brain] Neurons fired (signal: ${res.signal}). Look here before searching the codebase; deep dive with \`node brain/neurolane.mjs read <id> --tier digest|full\` or \`pack <id>\`. To change code, extend the files under \`code:\` and follow their layout and naming; create a new file only when none of them is a natural home.`);
   for (const f of res.fired) out.push(f.text);
   if (res.still.length) out.push(`Still active from earlier turns: ${res.still.join(', ')}`);
   return out.join('\n');

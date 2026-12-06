@@ -13,6 +13,7 @@ import { check, rollup } from './engine/maintenance.mjs';
 import { onPrompt, onPreEdit, onPostEdit, gate } from './engine/hooks.mjs';
 import { install, parseTargets } from './engine/install.mjs';
 import { writeViewer } from './engine/viewer.mjs';
+import { analyzeLayout, formatLayout, repoFiles, writeLayout, LAYOUT_ID } from './engine/layout.mjs';
 import { VERSION } from './engine/version.mjs';
 
 const HELP = `neurolane ${VERSION}: neural knowledge graph for AI agents (no server, files in brain/)
@@ -26,6 +27,8 @@ Explore (pull)
   search <words>                        find neurons
   impact <id> [--threshold 0.2] [--signal product-change]
   pack <id> [--budget 4000]             minimal context for a job, within a token budget
+  layout [--write]                      folders, naming and test placement of this repo;
+                                        --write saves it as facet.layout for agents to follow
 
 Self-ignition (push)
   ignite --text "..." | --files a,b [--signal S] [--dry]
@@ -47,7 +50,8 @@ Change lanes (every code change goes through one)
   lane sync                             on main: merge every lane that arrived via a merge
   lane promote [name|--merged]          on production deploy: provisional becomes permanent
   lane drop [name]                      closed branch, revert or rollback: undo the lane
-  gate <path>                           exit 2 with the reason if editing <path> needs a lane that isn't open
+  gate <path>                           exit 2 with the reason if editing <path> needs a lane that isn't open;
+                                        for a new file no neuron covers, print what to extend instead
 
 Lifecycle and health
   check                                 validate; list stale summaries and obsolete candidates
@@ -99,7 +103,7 @@ function init(brain, flags) {
       summary: String(flags.vision), receptors: { terms: [], symbols: [], paths: [] }, body: `## Digest\n\n${flags.vision}\n` });
   }
   buildIndex(brain);
-  return `Brain ready at ${path.relative(process.cwd(), brain.dir) || '.'}. Next: /brain-map to grow it, or neurolane add ...`;
+  return `Brain ready at ${path.relative(process.cwd(), brain.dir) || '.'}. Next: neurolane layout --write to record the repo's structure, then /brain-map to grow it, or neurolane add ...`;
 }
 
 function addNode(brain, id, f) {
@@ -190,7 +194,7 @@ async function main() {
   if (cmd === 'install') return console.log(install(brain, parseTargets(flags.target)));
   if (cmd === 'gate') {
     if (!pos[0]) throw new UserError('Usage: neurolane gate <path>');
-    process.exitCode = gate(brain, pos[0]);
+    process.exitCode = gate(brain, pos[0], { advise: true });
     if (!process.exitCode) console.log(`OK to edit ${pos[0]}.`);
     return;
   }
@@ -216,6 +220,13 @@ async function main() {
       const res = ignite(brain, { text, files: list(flags.files) || [], signal: flags.signal, remember: !flags.dry });
       return console.log(formatIgnition(res) || 'Nothing fired. Add receptors (--terms, --symbols, --paths) to the neurons that should own this.');
     }
+    case 'layout': {
+      const a = analyzeLayout(repoFiles(brain));
+      if (!flags.write) { const { onFire, digest } = formatLayout(a); return console.log(`${onFire}\n\n${digest}\n\nSave it as ${LAYOUT_ID} with: neurolane layout --write`); }
+      const n = writeLayout(brain, a);
+      buildIndex(brain);
+      return console.log(`${n.version > 1 ? 'Refreshed' : 'Wrote'} ${LAYOUT_ID}: ${n.on_fire}`);
+    }
     case 'add': return console.log(addNode(brain, pos[0], flags));
     case 'update': return console.log(updateNode(brain, pos[0], flags));
     case 'link': return console.log(link(brain, pos[0], pos[1], flags));
@@ -225,7 +236,9 @@ async function main() {
       if (sub === 'open') {
         const { lane, reused, res } = openLane(brain, { ask: flags.ask === true ? '' : flags.ask || pos.slice(1).join(' ') });
         const fired = formatIgnition(res, { header: false });
-        return console.log(`${reused ? 'Added the ask to open' : 'Opened'} lane ${lane.name} on branch ${lane.branch}.\n${fired ? `Validated against these neurons:\n${fired}` : 'No existing neuron fired: this ask adds new ground, so add neurons for it.'}\nNext: add provisional neurons (neurolane add), temporary synapses (neurolane link), and mark replaced neurons (neurolane lane remove <id>). Then edit code.`);
+        const lay = brain.get(LAYOUT_ID);
+        const layout = lay?.on_fire ? `Repo layout (${LAYOUT_ID}): ${lay.on_fire}` : `No layout recorded yet: run neurolane layout --write so new files follow this repo's structure.`;
+        return console.log(`${reused ? 'Added the ask to open' : 'Opened'} lane ${lane.name} on branch ${lane.branch}.\n${fired ? `Validated against these neurons:\n${fired}` : 'No existing neuron fired: check search/overview for an owner before adding neurons for it.'}\n${layout}\nNext: update the neurons that own this (neurolane update), add provisional neurons only for new capabilities (neurolane add), temporary synapses (neurolane link), and mark replaced neurons (neurolane lane remove <id>). Then edit the files under code:, creating new files only beside their siblings.`);
       }
       if (sub === 'status' || !sub) return console.log(laneStatus(brain, arg));
       if (sub === 'list') return console.log(brain.listLanes().filter(Boolean).map((l) => `- ${l.name} (${l.branch}): ${l.status}, opened ${l.opened}: ${l.ask}`).join('\n') || 'No lanes.');
