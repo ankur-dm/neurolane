@@ -24,20 +24,21 @@ While the version is `0.x`, a breaking change bumps the minor number and the cha
 
 1. Make sure `## [Unreleased]` in `CHANGELOG.md` lists what changed (Added, Changed, Deprecated, Removed, Fixed).
 2. On a branch, run `node scripts/release/bump.mjs patch` (or `minor`, `major`, or an exact `1.2.0-rc.1`). It sets both version files and moves the Unreleased notes into a dated section.
-3. Open a PR titled `Release vX.Y.Z` and merge it once CI passes.
-4. Tag the merge commit and push the tag:
-
-   ```sh
-   git tag vX.Y.Z <merge commit> && git push origin vX.Y.Z
-   ```
-
-5. The `release` workflow runs the tests on Node 18, 20 and 22, checks that the tag matches the version, runs `scripts/release/build.mjs`, and publishes a GitHub Release with the changelog section as notes and these assets:
+3. In the same PR, finish the brain lanes that reached main since the last release: `lane merge <name>` for each, then `lane promote --merged`. A release is neurolane's production deploy.
+4. Open a PR titled `Release vX.Y.Z` and merge it once CI passes. That's the whole release: no tag to push.
+5. On every push to main, the `release` workflow checks whether tag `v<package.json version>` exists. If not, it runs the tests on Node 18, 20 and 22, runs `scripts/release/build.mjs`, smoke-tests the archive in a fresh repo, creates the tag on the merge commit, and publishes a GitHub Release with the changelog section as notes and these assets:
    - `neurolane-vX.Y.Z.tar.gz` and `neurolane-vX.Y.Z.zip`
    - `SHA256SUMS`
 
    A version with a pre-release suffix (`-rc.1`, `-beta.2`) is published as a pre-release and never becomes "latest".
 
+Pushing a `vX.Y.Z` tag by hand runs the same workflow, as long as the tag matches `package.json`.
+
 To try the build locally: `npm run build` writes the same files to `dist/`.
+
+## Feature PRs
+
+Feature PRs add their notes under `## [Unreleased]` and leave the version alone, so stacked or parallel PRs never collide. Each release PR then gets its own version: merge one feature PR, cut its release, then merge the next.
 
 ## Fixing a bad release
 

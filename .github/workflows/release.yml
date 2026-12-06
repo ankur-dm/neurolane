@@ -1,14 +1,42 @@
 name: release
+# Publishes vX.Y.Z when the version in package.json lands on main and that tag doesn't exist yet,
+# so merging a "Release vX.Y.Z" PR is the whole release. Pushing a vX.Y.Z tag by hand also works.
 on:
   push:
+    branches: [main]
     tags: ['v*.*.*']
 permissions:
   contents: read
 concurrency:
-  group: release-${{ github.ref }}
+  group: release
   cancel-in-progress: false
 jobs:
+  detect:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.v.outputs.tag }}
+      publish: ${{ steps.v.outputs.publish }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: v
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag="v$(node -p "require('./package.json').version")"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          if [[ "$GITHUB_REF_TYPE" == tag && "$GITHUB_REF_NAME" != "$tag" ]]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match package.json version ($tag)"; exit 1
+          fi
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Release $tag already exists; nothing to publish."
+            echo "publish=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "publish=true" >> "$GITHUB_OUTPUT"
+          fi
   test:
+    needs: detect
+    if: needs.detect.outputs.publish == 'true'
     runs-on: ubuntu-latest
     strategy:
       matrix:
@@ -22,36 +50,37 @@ jobs:
       - run: npm test
       - run: node brain/neurolane.mjs check
   publish:
-    needs: test
+    needs: [detect, test]
     runs-on: ubuntu-latest
     permissions:
       contents: write
+    env:
+      TAG: ${{ needs.detect.outputs.tag }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - name: Build archives (fails unless the tag matches the version)
-        run: node scripts/release/build.mjs --tag "$GITHUB_REF_NAME"
+      - name: Build archives (fails unless the changelog has this version)
+        run: node scripts/release/build.mjs --tag "$TAG"
       - name: Smoke-test the archive in a fresh repo
         run: |
           set -euo pipefail
           dir=$(mktemp -d)
           cd "$dir" && git init -q
-          tar -xzf "$GITHUB_WORKSPACE/dist/neurolane-$GITHUB_REF_NAME.tar.gz" --strip-components=1 "neurolane-$GITHUB_REF_NAME/brain"
-          test "$(node brain/neurolane.mjs version)" = "${GITHUB_REF_NAME#v}"
+          tar -xzf "$GITHUB_WORKSPACE/dist/neurolane-$TAG.tar.gz" --strip-components=1 "neurolane-$TAG/brain"
+          test "$(node brain/neurolane.mjs version)" = "${TAG#v}"
           node brain/neurolane.mjs init --vision "smoke test"
           node brain/neurolane.mjs install --target all
           test -f AGENTS.md && test -f CLAUDE.md && test -f GEMINI.md
           test -f .agents/skills/brain-map/SKILL.md && test -f .claude/commands/brain-map.md
           node brain/neurolane.mjs check
-      - name: Publish GitHub Release
+      - name: Tag and publish the GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          tag="$GITHUB_REF_NAME"
           flags=()
-          if [[ "$tag" == *-* ]]; then flags+=(--prerelease --latest=false); fi
-          gh release create "$tag" dist/*.tar.gz dist/*.zip dist/SHA256SUMS \
-            --title "neurolane $tag" --notes-file dist/RELEASE_NOTES.md --verify-tag "${flags[@]}"
+          if [[ "$TAG" == *-* ]]; then flags+=(--prerelease --latest=false); fi
+          gh release create "$TAG" dist/*.tar.gz dist/*.zip dist/SHA256SUMS \
+            --target "$GITHUB_SHA" --title "neurolane $TAG" --notes-file dist/RELEASE_NOTES.md "${flags[@]}"

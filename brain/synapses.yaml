@@ -5,33 +5,23 @@ synapses:
     type: depends_on
     weight: 0.8
     note: packages the CLI and stamps its VERSION
-    provisional: true
-    lane: claude-project-thread-75qvhn
   - from: impl-infra.release
     to: impl-be.skills
     type: depends_on
     weight: 0.8
     note: ships the skills in the same versioned archive
-    provisional: true
-    lane: claude-project-thread-75qvhn
   - from: impl-be.skills
     to: impl-be.cli
     type: depends_on
     weight: 0.8
     note: every skill shells out to the CLI
-    provisional: true
-    lane: claude-project-thread-75qvhn
   - from: concept.any-agent
     to: impl-be.skills
     type: about
     weight: 0.9
     note: skills are converted to each platform's format
-    provisional: true
-    lane: claude-project-thread-75qvhn
   - from: concept.any-agent
     to: impl-be.cli
     type: about
     weight: 0.9
     note: install targets and the gate command make the CLI platform-neutral
-    provisional: true
-    lane: claude-project-thread-75qvhn

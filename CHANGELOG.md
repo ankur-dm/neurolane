@@ -4,7 +4,7 @@ All notable changes to neurolane are recorded here. The format follows [Keep a C
 
 ## [Unreleased]
 
-## [0.1.0] - 2026-12-05
+## [0.1.0] - 2026-12-06
 
 First tagged release.
 
@@ -15,7 +15,7 @@ First tagged release.
 - `install --target claude,agents,gemini,copilot|all` wires neurolane into any agent: the protocol as a managed block in `CLAUDE.md`, `AGENTS.md` or `GEMINI.md`, the skills as Agent Skills (`SKILL.md`) in `.agents/skills`, `.gemini/skills` or `.github/skills`, and for Claude Code the `/brain-*` slash commands and hooks.
 - `gate <path>`: the change-lane check as a command, for agents without hooks.
 - `version` (also `--version`) prints the installed release.
-- Versioned releases: `scripts/release/bump.mjs` and `scripts/release/build.mjs`, and a tag-driven GitHub Actions workflow that publishes `.tar.gz` and `.zip` archives with `SHA256SUMS`.
+- Versioned releases: `scripts/release/bump.mjs` and `scripts/release/build.mjs`, and a GitHub Actions workflow that publishes `.tar.gz` and `.zip` archives with `SHA256SUMS` as soon as a new version lands on main (or a `vX.Y.Z` tag is pushed).
 
 [Unreleased]: https://github.com/ankur-dm/neurolane/compare/v0.1.0...HEAD
 [0.1.0]: https://github.com/ankur-dm/neurolane/releases/tag/v0.1.0

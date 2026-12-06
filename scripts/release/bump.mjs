@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 // Prepare a release: set the version everywhere and roll CHANGELOG "Unreleased" into it.
 // Usage: node scripts/release/bump.mjs <major|minor|patch|X.Y.Z[-pre]>
-// Then: commit "Release vX.Y.Z" in a PR, merge it, tag the merge commit vX.Y.Z and push the
-// tag; .github/workflows/release.yml tests, builds and publishes the GitHub Release.
+// Then: commit "Release vX.Y.Z" in a PR and merge it; on main, .github/workflows/release.yml
+// sees the new version, tests, builds, tags vX.Y.Z and publishes the GitHub Release.
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -37,5 +37,5 @@ fs.writeFileSync(pj, fs.readFileSync(pj, 'utf8').replace(/"version":\s*"[^"]+"/,
 const vf = path.join(ROOT, 'brain/engine/version.mjs');
 fs.writeFileSync(vf, fs.readFileSync(vf, 'utf8').replace(/VERSION\s*=\s*'[^']+'/, `VERSION = '${next}'`));
 
-console.log(`Bumped ${cur} -> ${next}. Next: commit "Release v${next}", merge it to main, then
-  git tag v${next} <merge commit> && git push origin v${next}`);
+console.log(`Bumped ${cur} -> ${next}. Next: commit "Release v${next}" and merge it to main.
+The release workflow then tags v${next} and publishes the GitHub Release.`);
