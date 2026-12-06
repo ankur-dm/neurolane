@@ -53,8 +53,8 @@ function normPath(p) {
 
 // The base each side applies: the plug's own base, else its service's plug_base; the
 // socket's own base, else its service's socket_base.
-const plugSig = (card, plug) => normSig(plug.signature, plug.base ?? card.plug_base);
-const socketSig = (card, socket) => normSig(socket.signature, socket.base ?? card.socket_base);
+export const plugSig = (card, plug) => normSig(plug.signature, plug.base ?? card.plug_base);
+export const socketSig = (card, socket) => normSig(socket.signature, socket.base ?? card.socket_base);
 
 // A glob, or a plain folder path, which covers everything under it.
 export const pathMatch = (g, f) => globMatch(g, f) || (!/[*?[{]/.test(g) && String(f).startsWith(`${String(g).replace(/\/+$/, '')}/`));
@@ -97,7 +97,7 @@ function readFolder(dir) {
   const peersFile = readYaml(path.join(dir, 'peers.yaml'));
   return {
     format: ECO_FORMAT, service: service.service, summary: service.summary, owner: service.owner, repo: service.repo,
-    runtime: service.runtime, environments: service.environments, plug_base: service.plug_base, socket_base: service.socket_base,
+    runtime: service.runtime, environments: service.environments, plug_base: service.plug_base, socket_base: service.socket_base, tier: service.tier, registry: service.registry,
     sockets: items('sockets', 'socket'), plugs: items('plugs', 'plug'), ops,
     peers: peersFile?.peers || {}, source: dir,
   };
@@ -193,15 +193,16 @@ export function authKind(card, id) {
 export function join(cards) {
   const pairs = [], dangling = [], external = [], used = new Set();
   const loaded = new Set(cards.map((c) => c.service));
+  // Index sockets by signature once, so a join over thousands of services stays linear.
+  const bySig = new Map();
+  for (const to of cards) for (const socket of to.sockets || []) {
+    const k = socketSig(to, socket);
+    (bySig.get(k) || bySig.set(k, []).get(k)).push({ to, socket });
+  }
   for (const from of cards) {
     for (const plug of from.plugs || []) {
       const sig = plugSig(from, plug);
-      const hits = [];
-      for (const to of cards) {
-        if (to === from) continue;
-        if (plug.target && to.service !== plug.target) continue;
-        for (const socket of to.sockets || []) if (socketSig(to, socket) === sig) hits.push({ to, socket });
-      }
+      const hits = (bySig.get(sig) || []).filter(({ to }) => to !== from && (!plug.target || to.service === plug.target));
       if (!hits.length) {
         // A plug into something that will never have a brain (a database, a SaaS API) is external,
         // not dangling, unless its target is a service that is loaded.
@@ -282,7 +283,7 @@ export function loadPeers(brain, own, names = []) {
   });
 }
 
-const svc = (c) => c.service || '(unnamed)';
+export const svc = (c) => c.service || '(unnamed)';
 const pad = (s, n) => String(s).padEnd(n);
 
 export function formatJoin(cards, j, { budget = 2000 } = {}) {
@@ -390,11 +391,11 @@ export function impactEco(own, peers, id, lanesByConn = new Map()) {
 
 // ---------- writing ----------
 
-export function initEco(brain, { service, summary, owner, repo, runtime, plugBase, socketBase }) {
+export function initEco(brain, { service, summary, owner, repo, runtime, plugBase, socketBase, tier, registry }) {
   if (!service || service === true) throw new UserError('Usage: neurolane eco init --service <name> [--summary "..."]');
   const dir = ecoDir(brain);
   if (fs.existsSync(path.join(dir, 'service.yaml'))) throw new UserError(`An ecosystem already exists at ${path.relative(brain.root, dir)}.`);
-  writeYaml(path.join(dir, 'service.yaml'), { format: ECO_FORMAT, service, summary, owner, repo, runtime, environments: [], plug_base: plugBase, socket_base: socketBase }, 'The service card. Spec: brain/setup/ecosystem/SPEC.md');
+  writeYaml(path.join(dir, 'service.yaml'), { format: ECO_FORMAT, service, summary, owner, repo, runtime, environments: [], plug_base: plugBase, socket_base: socketBase, tier, registry }, 'The service card. Spec: brain/setup/ecosystem/SPEC.md');
   fs.mkdirSync(path.join(dir, 'sockets'), { recursive: true });
   fs.mkdirSync(path.join(dir, 'plugs'), { recursive: true });
   const ops = {
@@ -433,6 +434,7 @@ function applyFlags(item, f) {
   set('signature', str(f.sig || f.signature));
   for (const k of ['summary', 'auth', 'owner', 'source', 'base']) set(k, str(f[k]));
   for (const k of ['limits', 'config', 'paths']) set(k, lst(f[k]));
+  if (f.passthrough !== undefined) item.passthrough = f.passthrough !== 'false';
   if (item.direction === 'socket') {
     const c = { ...(item.contract || {}) };
     if (str(f.version)) c.version = str(f.version);
@@ -512,13 +514,15 @@ export function addPeer(brain, name, location) {
   return card;
 }
 
-export function exportCard(brain) {
+export function exportCard(brain, { write = true } = {}) {
   const card = loadOwn(brain);
   const { source, peers, ...rest } = card;
   const strip = (x) => { const { file, lane, ...o } = x; return o; };
   const out = { ...rest, sockets: rest.sockets.map(strip), plugs: rest.plugs.map(strip), fingerprint: fingerprint(card), generated: today() };
   const f = path.join(ecoDir(brain), 'card.json');
-  fs.writeFileSync(f, `${JSON.stringify(out, null, 2)}\n`);
+  const commit = brain.git(['rev-parse', '--short', 'HEAD']);
+  if (commit) out.commit = commit;
+  if (write) fs.writeFileSync(f, `${JSON.stringify(out, null, 2)}\n`);
   return { file: f, card: out };
 }
 
@@ -652,7 +656,7 @@ export function chained(socket, plug) {
   return asList(plug.via).includes(socket.id) || asList(socket.calls).includes(plug.id) || overlaps(socket.paths, plug.paths);
 }
 
-const budgetOf = (plug) => (Number(plug.timeout_ms) || 0) * ((Number(plug.retries?.max) || 0) + 1);
+export const budgetOf = (plug) => (Number(plug.timeout_ms) || 0) * ((Number(plug.retries?.max) || 0) + 1);
 
 export function interdeps(cards, j) {
   const out = [];
@@ -874,4 +878,41 @@ export function recordDiscovery(brain, source, detail) {
   const doc = readYaml(f) || {};
   doc.discovery = { ...(doc.discovery || {}), [source]: { ...detail, last_run: today() } };
   writeYaml(f, doc, 'The service card. Spec: brain/setup/ecosystem/SPEC.md');
+}
+
+// ---------- one owner per fact ----------
+
+// A plug that restates its socket's whole request or response copies the provider's contract:
+// two places to keep in step. It should list only what this client sends or reads, or nothing
+// at all to take the whole contract from the provider.
+export function redundantCopies(own, j) {
+  const same = (a, b) => {
+    const fa = fields(a), fb = fields(b);
+    const ka = Object.keys(fa).sort(), kb = Object.keys(fb).sort();
+    return ka.length > 2 && ka.join() === kb.join() && ka.every((k) => fa[k].type === fb[k].type);
+  };
+  const out = [];
+  for (const p of j.pairs.filter((x) => x.from === own)) {
+    const copies = [];
+    if (p.plug.sends && p.socket.contract?.request && same(p.plug.sends, p.socket.contract.request)) copies.push('sends');
+    if (p.plug.reads && p.socket.contract?.response && same(p.plug.reads, p.socket.contract.response)) copies.push('reads');
+    if (copies.length) out.push(`plugs/${p.plug.id}: ${copies.join(' and ')} copy ${svc(p.to)}/${p.socket.id}'s whole contract. Keep only the fields this client uses, or drop them to inherit the provider's (eco contract ${p.plug.id} shows it).`);
+  }
+  return out;
+}
+
+// The provider's contract for one of our plugs, read where it lives instead of copied here.
+export function contractFor(own, j, plugId) {
+  const plug = (own.plugs || []).find((p) => p.id === plugId);
+  if (!plug) throw new UserError(`No plug ${plugId}.`);
+  const p = j.pairs.find((x) => x.from === own && x.plug === plug);
+  if (!p) return `plugs/${plugId} (${plugSig(own, plug)}) matches no loaded socket. Load the provider with --with, a peer or --registry.`;
+  const c = p.socket.contract || {};
+  const uses = (m) => (m ? Object.keys(m).map((k) => k.replace(/\?$/, '')).join(', ') : 'all of it (inherits)');
+  return [
+    `${plugId} -> ${svc(p.to)}/${p.socket.id} [${p.sig}] ${p.verdict}`,
+    `  provider contract (owned by ${svc(p.to)}${p.to.commit ? ` @ ${p.to.commit}` : ''}):`,
+    stringifyYaml({ version: c.version, request: c.request, response: c.response, any_of: c.any_of, auth: p.socket.auth, limits: p.socket.limits }).trimEnd().split('\n').map((l) => `    ${l}`).join('\n'),
+    `  this plug expects ${plug.expects || '(any version)'}; sends ${uses(plug.sends)}; reads ${uses(plug.reads)}`,
+  ].join('\n');
 }

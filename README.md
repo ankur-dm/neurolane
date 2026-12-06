@@ -56,7 +56,7 @@ Read [`CHANGELOG.md`](CHANGELOG.md) before a minor upgrade while neurolane is on
 
 Restart your agent, then ask it to run the `brain-map` skill (`/brain-map` in Claude Code) to grow the graph. `node brain/neurolane.mjs help` lists every command, and `node brain/neurolane.mjs view` writes a browsable map you can open in a browser.
 
-To describe how this service connects to others (its clients, the services it calls, rate limits, config, security and deploy), run the `brain-eco` skill. It keeps that map in `brain/ecosystem/`, out of everyday context, and `node brain/neurolane.mjs eco join --with ../other-service` combines two services' maps so an agent sees one system. This is an alpha: see [the spec](brain/setup/ecosystem/SPEC.md).
+To describe how this service connects to others (its clients, the services it calls, rate limits, config, security and deploy), run the `brain-eco` skill. It keeps that map in `brain/ecosystem/`, out of everyday context, and `node brain/neurolane.mjs eco join --with ../other-service` combines two services' maps so an agent sees one system. Across many services, each one publishes its card to a shared registry folder (`eco publish`), hears only about changes that reach its own plugs (`eco changes`), and can see how far a change would travel (`eco cascade`). This is an alpha: see [the spec](brain/setup/ecosystem/SPEC.md).
 
 In your deploy pipeline, after a successful production deploy, run:
 

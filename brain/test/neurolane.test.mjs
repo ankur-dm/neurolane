@@ -290,6 +290,7 @@ test('parallel sessions see related lanes and ignore unrelated ones', () => {
 
 // ---------- ecosystem: plugs and sockets ----------
 const FIX = path.join(SRC, 'test', 'fixtures', 'ecosystem');
+const reg_ = await import('../engine/registry.mjs');
 const eco = await import('../engine/ecosystem.mjs');
 const fixtureCards = (...names) => names.map((n) => eco.loadCard(path.join(FIX, n)));
 
@@ -488,4 +489,104 @@ test('eco: second-trial fixes (bump hints, type checks, IP limits, unguarded cha
   const deps = eco.interdeps([be, web, app], eco.join([be, web, app]));
   assert.match(deps.find((d) => d.kind === 'shared-limit').text, /keyed per IP/);
   assert.match(deps.find((d) => d.kind === 'chain').text, /nothing bounds how long the caller waits/);
+});
+
+// Small cards for registry and cascade tests: sockets "sig" and plugs "sig" by id.
+const card = (service, { sockets = {}, plugs = {}, tier } = {}) => ({
+  format: 'neurolane-eco/v1', service, tier, ops: {},
+  sockets: Object.entries(sockets).map(([id, o]) => ({ id, direction: 'socket', ...(typeof o === 'string' ? { signature: o } : o) })),
+  plugs: Object.entries(plugs).map(([id, o]) => ({ id, direction: 'plug', ...(typeof o === 'string' ? { signature: o } : o) })),
+});
+
+test('eco registry: publish dedupes, notifies only affected clients, shows in-flight lanes and neighbourhoods', () => {
+  const s = ecoSandbox();
+  const reg = fs.mkdtempSync(path.join(os.tmpdir(), 'eco-reg-'));
+  for (const n of ['payments-service', 'checkout-web']) {
+    const c = eco.loadCard(path.join(FIX, n));
+    const { source, peers, ...rest } = c;
+    fs.mkdirSync(path.join(reg, 'cards'), { recursive: true });
+    fs.writeFileSync(path.join(reg, 'cards', `${n}.json`), JSON.stringify({ ...rest, fingerprint: eco.fingerprint(c) }));
+  }
+  reg_.buildRegistryIndex(reg);
+  // Outside a lane, publish writes the running card; a second publish with no change writes nothing.
+  assert.match(s.neurolane('eco', 'publish', '--registry', reg, '--main'), /Published .*orders-api\.json/);
+  assert.match(s.neurolane('eco', 'publish', '--registry', reg, '--main'), /Unchanged \(same fingerprint\)/);
+  const idx = JSON.parse(fs.readFileSync(path.join(reg, 'index.json'), 'utf8'));
+  assert.deepEqual(idx.signatures['http POST /v1/orders'].sockets, ['orders-api/orders-create@2.3.0']);
+  assert.ok(!JSON.stringify(idx).includes('cart_id'), 'the index points at cards and copies no contract');
+  // Neighbourhood comes from the index: both are one hop away.
+  assert.match(s.neurolane('eco', 'neighbourhood', '--registry', reg), /hop 1: checkout-web, payments-service/);
+  assert.match(s.neurolane('eco', 'join', '--registry', reg, '--hops', '1'), /3 services joined/);
+  // A breaking version bump notifies the client whose connection changed, and only it.
+  s.neurolane('eco', 'update', 'orders-create', '--version', '3.0.0');
+  assert.match(s.neurolane('eco', 'publish', '--registry', reg, '--main'), /Notified 1 client\(s\):\n  - checkout-web\/place-order -> orders-api\/orders-create: fits -> version-gap, version 2.3.0 -> 3.0.0/);
+  assert.deepEqual(fs.readdirSync(path.join(reg, 'notices')), ['checkout-web.jsonl']);
+  // In flight: a payments lane that would break this service's plug shows up before it merges.
+  const pay = eco.loadCard(path.join(reg, 'cards', 'payments-service.json'));
+  pay.sockets = pay.sockets.map((x) => ({ ...x, contract: { ...x.contract, version: '2.0.0' } }));
+  fs.mkdirSync(path.join(reg, 'inflight'));
+  fs.writeFileSync(path.join(reg, 'inflight', 'payments-service__v2.json'), JSON.stringify({ service: 'payments-service', lane: 'v2', branch: 'feat/v2', card: pay }));
+  assert.match(s.neurolane('eco', 'changes', '--registry', reg), /In flight[^\n]*\n  - orders-api\/charge-payment -> payments-service\/charge: lane v2 \(feat\/v2\) would make it version-gap \(now drift\), version 1.5.0 -> 2.0.0/);
+  // Notices reach this service's prompt as one line, and --seen clears it.
+  fs.appendFileSync(path.join(s.dir, 'brain/ecosystem/service.yaml'), `registry: ${reg}\n`);
+  fs.writeFileSync(path.join(reg, 'notices', 'orders-api.jsonl'), `${JSON.stringify({ conn: 'orders-api/charge-payment -> payments-service/charge', before: 'drift', after: 'fits' })}\n`);
+  assert.match(s.hook('prompt', { prompt: 'tidy the readme' }).stdout, /1 upstream change\(s\) reached this service's plugs/);
+  assert.match(s.neurolane('eco', 'changes', '--seen'), /drift -> fits/);
+  assert.doesNotMatch(s.hook('prompt', { prompt: 'tidy the readme' }).stdout, /upstream change/);
+});
+
+test('eco cascade: tiers, indirect chains, passthrough, diamonds, cycles and hubs', () => {
+  const db = card('ledger', { tier: 'data', sockets: { write: 'http POST /ledger' } });
+  const pay = card('payments', { tier: 'core', sockets: { charge: { signature: 'http POST /charge', calls: ['ledger'] } }, plugs: { ledger: 'http POST /ledger' } });
+  const refunds = card('refunds', { tier: 'core', sockets: { refund: { signature: 'http POST /refund', calls: ['ledger'] } }, plugs: { ledger: { signature: 'http POST /ledger', passthrough: true } } });
+  const orders = card('orders', { tier: 'core', sockets: { create: { signature: 'http POST /orders', calls: ['charge', 'refund'] } }, plugs: { charge: 'http POST /charge', refund: 'http POST /refund' } });
+  const web = card('web', { tier: 'edge', plugs: { order: 'http POST /orders' } });
+  const r = reg_.cascade([db, pay, refunds, orders, web], 'ledger', 'write', { decay: 0.5, threshold: 0.1 });
+  const at = Object.fromEntries(r.affected.map((a) => [a.key, a]));
+  assert.equal(at['payments/charge'].charge, 0.5);
+  assert.equal(at['refunds/refund'].charge, 1, 'passthrough carries the change at full strength');
+  assert.equal(at['orders/create'].charge, 0.5, 'the strongest route wins');
+  assert.equal(at['orders/create'].routes, 2, 'a diamond: reached through payments and refunds');
+  assert.equal(at.web.charge, 0.5);
+  const out = reg_.formatCascade(r);
+  assert.match(out, /tier core: refunds\/refund 1\.00 hop 1/);
+  assert.match(out, /Diamonds: orders\/create \(2 routes\)/);
+  // The threshold stops weak signals; latency stops at async hops.
+  assert.ok(!reg_.cascade([db, pay, refunds, orders, web], 'ledger', 'write', { threshold: 0.6 }).affected.some((a) => a.key === 'web'));
+  const bus = card('bus', { sockets: { ev: 'event kafka x' } });
+  const prod = card('prod', { sockets: { api: { signature: 'http GET /p', calls: ['emit'] } }, plugs: { emit: 'event kafka x' } });
+  assert.equal(reg_.cascade([bus, prod], 'bus', 'ev', { kind: 'latency' }).affected.length, 0);
+  // A cycle is reported and not followed twice.
+  const a = card('a', { sockets: { s: { signature: 'http GET /a', calls: ['b'] } }, plugs: { b: 'http GET /b' } });
+  const b = card('b', { sockets: { s: { signature: 'http GET /b', calls: ['a'] } }, plugs: { a: 'http GET /a' } });
+  assert.match(reg_.formatCascade(reg_.cascade([a, b], 'a', 's', { threshold: 0.01 })), /Cycle: .*a\/s.*b\/s|Cycle: .*b\/s.*a\/s/);
+  // A hub with many callers is summarised.
+  const hub = card('hub', { sockets: { s: 'http GET /hub' } });
+  const many = Array.from({ length: 14 }, (_, i) => card(`c${String(i).padStart(2, '0')}`, { plugs: { h: 'http GET /hub' } }));
+  assert.match(reg_.formatCascade(reg_.cascade([hub, ...many], 'hub', 's')), /\+9 more \(hub: summarised\)/);
+});
+
+test('eco: observed traffic vs declared, and plugs inherit contracts instead of copying them', () => {
+  const cards = fixtureCards('orders-api', 'payments-service', 'checkout-web', 'partner-gateway');
+  const obs = [
+    { client: 'checkout-web', server: 'orders-api', method: 'POST', path: '/v1/orders', count: 40 },
+    { client: 'checkout-web', server: 'orders-api', method: 'GET', path: '/v1/orders/123', count: 3 },
+    { client: 'mobile', server: 'orders-api', method: 'POST', path: '/v1/orders', count: 5 },
+  ];
+  const r = reg_.observed(cards, obs);
+  assert.equal(r.matched, 1);
+  assert.match(r.seenUndeclared[0].why, /orders-api declares no socket for GET \/v1\/orders\/123/);
+  assert.match(r.unknown[0].why, /caller mobile has no card/);
+  assert.deepEqual(r.declaredUnseen, ['partner-gateway/forward-order -> orders-api/orders-create']);
+  const f = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'obs-')), 'traffic.txt');
+  fs.writeFileSync(f, '# client server method path count\ncheckout-web orders-api POST /v1/orders 40\n');
+  assert.deepEqual(reg_.readObserved(f), [obs[0]]);
+  // A plug that restates the whole contract is flagged; one with no fields inherits it.
+  const prov = card('p', { sockets: { s: { signature: 'http POST /x', contract: { version: '1.0.0', request: { a: 'string!', b: 'int', c: 'string' }, response: { id: 'string!' } } } } });
+  const copy = card('c', { plugs: { x: { signature: 'http POST /x', sends: { a: 'string!', b: 'int', c: 'string' } } } });
+  const lean = card('l', { plugs: { x: 'http POST /x' } });
+  assert.match(eco.redundantCopies(copy, eco.join([copy, prov]))[0], /sends copy p\/s's whole contract/);
+  assert.deepEqual(eco.redundantCopies(lean, eco.join([lean, prov])), []);
+  assert.equal(eco.join([lean, prov]).pairs[0].verdict, 'fits');
+  assert.match(eco.contractFor(lean, eco.join([lean, prov]), 'x'), /provider contract \(owned by p\)[\s\S]*a: "string!"[\s\S]*sends all of it \(inherits\)/);
 });

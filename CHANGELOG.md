@@ -14,6 +14,10 @@ All notable changes to neurolane are recorded here. The format follows [Keep a C
 - The `brain-eco` skill maps a service's ecosystem, asking the user first which discovery sources to use (code, connectors such as GitHub or Slack, a local scan).
 - `eco update <id>` and `eco remove <id>` change or delete one entry; inside a lane, `lane drop` restores the old file.
 - `plug_base` / `socket_base` in `service.yaml` (and `--base` per entry) for clients whose baseURL ends in a prefix such as `/api`; `external` plugs (`saas`, `db`, `cache`, `file` by default) are listed apart instead of as dangling; optional reads (`field?`) and `contract.any_of` groups; `--retries 3:exponential:429`.
+- Ecosystem registry for many services: `eco publish` (one card per service, an index by signature that copies no contract, in-flight cards from open lanes, unchanged fingerprints skipped), notices to the clients whose connection changed and `eco changes` (plus a one-line prompt pointer), `eco neighbourhood --hops k` and `--registry R [--hops k]` on `join`, `connections`, `impact`, `cascade` and `observed`.
+- `eco cascade <socket>`: how far a change travels upstream across tiers and indirect service-to-service chains, with decay, `passthrough`, diamonds (routes), cycles and hub summaries; `--kind latency` follows synchronous hops only.
+- `eco observed <traffic file>`: declared connections checked against gateway or OTel traffic.
+- One owner per fact: plugs list only the fields they use or inherit the provider's contract; `eco contract <plug>` shows it and `eco check` flags plugs that copy a whole contract. `tier` and `registry` in `service.yaml`, `--passthrough` on entries.
 - YAML reader: inline maps (`{a: b}`), nested inline lists and trailing `# comments`.
 
 ### Fixed

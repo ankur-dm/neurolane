@@ -31,3 +31,5 @@ updates: [impl-be.cli, impl-be.skills, vision]
 asks:
   - "Also: optional discovery that asks the user which sources (connectors, local scan) to use; each plug-to-socket connection isolated as its own lane with interdependencies reported; neuron changes linked to the edges they affect"
   - "Fix the ecosystem alpha's gaps found in the Dheemoney trial: client path params, base paths, enum fields, optional reads, external plugs, eco update/remove"
+  - "Scale the ecosystem to thousands of services: a registry of published cards indexed by signature, neighbourhood loading, change notices to subscribers, decayed cascade over layered trees, indirect chains, diamonds and cycles, hub summaries, observed-vs-declared check"
+  - "One owner per fact across repos: plugs reference provider contracts by signature and version instead of copying them; registry stores one card per service and an index"

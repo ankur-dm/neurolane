@@ -16,7 +16,8 @@ import { writeViewer } from './engine/viewer.mjs';
 import { analyzeLayout, formatLayout, repoFiles, writeLayout, LAYOUT_ID } from './engine/layout.mjs';
 import { VERSION } from './engine/version.mjs';
 import { publishLane, relatedPeers, formatPeers, collectPeers } from './engine/peers.mjs';
-import { loadOwn, initEco, addEco, updateEco, removeEco, addPeer, exportCard, checkEco, overviewEco, showEco, impactEco, join, formatJoin, loadPeers, ecoDir, findConnection, formatConnections, showConnection, interdeps, formatInterdeps, markOk, discoverLocal, recordDiscovery, reviewNeeded, formatReview } from './engine/ecosystem.mjs';
+import { loadOwn, initEco, addEco, updateEco, removeEco, addPeer, exportCard, checkEco, overviewEco, showEco, impactEco, join, formatJoin, loadPeers, ecoDir, findConnection, formatConnections, showConnection, interdeps, formatInterdeps, markOk, discoverLocal, recordDiscovery, reviewNeeded, formatReview, redundantCopies, contractFor } from './engine/ecosystem.mjs';
+import { registryDir, registryCardsFor, publish, changes, formatChanges, formatNeighbourhood, cascade, formatCascade, readObserved, observed, formatObserved } from './engine/registry.mjs';
 
 const HELP = `neurolane ${VERSION}: neural knowledge graph for AI agents (no server, files in brain/)
 
@@ -65,11 +66,13 @@ Change lanes (every code change goes through one)
 Ecosystem (a service's edges, in brain/ecosystem/; never loaded by ignite)
   eco init --service <name> [--summary S] [--owner O] [--runtime R]
       [--plug-base /api] [--socket-base /api]   path prefix the code leaves out (baseURL, context path)
+      [--tier edge|core|data] [--registry <folder>]
   eco add socket|plug <id> --sig "http POST /v1/orders" [--summary S] [--fields a:string!,b:int]
       [--returns x:string] [--version 1.0.0] [--clients a,b] [--target svc] [--expects ^1.2]
       [--auth A] [--limits L] [--config K] [--paths "src/**"] [--owner O] [--source S]
       [--calls plug,plug] [--any-of "a,b;c,d"] (socket) [--via socket] [--timeout-ms N]
-      [--retries 3:exponential:429] [--base /api] [--external] (plug). Fields: name:type, "!" required,
+      [--retries 3:exponential:429] [--base /api] [--external] (plug) [--passthrough] (the data
+      flows on unchanged, so a contract change cascades at full strength). Fields: name:type, "!" required,
       "?" optional (reads only), enum(A,B) and list<T> allowed.
   eco update <id> --field value ...     change given fields only (lane drop restores the old file)
   eco remove <id>                       delete a socket or plug (lane drop restores it)
@@ -85,6 +88,20 @@ Ecosystem (a service's edges, in brain/ecosystem/; never loaded by ignite)
   eco connection "<id or part>"         one connection alone: both ends, verdict, dependencies
   eco impact <socket-id> [--with ...]   clients, upstream and downstream connections a change reaches
   eco ok <id> [--note "..."]            this lane reviewed a socket/plug and it is unchanged
+  eco contract <plug>                   the provider's contract for a plug, read where it lives (no copy)
+
+Ecosystem registry (many services: --registry <folder>, NEUROLANE_REGISTRY or service.yaml registry:)
+  eco publish [--main]                  publish card.json; from an open lane it goes in flight, else it
+                                        replaces the running card and notifies clients whose connection changed
+  eco changes [--seen]                  upstream changes that reached this service's plugs, and open
+                                        lanes elsewhere that would change them
+  eco neighbourhood [--hops 1]          services within k hops, read from the index only
+  eco join|connections|impact --registry R [--hops 1]   join with registry cards (k hops when given)
+  eco cascade <socket> [--service S] [--kind contract|latency] [--decay 0.5] [--threshold 0.2]
+                                        how far a change travels upstream: tiers, indirect chains,
+                                        diamonds (routes), cycles; hubs summarised
+  eco observed <traffic file>           traffic (gateway logs, OTel) vs declared: seen-but-undeclared,
+                                        declared-but-unseen. Lines: "client server METHOD /path [count]"
   eco discover --local <dir,dir> [--add]
                                         find other services' brains and API specs on disk
                                         (ask the person which folders first); --add makes them peers
@@ -231,10 +248,19 @@ function lanesByConnection(brain) {
 
 function eco(brain, [sub, ...args], f) {
   const peersFor = (own, names) => [...loadPeers(brain, own, names), ...(list(f.with) || []).map((p) => loadPeers(brain, {}, [path.resolve(p)])[0])];
-  const everything = (names = []) => { const own = loadOwn(brain); const cards = [own, ...peersFor(own, names)]; return { own, cards, j: join(cards) }; };
+  // Cards to join: this service, its peers and --with paths, and with --registry the registry's
+  // cards (only those within --hops of this service when given). A service appears once.
+  const everything = (names = []) => {
+    const own = loadOwn(brain);
+    const reg = f.registry ? registryDir(brain, f.registry) : null;
+    const fromReg = reg ? registryCardsFor(reg, own, f.hops === undefined ? undefined : num(f.hops, 1)).slice(1) : [];
+    const seen = new Set();
+    const cards = [own, ...peersFor(own, names), ...fromReg].filter((c) => !seen.has(c.service) && seen.add(c.service));
+    return { own, cards, j: join(cards) };
+  };
   switch (sub) {
     case 'init': {
-      const dir = initEco(brain, { service: f.service, summary: f.summary, owner: f.owner, repo: f.repo, runtime: f.runtime, plugBase: f['plug-base'], socketBase: f['socket-base'] });
+      const dir = initEco(brain, { service: f.service, summary: f.summary, owner: f.owner, repo: f.repo, runtime: f.runtime, plugBase: f['plug-base'], socketBase: f['socket-base'], tier: f.tier === true ? undefined : f.tier, registry: f.registry === true ? undefined : f.registry });
       return `Created ${path.relative(process.cwd(), dir)} for ${f.service}. Next: eco add socket|plug <id> --sig "..." for each inbound and outbound integration (the brain-eco skill walks through it, including optional discovery), fill ops/*.yaml, then eco export.`;
     }
     case 'add': {
@@ -252,6 +278,7 @@ function eco(brain, [sub, ...args], f) {
       const r = checkEco(brain, repoFiles(brain));
       const review = reviewNeeded(brain, currentLane(brain));
       if (review.length) r.warnings.push(formatReview(review));
+      try { const { own, cards, j } = everything(); if (cards.length > 1) r.warnings.push(...redundantCopies(own, j)); } catch { /* peers are optional here */ }
       const out = [];
       if (r.errors.length) out.push('Errors:', ...r.errors.map((e) => `  - ${e}`));
       if (r.warnings.length) out.push('Warnings:', ...r.warnings.map((e) => `  - ${e}`));
@@ -279,6 +306,31 @@ function eco(brain, [sub, ...args], f) {
       return showConnection(cards, j, findConnection(j, args.join(' ')), lanesByConnection(brain));
     }
     case 'impact': { const { own } = everything(); return impactEco(own, peersFor(own, []), args[0], lanesByConnection(brain)); }
+    case 'contract': { const { own, j } = everything(); return contractFor(own, j, args[0]); }
+    case 'publish': {
+      const reg = registryDir(brain, f.registry);
+      const lane = f.main ? null : currentLane(brain);
+      const r = publish(brain, reg, { lane });
+      const where = path.relative(process.cwd(), r.file);
+      if (r.unchanged) return `Unchanged (same fingerprint): nothing written to ${where}.${r.pruned?.length ? ` Pruned in-flight lane(s): ${r.pruned.join(', ')}.` : ''}`;
+      if (r.mode === 'inflight') return `Published in flight to ${where}: clients see what lane ${lane.name} would change (eco changes) without it replacing the running card. Publish again with --main after the merge (the deploy step does this).`;
+      const out = [`Published ${where}.${r.pruned?.length ? ` Pruned in-flight lane(s): ${r.pruned.join(', ')}.` : ''}`];
+      out.push(r.notices.length ? `Notified ${new Set(r.notices.map((n) => n.to)).size} client(s):` : 'No client connection changed, so nobody was notified.');
+      for (const n of r.notices) out.push(`  - ${n.conn}: ${n.before} -> ${n.after}${n.version ? `, version ${n.version}` : ''}`);
+      return out.join('\n');
+    }
+    case 'changes': return formatChanges(changes(brain, registryDir(brain, f.registry), { markSeen: !!f.seen }));
+    case 'neighbourhood': case 'neighborhood': return formatNeighbourhood(registryDir(brain, f.registry), loadOwn(brain), num(f.hops, 1), num(f.budget, 2000));
+    case 'cascade': {
+      if (!args[0]) throw new UserError('Usage: neurolane eco cascade <socket> [--service S] [--kind contract|latency] [--decay 0.5] [--threshold 0.2] [--hops 8] [--registry R]');
+      const { own, cards } = everything();
+      return formatCascade(cascade(cards, f.service && f.service !== true ? f.service : own.service, args[0], { kind: f.kind === 'latency' ? 'latency' : 'contract', decay: num(f.decay, 0.5), threshold: num(f.threshold, 0.2), hops: num(f.depth, 8) }));
+    }
+    case 'observed': {
+      if (!args[0]) throw new UserError('Usage: neurolane eco observed <traffic file> [--registry R | --with ...]');
+      const { cards } = everything();
+      return formatObserved(observed(cards, readObserved(path.resolve(args[0]))));
+    }
     case 'discover': {
       const folders = list(f.local) || [];
       const { brains, specs } = discoverLocal(brain, folders, { depth: num(f.depth, 4) });
@@ -293,7 +345,7 @@ function eco(brain, [sub, ...args], f) {
       recordDiscovery(brain, 'local', { folders });
       return out.join('\n');
     }
-    default: throw new UserError(`Unknown eco command "${sub}". Known: init, add, update, remove, overview, show, check, export, ok, peer add, join, connections, connection, impact, discover. Data lives in ${path.relative(process.cwd(), ecoDir(brain))}.`);
+    default: throw new UserError(`Unknown eco command "${sub}". Known: init, add, update, remove, overview, show, check, export, ok, peer add, join, connections, connection, contract, impact, publish, changes, neighbourhood, cascade, observed, discover. Data lives in ${path.relative(process.cwd(), ecoDir(brain))}.`);
   }
 }
 

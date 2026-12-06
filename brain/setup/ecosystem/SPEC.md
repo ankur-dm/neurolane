@@ -36,10 +36,12 @@ Every YAML file starts with `format: neurolane-eco/v1`. Unknown fields are kept 
 | `plug_base` | Path prefix this service's HTTP plugs leave out, such as a client baseURL ending in `/api`. Added to every plug path that does not already start with it. |
 | `socket_base` | The same for sockets, such as a server context path. |
 | `discovery` | Written by tools: which discovery sources the person approved and when they last ran. |
+| `tier` | Optional layer, such as `edge`, `core` or `data`. `eco cascade` groups what a change reaches by tier. |
+| `registry` | Optional folder of the shared registry (see Registry), relative to the repo root. |
 
 ## Sockets and plugs
 
-Shared fields: `id` (lowercase, matches the file name), `direction` (`socket` or `plug`), `signature`, `summary`, `auth` (an id in `ops/security.yaml` or a kind), `limits` (ids in `ops/limits.yaml`), `config` (keys in `ops/config.yaml`), `paths` (globs of the code that implements it), `owner`, `source` (where a discovered fact came from).
+Shared fields: `id` (lowercase, matches the file name), `direction` (`socket` or `plug`), `signature`, `summary`, `auth` (an id in `ops/security.yaml` or a kind), `limits` (ids in `ops/limits.yaml`), `config` (keys in `ops/config.yaml`), `paths` (globs of the code that implements it), `owner`, `source` (where a discovered fact came from), `passthrough` (`true` when the data flows on unchanged, so a contract change cascades through it at full strength).
 
 Socket only:
 
@@ -60,7 +62,7 @@ Plug only:
 | --- | --- |
 | `target` | Service expected to own the socket. Optional; without it any loaded service may. |
 | `expects` | Semver range for the socket's `contract.version` (`^1.4`, `~2.1`, `>=1.0 <3`). |
-| `sends` / `reads` | Field maps of what it sends and what it reads back. |
+| `sends` / `reads` | Field maps of only the fields this client sends and reads. Leave them out to take the socket's whole contract (inherit). Never copy the socket's contract here: the provider owns it. |
 | `timeout_ms`, `retries` (`{max, backoff}`), `fallback` | Failure handling. |
 | `via` | Socket ids whose handler makes this call (builds chains). |
 | `base` | Overrides `plug_base` for this plug. |
@@ -95,3 +97,32 @@ Interdependencies between connections: **shared-contract** (several plugs use on
 `card.json` carries `fingerprint`: a hash of every socket's and plug's normalised signature, version or range, and field shape. A reader holding an older card can tell the service's sockets changed without comparing them.
 
 A JSON Schema for single socket and plug files is in `eco.schema.json`.
+
+## One owner per fact
+
+Each fact is written once, by its owner, and read where it lives:
+
+- A socket's contract, auth, limits and SLA live only in the provider's card.
+- A plug records its signature, the version range it accepts and the fields this client actually uses. That subset is the one thing the provider cannot know, so it is not a copy. With no `sends`/`reads`, the plug inherits the whole contract.
+- `eco contract <plug>` prints the provider's contract from the provider's card (a peer, `--with` or the registry). `eco check` warns when a plug's `sends` or `reads` restate the socket's whole contract.
+- Shared ops (auth schemes, rate-limit pools, config keys) are declared in the owning service's `ops/*.yaml` and referenced by id.
+
+## Registry
+
+For many services, a registry is one shared folder (a checked-out git repo or a mounted drive in the alpha) that holds every service's published card once:
+
+```
+<registry>/
+  index.json                         per service: fingerprint, tier, commit, socket and plug signatures;
+                                     per signature: who offers it (service/socket@version) and who uses it
+  cards/<service>.json               the published card of what runs (from main)
+  inflight/<service>__<lane>.json    a card from an open lane: what is coming, not merged yet
+  notices/<service>.jsonl            changes that reached this service's plugs, one JSON object per line
+```
+
+- `eco publish` writes `card.json` and publishes it. From an open lane it goes to `inflight/`; otherwise (or with `--main`, in the deploy step) it replaces `cards/<service>.json`, prunes in-flight cards of lanes that closed, rebuilds the index, and appends a notice to each client whose connection's verdict or socket version changed. An unchanged fingerprint writes nothing.
+- The index points at cards and copies no contract. Plugs are the subscriptions: a service hears only about sockets its plugs match.
+- `eco changes` lists unseen notices and in-flight lanes elsewhere that would change one of this service's connections; `--seen` marks the notices read. The prompt hook adds one line only when an unseen notice exists.
+- `eco neighbourhood --hops k` walks the index, without opening any card, to the services within k hops. `eco join|connections|impact|cascade|observed --registry R [--hops k]` load only those.
+- `eco cascade <socket>` follows a change upstream: clients take it at full charge; it travels on through a client's sockets whose handler calls that plug, at `decay` (0.5) per hop, or at full charge through `passthrough`. It stops below `threshold` (0.2). Charge is the strongest route; `routes` counts how many affected callers reach a node (diamonds); cycles are found as strongly connected components and reported; tiers group the output and hubs with more than 10 callers are summarised. `--kind latency` carries every synchronous hop and stops at async ones.
+- `eco observed <file>` checks traffic (gateway logs, an OTel service graph) against the cards: seen but undeclared, declared but unseen, unknown callers. Lines are `client server METHOD /path [count]`, or a JSON array of those fields.

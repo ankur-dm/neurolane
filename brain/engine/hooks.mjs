@@ -12,7 +12,8 @@ import { relatedPeers, formatPeers, unseen } from './peers.mjs';
 function peerNotice(brain, opts) {
   try { return formatPeers(unseen(brain, relatedPeers(brain, opts))); } catch { return ''; }
 }
-import { ecoNudge, ecoPointer } from './ecosystem.mjs';
+import { ecoNudge, ecoPointer, hasEco } from './ecosystem.mjs';
+import { changesPointer } from './registry.mjs';
 
 async function readStdin() {
   if (process.stdin.isTTY) return {};
@@ -50,6 +51,8 @@ export async function onPrompt(brain) {
   if (peers) parts.push(peers);
   const eco = safe(() => ecoPointer(brain, prompt));
   if (eco) parts.push(eco);
+  const upstream = safe(() => (hasEco(brain) ? changesPointer(brain) : ''));
+  if (upstream) parts.push(upstream);
   if (brain.schema.lanes.required_for_code_edits && !currentLane(brain)) {
     parts.push(`[brain] No change lane is open on branch ${brain.branch()}. If this request changes code: validate it against the neurons above, then run \`node brain/neurolane.mjs lane open --ask "<the ask>"\`, add provisional neurons/links for what changes, and mark replaced neurons with \`lane remove <id>\`. Code edits are blocked until the lane exists.`);
   }
