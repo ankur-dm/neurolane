@@ -1,0 +1,8 @@
+format: neurolane-eco/v1
+id: place-order
+direction: plug
+signature: http post /v1/orders/
+expects: ^2.0
+sends: {cart_id: string!, currency: string}
+reads: {order_id: string!}
+auth: oauth-pkce

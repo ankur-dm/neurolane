@@ -16,6 +16,7 @@ import { writeViewer } from './engine/viewer.mjs';
 import { analyzeLayout, formatLayout, repoFiles, writeLayout, LAYOUT_ID } from './engine/layout.mjs';
 import { VERSION } from './engine/version.mjs';
 import { publishLane, relatedPeers, formatPeers } from './engine/peers.mjs';
+import { loadOwn, initEco, addEco, addPeer, exportCard, checkEco, overviewEco, showEco, impactEco, join, formatJoin, loadPeers, ecoDir } from './engine/ecosystem.mjs';
 
 const HELP = `neurolane ${VERSION}: neural knowledge graph for AI agents (no server, files in brain/)
 
@@ -58,6 +59,20 @@ Change lanes (every code change goes through one)
   lane drop [name]                      closed branch, revert or rollback: undo the lane
   gate <path>                           exit 2 with the reason if editing <path> needs a lane that isn't open;
                                         for a new file no neuron covers, print what to extend instead
+
+Ecosystem (a service's edges, in brain/ecosystem/; never loaded by ignite)
+  eco init --service <name> [--summary S] [--owner O] [--runtime R]
+  eco add socket|plug <id> --sig "http POST /v1/orders" [--summary S] [--fields a:string!,b:int]
+      [--returns x:string] [--version 1.0.0] [--clients a,b] [--target svc] [--expects ^1.2]
+      [--auth A] [--limits L] [--config K] [--paths "src/**"] [--owner O]
+  eco overview                          sockets, plugs, ops and peers, one line each
+  eco show <id> | eco show ops/<devops|config|security|limits>
+  eco check                             validate against neurolane-eco/v1
+  eco export                            write card.json (the published plug) and its fingerprint
+  eco peer add <name> <path>            another service: repo path, ecosystem folder or card.json
+  eco join [peer ...] [--with path,path] [--budget 2000]
+                                        pair plugs to sockets across services and judge each pair
+  eco impact <socket-id> [--with ...]   which clients and peers a socket change would affect
 
 Lifecycle and health
   check                                 validate; list stale summaries and obsolete candidates
@@ -190,6 +205,44 @@ function unlink(brain, from, to, f) {
   return `Removed ${before - keep.length} synapse(s).`;
 }
 
+function eco(brain, [sub, ...args], f) {
+  const peersFor = (own, names) => [...loadPeers(brain, own, names), ...(list(f.with) || []).map((p) => loadPeers(brain, {}, [path.resolve(p)])[0])];
+  switch (sub) {
+    case 'init': {
+      const dir = initEco(brain, { service: f.service, summary: f.summary, owner: f.owner, repo: f.repo, runtime: f.runtime });
+      return `Created ${path.relative(process.cwd(), dir)} for ${f.service}. Next: eco add socket|plug <id> --sig "..." for each inbound and outbound integration, fill ops/*.yaml, then eco export.`;
+    }
+    case 'add': {
+      const it = addEco(brain, args[0], args[1], f, currentLane(brain));
+      return `Added ${it.direction} ${it.id} (${it.signature})${it.lane ? `, provisional in lane ${it.lane}` : ''}. Run eco export when the lane's edges are final.`;
+    }
+    case 'overview': case undefined: return overviewEco(loadOwn(brain));
+    case 'show': return showEco(loadOwn(brain), args[0]);
+    case 'export': { const { file, card } = exportCard(brain); return `Wrote ${path.relative(process.cwd(), file)}: ${card.sockets.length} socket(s), ${card.plugs.length} plug(s), fingerprint ${card.fingerprint}.`; }
+    case 'check': {
+      const r = checkEco(brain, repoFiles(brain));
+      const out = [];
+      if (r.errors.length) out.push('Errors:', ...r.errors.map((e) => `  - ${e}`));
+      if (r.warnings.length) out.push('Warnings:', ...r.warnings.map((e) => `  - ${e}`));
+      if (r.errors.length) process.exitCode = 1;
+      return out.join('\n') || 'Ecosystem is valid.';
+    }
+    case 'peer': {
+      if (args[0] !== 'add') throw new UserError('Usage: neurolane eco peer add <name> <path>');
+      const card = addPeer(brain, args[1], args[2]);
+      return `Peer ${args[1]} -> ${args[2]} (${card.service}: ${card.sockets.length} socket(s), ${card.plugs.length} plug(s)). Run eco join.`;
+    }
+    case 'join': {
+      const own = loadOwn(brain);
+      const cards = [own, ...peersFor(own, args)];
+      if (cards.length < 2) throw new UserError('Nothing to join with. Add a peer (eco peer add <name> <path>) or pass --with <path>.');
+      return formatJoin(cards, join(cards), { budget: num(f.budget, 2000) });
+    }
+    case 'impact': { const own = loadOwn(brain); return impactEco(own, peersFor(own, []), args[0]); }
+    default: throw new UserError(`Unknown eco command "${sub}". Known: init, add, overview, show, check, export, peer add, join, impact. Data lives in ${path.relative(process.cwd(), ecoDir(brain))}.`);
+  }
+}
+
 async function main() {
   const [cmd, ...rest] = process.argv.slice(2);
   const { pos, flags } = parseArgs(rest);
@@ -240,6 +293,7 @@ async function main() {
       buildIndex(brain);
       return console.log(`${n.version > 1 ? 'Refreshed' : 'Wrote'} ${LAYOUT_ID}: ${n.on_fire}`);
     }
+    case 'eco': return console.log(eco(brain, pos, flags));
     case 'add': return console.log(addNode(brain, pos[0], flags));
     case 'update': return console.log(updateNode(brain, pos[0], flags));
     case 'link': return console.log(link(brain, pos[0], pos[1], flags));

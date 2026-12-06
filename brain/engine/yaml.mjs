@@ -1,11 +1,12 @@
 // Minimal YAML subset reader/writer, zero dependencies.
 // Supported: block maps, block lists (of scalars or maps), inline lists [a, b],
-// inline empty map {}, quoted/plain scalars, numbers, booleans, null,
-// literal block strings (|), and full-line # comments.
+// inline maps {a: b} and lists [a, b] (nested), quoted/plain scalars, numbers,
+// booleans, null, literal block strings (|), full-line # comments and trailing
+// " # comments" after plain values.
 // Everything neurolane writes stays inside this subset, so files round-trip.
 
 function parseScalar(raw) {
-  const s = raw.trim();
+  const s = stripComment(raw).trim();
   if (s === '' || s === '~' || s === 'null') return null;
   if (s === 'true') return true;
   if (s === 'false') return false;
@@ -17,12 +18,32 @@ function parseScalar(raw) {
   }
   if (s.startsWith("'") && s.endsWith("'")) return s.slice(1, -1).replace(/''/g, "'");
   if (s.startsWith('[') && s.endsWith(']')) return splitInline(s.slice(1, -1)).map(parseScalar);
+  if (s.startsWith('{') && s.endsWith('}')) {
+    const obj = {};
+    for (const part of splitInline(s.slice(1, -1))) {
+      const pair = splitPair(part);
+      if (pair) obj[pair[0]] = parseScalar(pair[1]);
+    }
+    return obj;
+  }
   return s;
+}
+
+// Drop a trailing " # comment" outside quotes. neurolane quotes any value containing " #".
+function stripComment(raw) {
+  let q = null;
+  for (let i = 0; i < raw.length; i++) {
+    const c = raw[i];
+    if (q) { if (c === '\\' && q === '"') i++; else if (c === q) q = null; continue; }
+    if ((c === '"' || c === "'") && (i === 0 || /\s|[\[{,]/.test(raw[i - 1]))) { q = c; continue; }
+    if (c === '#' && i > 0 && /\s/.test(raw[i - 1])) return raw.slice(0, i);
+  }
+  return raw;
 }
 
 function splitInline(body) {
   const out = [];
-  let cur = '', q = null;
+  let cur = '', q = null, depth = 0;
   for (let i = 0; i < body.length; i++) {
     const c = body[i];
     if (q) {
@@ -30,7 +51,9 @@ function splitInline(body) {
       if (c === '\\' && q === '"') { cur += body[++i] ?? ''; continue; }
       if (c === q) q = null;
     } else if (c === '"' || c === "'") { q = c; cur += c; }
-    else if (c === ',') { out.push(cur); cur = ''; }
+    else if (c === '[' || c === '{') { depth++; cur += c; }
+    else if (c === ']' || c === '}') { depth--; cur += c; }
+    else if (c === ',' && depth === 0) { out.push(cur); cur = ''; }
     else cur += c;
   }
   if (cur.trim() !== '') out.push(cur);
@@ -120,7 +143,7 @@ export function parseYaml(src) {
       const l = lines[i];
       if (l.indent !== indent || !(l.text === '-' || l.text.startsWith('- '))) break;
       const rest = l.text === '-' ? '' : l.text.slice(2);
-      const pair = rest.trim() && !/^["'\[]/.test(rest.trim()) ? splitPair(rest) : null;
+      const pair = rest.trim() && !/^["'\[{]/.test(rest.trim()) ? splitPair(rest) : null;
       i++;
       if (pair) {
         const childIndent = indent + 2;

@@ -1,0 +1,6 @@
+format: neurolane-eco/v1
+id: refund
+direction: socket
+signature: grpc payments.v1.Payments/Refund
+contract: {version: 1.0.0}
+auth: mtls

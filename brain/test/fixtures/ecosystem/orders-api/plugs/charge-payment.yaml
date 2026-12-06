@@ -1,0 +1,13 @@
+format: neurolane-eco/v1
+id: charge-payment
+direction: plug
+signature: grpc payments.v1.Payments/Charge
+target: payments-service
+expects: ^1.4
+sends: {order_id: string!, amount_minor: int!, currency: string!}
+reads: {charge_id: string!, status: string!}
+timeout_ms: 2000
+retries: {max: 3, backoff: exponential}
+fallback: mark the order payment_pending and retry from the outbox
+auth: mtls-internal
+paths: [src/payments/client.ts]

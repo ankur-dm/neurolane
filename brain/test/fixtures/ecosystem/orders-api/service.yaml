@@ -1,0 +1,7 @@
+format: neurolane-eco/v1
+service: orders-api
+summary: Takes orders from checkout and partners, charges them through payments, announces them on Kafka.
+owner: team-orders
+repo: github.com/example/orders-api
+runtime: node 20 on kubernetes
+environments: [staging, production]
