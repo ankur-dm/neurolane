@@ -1,6 +1,6 @@
 name: claude-project-thread-fp4ed8
 branch: claude/project-thread-fp4ed8
-status: open
+status: promoted
 opened: 2026-12-06
 ask: Add a separate brain/ecosystem area describing a service's sockets (inbound integrations), plugs (outbound integrations), devops, config, rate limits and security, in an open signature-matched format so agents can join two services' brains into one system (eco CLI)
 validation:
@@ -34,3 +34,5 @@ asks:
   - "Scale the ecosystem to thousands of services: a registry of published cards indexed by signature, neighbourhood loading, change notices to subscribers, decayed cascade over layered trees, indirect chains, diamonds and cycles, hub summaries, observed-vs-declared check"
   - "One owner per fact across repos: plugs reference provider contracts by signature and version instead of copying them; registry stores one card per service and an index"
   - Store peers and registry entries as git links resolved on demand (no copies), infer maps for repos without a brain, and answer who depends on a service (eco dependents)
+merged: 2026-12-06
+promoted: 2026-12-06
