@@ -141,7 +141,8 @@ export function laneStatus(brain, name) {
   if (lane.asks?.length) out.push(`Later asks: ${lane.asks.join(' | ')}`);
   if (lane.validation?.fired?.length) out.push(`Validated against: ${lane.validation.fired.map((f) => `${f.id} (${f.charge})`).join(', ')}`);
   out.push(`Provisional neurons: ${lane.nodes.join(', ') || 'none'}`);
-  out.push(`Temporary synapses: ${lane.links.join(', ') || 'none'}`);
+  if (lane.updates?.length) out.push(`Updated neurons: ${lane.updates.join(', ')}`);
+  out.push(`Temporary synapses:${lane.links.join(', ') || 'none'}`);
   out.push(`Marked for removal: ${lane.removals.map((r) => r.id).join(', ') || 'none'}`);
   if (lane.files?.length) out.push(`Code files touched: ${lane.files.join(', ')}`);
   if (lane.created?.length) {

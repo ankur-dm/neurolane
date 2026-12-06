@@ -9,8 +9,12 @@ All notable changes to neurolane are recorded here. The format follows [Keep a C
 - `layout [--write]` records the repo's folders, naming style and test placement as `facet.layout`; `lane open` shows it so new files follow the repo's structure.
 - A new-file warning: when an edit creates a file no neuron covers, or one that looks like a copy (`foo2.ts`, `new_foo.ts`), the post-edit hook and `gate <path>` name the owning neurons, sibling files and naming to follow. It warns and never blocks. `lane status` and `check` list such files until they're resolved.
 
+- Parallel lanes: sessions now see other sessions' open lanes that relate to their change, from other worktrees (a registry in the git common dir) and other local or pushed branches. Each is labelled CONFLICTS, OVERLAPS, BUILDS ON or BUILT ON with the evidence; unrelated lanes are left out. Shown by `lane open`, the new `lane peers [--text] [--files] [--all]`, the prompt hook (only news) and the post-edit hook (shared files). Advisory, never blocks. `lanes.peer_threshold` tunes it.
+- `update` inside an open lane records the neuron in the lane's `updates`, so parallel sessions can see which neurons a branch reshapes.
+
 ### Changed
 
+- The protocol and `brain-change`/`brain-plan` skills tell agents to fit their change to related parallel lanes (build on what they add, keep what they rely on) and to stop and ask on a real conflict.
 - Fired neurons, `impact`, `pack` and `read` now list each neuron's code locations (`code:`), so agents edit the files that already own a behaviour instead of creating new ones.
 - The protocol and the `brain-change` and `brain-plan` skills now say to extend existing neurons and files before adding new ones, and to place any new file beside its siblings following the repo's layout and naming.
 

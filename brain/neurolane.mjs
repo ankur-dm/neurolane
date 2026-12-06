@@ -15,6 +15,7 @@ import { install, parseTargets } from './engine/install.mjs';
 import { writeViewer } from './engine/viewer.mjs';
 import { analyzeLayout, formatLayout, repoFiles, writeLayout, LAYOUT_ID } from './engine/layout.mjs';
 import { VERSION } from './engine/version.mjs';
+import { publishLane, relatedPeers, formatPeers } from './engine/peers.mjs';
 
 const HELP = `neurolane ${VERSION}: neural knowledge graph for AI agents (no server, files in brain/)
 
@@ -45,6 +46,11 @@ Write
 Change lanes (every code change goes through one)
   lane open --ask "..."                 validate the ask and open a lane for this branch
   lane status [name] | lane list
+  lane peers [--text "..."] [--files a,b] [--all]
+                                        other sessions' open lanes that relate to this change
+                                        (other branches, pushed or local, and other worktrees),
+                                        labelled CONFLICTS, OVERLAPS, BUILDS ON or BUILT ON;
+                                        --all also lists unrelated ones with their score
   lane remove <id> [--reason R] [--superseded-by a,b]   mark a neuron for removal
   lane merge [name]                     on merge to main: removals become obsolete
   lane sync                             on main: merge every lane that arrived via a merge
@@ -149,6 +155,12 @@ function updateNode(brain, id, f) {
   n.updated = today();
   n.changelog = [...(n.changelog || []), `${today()} v${n.version}: ${f.note || `updated ${changed.join(', ')}`}`];
   brain.saveNode(n);
+  // Record it in the open lane so parallel sessions can see which neurons this branch reshapes.
+  const lane = currentLane(brain);
+  if (lane && !(lane.nodes || []).includes(id) && !(lane.updates || []).includes(id)) {
+    lane.updates = [...(lane.updates || []), id];
+    brain.saveLane(lane);
+  }
   return `Updated ${id} to v${n.version} (${changed.join(', ')}).`;
 }
 
@@ -182,6 +194,7 @@ async function main() {
   const [cmd, ...rest] = process.argv.slice(2);
   const { pos, flags } = parseArgs(rest);
   const brain = new Brain(flags.brain ? path.resolve(flags.brain) : findBrain());
+  brain.onSaveLane = (lane) => publishLane(brain, lane);
   if (cmd === 'version' || cmd === '--version' || cmd === '-v') return console.log(VERSION);
   if (!cmd || cmd === 'help' || flags.help) return console.log(HELP);
   if (cmd === 'hook') {
@@ -238,7 +251,14 @@ async function main() {
         const fired = formatIgnition(res, { header: false });
         const lay = brain.get(LAYOUT_ID);
         const layout = lay?.on_fire ? `Repo layout (${LAYOUT_ID}): ${lay.on_fire}` : `No layout recorded yet: run neurolane layout --write so new files follow this repo's structure.`;
-        return console.log(`${reused ? 'Added the ask to open' : 'Opened'} lane ${lane.name} on branch ${lane.branch}.\n${fired ? `Validated against these neurons:\n${fired}` : 'No existing neuron fired: check search/overview for an owner before adding neurons for it.'}\n${layout}\nNext: update the neurons that own this (neurolane update), add provisional neurons only for new capabilities (neurolane add), temporary synapses (neurolane link), and mark replaced neurons (neurolane lane remove <id>). Then edit the files under code:, creating new files only beside their siblings.`);
+        const peers = formatPeers(relatedPeers(brain, { lane }), { max: 5 });
+        return console.log(`${reused ? 'Added the ask to open' : 'Opened'} lane ${lane.name} on branch ${lane.branch}.\n${fired ? `Validated against these neurons:\n${fired}` : 'No existing neuron fired: check search/overview for an owner before adding neurons for it.'}\n${layout}${peers ? `\n${peers}` : ''}\nNext: update the neurons that own this (neurolane update), add provisional neurons only for new capabilities (neurolane add), temporary synapses (neurolane link), and mark replaced neurons (neurolane lane remove <id>). Then edit the files under code:, creating new files only beside their siblings.`);
+      }
+      if (sub === 'peers') {
+        const text = flags.text === true ? '' : flags.text || '';
+        const rels = relatedPeers(brain, { lane: currentLane(brain), text, files: list(flags.files) || [], all: !!flags.all });
+        if (flags.all) return console.log(rels.length ? rels.map((r) => `${formatPeers([r], { header: false, findings: 5 })}\n    relevance ${r.score.toFixed(2)}`).join('\n') : 'No other open lanes found.');
+        return console.log(formatPeers(rels, { max: 10, findings: 5 }) || 'No other session\'s open lane relates to this change.');
       }
       if (sub === 'status' || !sub) return console.log(laneStatus(brain, arg));
       if (sub === 'list') return console.log(brain.listLanes().filter(Boolean).map((l) => `- ${l.name} (${l.branch}): ${l.status}, opened ${l.opened}: ${l.ask}`).join('\n') || 'No lanes.');
@@ -250,7 +270,7 @@ async function main() {
         return console.log(ls.length ? `Promoted: ${ls.map((l) => `${l.name} (${l.nodes.length} neurons, ${l.links.length} synapses)`).join(', ')}` : 'No merged lanes waiting for deploy.');
       }
       if (sub === 'drop') { const l = dropLane(brain, arg); return console.log(`Lane ${l.name} dropped: removed ${l.nodes.length} provisional neuron(s) and ${l.links.length} temporary synapse(s); restored ${l.removals.length}.`); }
-      throw new UserError('lane open|status|list|remove|merge|sync|promote|drop');
+      throw new UserError('lane open|status|list|peers|remove|merge|sync|promote|drop');
     }
     case 'check': {
       const r = check(brain);

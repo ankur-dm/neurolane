@@ -46,6 +46,27 @@ function lite(n) {
   };
 }
 
+// Receptor tables (terms, symbols, paths) for a set of neurons. Also used to match
+// another session's provisional neurons, which aren't in this checkout's index.
+export function receptorIndex(nodes) {
+  const rec = { terms: {}, symbols: {}, paths: [] };
+  for (const n of nodes) {
+    const add = (t, w) => {
+      const key = stemmedLine(t).trim();
+      if (!key) return;
+      const list = (rec.terms[key] ||= []);
+      const prev = list.find((e) => e[0] === n.id);
+      if (prev) { if (w > prev[1]) { prev[1] = w; prev[2] = t; } } else list.push([n.id, w, t]);
+    };
+    const r = n.receptors || {};
+    if (n.title) add(n.title, 0.6);
+    for (const raw of r.terms || []) { const { term, weight } = parseWeighted(raw); add(term, weight); }
+    for (const raw of r.symbols || []) { const { term, weight } = parseWeighted(raw, 1); (rec.symbols[term] ||= []).push([n.id, weight]); }
+    for (const raw of r.paths || []) { const { term, weight } = parseWeighted(raw, 1); rec.paths.push([term, n.id, weight]); }
+  }
+  return rec;
+}
+
 export function buildIndex(brain) {
   brain.invalidate();
   const nodes = brain.loadNodes();
@@ -53,19 +74,8 @@ export function buildIndex(brain) {
   for (const n of nodes.values()) {
     idx.nodes[n.id] = lite(n);
     if (n.parent) (idx.children[n.parent] ||= []).push(n.id);
-    if (!isLive(n)) continue;
-    const add = (t, w) => {
-      const key = stemmedLine(t).trim();
-      if (!key) return;
-      const list = (idx.receptors.terms[key] ||= []);
-      const prev = list.find((e) => e[0] === n.id);
-      if (prev) { if (w > prev[1]) { prev[1] = w; prev[2] = t; } } else list.push([n.id, w, t]);
-    };
-    if (n.title) add(n.title, 0.6);
-    for (const raw of n.receptors.terms) { const { term, weight } = parseWeighted(raw); add(term, weight); }
-    for (const raw of n.receptors.symbols) { const { term, weight } = parseWeighted(raw, 1); (idx.receptors.symbols[term] ||= []).push([n.id, weight]); }
-    for (const raw of n.receptors.paths) { const { term, weight } = parseWeighted(raw, 1); idx.receptors.paths.push([term, n.id, weight]); }
   }
+  idx.receptors = receptorIndex([...nodes.values()].filter(isLive));
   fs.mkdirSync(brain.dir, { recursive: true });
   const nodesOut = { generated: idx.generated, nodes: idx.nodes, children: idx.children };
   fs.writeFileSync(path.join(brain.dir, 'index.json'), JSON.stringify(nodesOut, null, 1));

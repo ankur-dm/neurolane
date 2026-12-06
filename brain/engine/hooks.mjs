@@ -6,6 +6,12 @@ import { globMatch } from './store.mjs';
 import { ignite, formatIgnition } from './ignite.mjs';
 import { currentLane } from './lanes.mjs';
 import { newFileAdvice } from './layout.mjs';
+import { relatedPeers, formatPeers, unseen } from './peers.mjs';
+
+// Related lanes from other sessions not shown yet. Never lets a peer lookup break a hook.
+function peerNotice(brain, opts) {
+  try { return formatPeers(unseen(brain, relatedPeers(brain, opts))); } catch { return ''; }
+}
 
 async function readStdin() {
   if (process.stdin.isTTY) return {};
@@ -36,6 +42,8 @@ export async function onPrompt(brain) {
   const parts = [];
   const fired = formatIgnition(res);
   if (fired) parts.push(fired);
+  const peers = peerNotice(brain, { lane: currentLane(brain), text: prompt });
+  if (peers) parts.push(peers);
   if (brain.schema.lanes.required_for_code_edits && !currentLane(brain)) {
     parts.push(`[brain] No change lane is open on branch ${brain.branch()}. If this request changes code: validate it against the neurons above, then run \`node brain/neurolane.mjs lane open --ask "<the ask>"\`, add provisional neurons/links for what changes, and mark replaced neurons with \`lane remove <id>\`. Code edits are blocked until the lane exists.`);
   }
@@ -84,5 +92,6 @@ export async function onPostEdit(brain) {
   // Warn once, right after the edit that created a file no neuron covers.
   const advice = first && (lane.created || []).includes(rel) ? newFileAdvice(brain, rel) : '';
   const res = ignite(brain, { files: [rel], signal: 'code-change' });
-  emit('PostToolUse', [advice, formatIgnition(res)].filter(Boolean).join('\n\n'));
+  const peers = peerNotice(brain, { lane, files: [rel] });
+  emit('PostToolUse', [advice, formatIgnition(res), peers].filter(Boolean).join('\n\n'));
 }

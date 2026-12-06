@@ -52,6 +52,7 @@ export const DEFAULT_SCHEMA = {
     required_for_code_edits: true,
     exempt_paths: ['brain/**', '.claude/**', '.agents/**', '.gemini/**', '.github/skills/**', '**/*.md', '.gitignore'],
     stale_after_days: 30,
+    peer_threshold: 0.5, // how related another session's lane must be before it is shown
   },
   summary_words: { summary: 40, digest: 250, on_fire: 60 },
 };
@@ -161,6 +162,7 @@ export class Brain {
   saveLane(lane) {
     fs.mkdirSync(this.lanesDir, { recursive: true });
     fs.writeFileSync(this.laneFile(lane.name), stringifyYaml(lane));
+    this.onSaveLane?.(lane); // the CLI publishes it to the shared registry (peers.mjs)
   }
   listLanes() {
     if (!fs.existsSync(this.lanesDir)) return [];

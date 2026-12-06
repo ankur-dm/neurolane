@@ -16,6 +16,8 @@ This applies to every change request, whether or not anyone invoked the brain co
 
 1. **Validate the ask.** Run `ignite --text "<the ask>" --dry` and `impact <id>` on the neurons it hits. Check feasibility, conflicts, bottlenecks and migration notes. Raise anything blocking with the user before you continue.
 2. **Open the lane.** Run `lane open --ask "<the ask>"`. Only one lane is open per branch, and later asks are appended to it.
+   - Other sessions may be changing the same system in parallel. `lane open` (and the prompt hook, or `lane peers` where there are no hooks) lists only their open lanes that relate to your change: CONFLICTS, OVERLAPS, BUILDS ON (they add something you can use) or BUILT ON (they need what you add). Unrelated lanes are left out.
+   - Fit your change to them so you don't conflict in the first place: use what they add instead of building it again, keep their contracts, and don't retire or reshape a neuron they rely on. Tell the user which lanes your change builds on or overlaps. If a CONFLICT is real, stop and ask the user before editing.
 3. **Change the brain first.** Extend before you add: most changes belong to a neuron that already exists.
    - Neurons whose facts change get `update <id> --summary/--on-fire/--paths ... --note "why"`. This is the usual case.
    - A new neuron is for a genuinely new capability, not for each change. New neurons go in with `add <id> --kind ... --parent ... --summary ... --on-fire ... --terms/--symbols/--paths ...`. Inside a lane they're provisional.
