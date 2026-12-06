@@ -4,6 +4,8 @@ All notable changes to neurolane are recorded here. The format follows [Keep a C
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-06
+
 ### Added
 
 - Ecosystem (alpha): `brain/ecosystem/` describes a service's edges in the open `neurolane-eco/v1` format ([spec](brain/setup/ecosystem/SPEC.md)): sockets (inbound), plugs (outbound) and ops files for DevOps, config, security and rate limits. It is never loaded by ignition.
@@ -64,7 +66,8 @@ First tagged release.
 - `version` (also `--version`) prints the installed release.
 - Versioned releases: `scripts/release/bump.mjs` and `scripts/release/build.mjs`, and a GitHub Actions workflow that publishes `.tar.gz` and `.zip` archives with `SHA256SUMS` as soon as a new version lands on main (or a `vX.Y.Z` tag is pushed).
 
-[Unreleased]: https://github.com/ankur-dm/neurolane/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/ankur-dm/neurolane/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/ankur-dm/neurolane/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/ankur-dm/neurolane/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/ankur-dm/neurolane/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/ankur-dm/neurolane/releases/tag/v0.1.0

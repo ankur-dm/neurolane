@@ -3,8 +3,7 @@ id: impl-be.ecosystem
 kind: impl-be
 title: "Ecosystem: plugs and sockets"
 parent: vision
-lifecycle: provisional
-lane: claude-project-thread-fp4ed8
+lifecycle: active
 version: 4
 created: 2026-12-06
 updated: 2026-12-06
@@ -62,6 +61,7 @@ changelog:
   - "2026-12-06 v2: trial fixes"
   - "2026-12-06 v3: registry for many services; one owner per fact"
   - "2026-12-06 v4: peers and registry as links; dependents"
+  - 2026-12-06 promoted from lane claude-project-thread-fp4ed8
 ---
 
 ## Digest

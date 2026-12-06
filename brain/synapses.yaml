@@ -50,19 +50,13 @@ synapses:
     type: depends_on
     weight: 0.8
     note: eco verb, ignite edges line, lane status/check review and lane open --connection live in the CLI engine
-    provisional: true
-    lane: claude-project-thread-fp4ed8
   - from: concept.any-agent
     to: impl-be.ecosystem
     type: about
     weight: 0.9
     note: open format and card.json let any agent or tool read a service's edges
-    provisional: true
-    lane: claude-project-thread-fp4ed8
   - from: concept.parallel-lanes
     to: impl-be.ecosystem
     type: about
     weight: 0.9
     note: "lanes scoped to a connection; peers.mjs relates lanes on the same connection or socket"
-    provisional: true
-    lane: claude-project-thread-fp4ed8
