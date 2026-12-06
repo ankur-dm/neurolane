@@ -33,3 +33,4 @@ asks:
   - "Fix the ecosystem alpha's gaps found in the Dheemoney trial: client path params, base paths, enum fields, optional reads, external plugs, eco update/remove"
   - "Scale the ecosystem to thousands of services: a registry of published cards indexed by signature, neighbourhood loading, change notices to subscribers, decayed cascade over layered trees, indirect chains, diamonds and cycles, hub summaries, observed-vs-declared check"
   - "One owner per fact across repos: plugs reference provider contracts by signature and version instead of copying them; registry stores one card per service and an index"
+  - Store peers and registry entries as git links resolved on demand (no copies), infer maps for repos without a brain, and answer who depends on a service (eco dependents)

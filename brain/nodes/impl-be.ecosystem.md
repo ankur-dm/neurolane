@@ -5,11 +5,11 @@ title: "Ecosystem: plugs and sockets"
 parent: vision
 lifecycle: provisional
 lane: claude-project-thread-fp4ed8
-version: 3
+version: 4
 created: 2026-12-06
 updated: 2026-12-06
 summary: "A service's edges kept apart from the neurons in brain/ecosystem/ (open neurolane-eco/v1 format): sockets inbound, plugs outbound, ops for devops, config, security, limits. Signature matching joins several services' maps so agents see one system."
-on_fire: "Engine brain/engine/ecosystem.mjs (cards, join, judge, interdeps) and brain/engine/registry.mjs (shared registry: publish, index by signature, in-flight lane cards, notices, neighbourhood, cascade with decay/diamonds/SCC cycles, observed vs declared). CLI verb eco, spec brain/setup/ecosystem/. One owner per fact: plugs keep only used fields or inherit (eco contract). Alpha: registry and peers are local folders, no code scanning."
+on_fire: "Engines: brain/engine/ecosystem.mjs (cards, join, judge, interdeps, peers), registry.mjs (registry of links: publish, signature index, in-flight, notices, neighbourhood, cascade with decay/diamonds/SCC cycles, observed, dependents) and links.mjs (peers as git links pinned to a commit, sparse fetch of brain/ecosystem into a cache keyed by commit, inferred maps for unmapped repos). CLI verb eco. One owner per fact: no contract copies."
 receptors:
   terms:
     - ecosystem
@@ -44,16 +44,24 @@ receptors:
     - observed
     - redundantCopies
     - contractFor
+    - resolveLink
+    - fetchEco
+    - resolvePeers
+    - dependents
   paths:
     - brain/engine/ecosystem.mjs
     - brain/engine/registry.mjs
+    - brain/engine/links.mjs
     - "brain/setup/ecosystem/**"
     - brain/setup/claude/commands/brain-eco.md
     - "brain/test/fixtures/ecosystem/**"
 facets: []
 refs: []
 tags: []
-changelog: ["2026-12-06 v2: trial fixes", "2026-12-06 v3: registry for many services; one owner per fact"]
+changelog:
+  - "2026-12-06 v2: trial fixes"
+  - "2026-12-06 v3: registry for many services; one owner per fact"
+  - "2026-12-06 v4: peers and registry as links; dependents"
 ---
 
 ## Digest

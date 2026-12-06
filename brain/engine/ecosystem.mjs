@@ -7,13 +7,15 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { parseYaml, stringifyYaml } from './yaml.mjs';
 import { UserError, today, hash, globMatch } from './store.mjs';
+import { isLink, parseLink, resolveLink, remoteHead, inferredDir } from './links.mjs';
 
 export const ECO_FORMAT = 'neurolane-eco/v1';
 export const SIG_KINDS = ['http', 'grpc', 'event', 'queue', 'webhook', 'db', 'cache', 'cron', 'saas', 'graphql', 'ws', 'file'];
 const AUTH_KINDS = ['mtls', 'oauth', 'jwt', 'api-key', 'hmac', 'basic', 'iam', 'session', 'none'];
 const OPS_FILES = ['devops', 'config', 'security', 'limits'];
 
-export const ecoDir = (brain) => path.join(brain.dir, 'ecosystem');
+// NEUROLANE_ECO_DIR points the eco commands at another folder, such as an inferred map of a peer.
+export const ecoDir = (brain) => process.env.NEUROLANE_ECO_DIR || path.join(brain.dir, 'ecosystem');
 const readYaml = (f) => (fs.existsSync(f) ? parseYaml(fs.readFileSync(f, 'utf8')) || {} : null);
 const writeYaml = (f, o, note) => {
   fs.mkdirSync(path.dirname(f), { recursive: true });
@@ -97,7 +99,7 @@ function readFolder(dir) {
   const peersFile = readYaml(path.join(dir, 'peers.yaml'));
   return {
     format: ECO_FORMAT, service: service.service, summary: service.summary, owner: service.owner, repo: service.repo,
-    runtime: service.runtime, environments: service.environments, plug_base: service.plug_base, socket_base: service.socket_base, tier: service.tier, registry: service.registry,
+    runtime: service.runtime, environments: service.environments, inferred: service.inferred || undefined, plug_base: service.plug_base, socket_base: service.socket_base, tier: service.tier, registry: service.registry,
     sockets: items('sockets', 'socket'), plugs: items('plugs', 'plug'), ops,
     peers: peersFile?.peers || {}, source: dir,
   };
@@ -271,16 +273,39 @@ function compatible(have, want) {
   return false;
 }
 
-// Peers from peers.yaml (name -> path, relative to the repo root) plus any extra locations.
-export function loadPeers(brain, own, names = []) {
+// Peers from peers.yaml: name -> a local path (repo, ecosystem folder or card.json), or a link
+// ({repo, ref, pin} or "url#ref") resolved on demand into the cache (see links.mjs).
+export function resolvePeers(brain, own, names = []) {
   const known = own.peers || {};
   const want = names.length ? names : Object.keys(known);
   return want.map((n) => {
-    const loc = known[n] || n;
-    const card = loadCard(path.isAbsolute(loc) ? loc : path.resolve(brain.root, loc));
+    const raw = known[n] ?? n;
+    const entry = raw && typeof raw === 'object' ? raw : isLink(raw) ? parseLink(raw) : null;
+    if (!entry) {
+      const card = loadCard(path.isAbsolute(raw) ? raw : path.resolve(brain.root, raw));
+      if (!card.fingerprint) card.fingerprint = fingerprint(card);
+      return { name: n, status: 'local', card };
+    }
+    const r = resolveLink(entry);
+    if (!r.dir) return { name: n, link: entry.repo, ...r };
+    const card = loadCard(r.dir);
     if (!card.fingerprint) card.fingerprint = fingerprint(card);
-    return card;
+    card.link = entry.repo;
+    if (r.commit) card.commit = r.commit;
+    if (r.status === 'inferred') card.inferred = true;
+    return { name: n, link: entry.repo, ...r, card };
   });
+}
+
+export function loadPeers(brain, own, names = []) {
+  return resolvePeers(brain, own, names).filter((p) => p.card).map((p) => p.card);
+}
+
+export function formatPeerStatus(list, { all = false } = {}) {
+  const shown = all ? list : list.filter((p) => !['local', 'resolved'].includes(p.status));
+  if (!shown.length) return '';
+  const what = { unmapped: (p) => `no ecosystem there yet: map it from its code with eco peer map ${p.name}`, unresolved: (p) => `could not fetch (${p.note}); check access to ${p.link}` };
+  return ['Peers:', ...shown.map((p) => `  ${p.name}: ${p.status}${p.commit ? ` @ ${p.commit.slice(0, 7)}` : ''}${p.link ? ` (${p.link})` : ''}${what[p.status] ? `: ${what[p.status](p)}` : p.note ? `: ${p.note}` : ''}`)].join('\n');
 }
 
 export const svc = (c) => c.service || '(unnamed)';
@@ -289,7 +314,7 @@ const pad = (s, n) => String(s).padEnd(n);
 export function formatJoin(cards, j, { budget = 2000 } = {}) {
   const w = Math.max(...cards.map((c) => svc(c).length), 8);
   const sw = Math.max(...[...j.pairs.map((p) => p.sig), ...j.dangling.map((d) => d.sig)].map((s) => s.length), 10);
-  const out = [`[eco] ${cards.length} services joined: ${cards.map(svc).join(', ')}`];
+  const out = [`[eco] ${cards.length} services joined: ${cards.map((c) => (c.inferred ? `${svc(c)} (inferred map)` : svc(c))).join(', ')}`];
   for (const p of j.pairs) {
     const why = p.problems.filter((x) => x.kind !== 'note').map((x) => x.text);
     const notes = p.problems.filter((x) => x.kind === 'note').map((x) => x.text);
@@ -391,11 +416,10 @@ export function impactEco(own, peers, id, lanesByConn = new Map()) {
 
 // ---------- writing ----------
 
-export function initEco(brain, { service, summary, owner, repo, runtime, plugBase, socketBase, tier, registry }) {
+export function initEco(brain, { service, summary, owner, repo, runtime, plugBase, socketBase, tier, registry, inferred }, dir = ecoDir(brain)) {
   if (!service || service === true) throw new UserError('Usage: neurolane eco init --service <name> [--summary "..."]');
-  const dir = ecoDir(brain);
   if (fs.existsSync(path.join(dir, 'service.yaml'))) throw new UserError(`An ecosystem already exists at ${path.relative(brain.root, dir)}.`);
-  writeYaml(path.join(dir, 'service.yaml'), { format: ECO_FORMAT, service, summary, owner, repo, runtime, environments: [], plug_base: plugBase, socket_base: socketBase, tier, registry }, 'The service card. Spec: brain/setup/ecosystem/SPEC.md');
+  writeYaml(path.join(dir, 'service.yaml'), { format: ECO_FORMAT, service, summary, owner, repo, runtime, environments: [], plug_base: plugBase, socket_base: socketBase, tier, registry, inferred: inferred || undefined }, 'The service card. Spec: brain/setup/ecosystem/SPEC.md');
   fs.mkdirSync(path.join(dir, 'sockets'), { recursive: true });
   fs.mkdirSync(path.join(dir, 'plugs'), { recursive: true });
   const ops = {
@@ -503,15 +527,57 @@ function retriesOf(s) {
   return Object.fromEntries(Object.entries({ max: Number(max), backoff, on: on ? on.split('/').map((x) => (/^\d+$/.test(x) ? Number(x) : x)) : undefined }).filter(([, v]) => v !== undefined && v !== ''));
 }
 
-export function addPeer(brain, name, location) {
-  if (!name || !location) throw new UserError('Usage: neurolane eco peer add <name> <repo path | ecosystem folder | card.json>');
-  if (/^[a-z]+:\/\//.test(location) || location.startsWith('git@')) throw new UserError('The alpha reads peers from local paths only: clone the repo next to this one, or vendor its card.json, and point at that.');
-  const card = loadCard(path.resolve(brain.root, location));
+// A peer is stored as a link (repo URL, ref and the commit it is pinned to) or a local path:
+// never as a copy of its ecosystem.
+export function addPeer(brain, name, location, { ref } = {}) {
+  if (!name || !location) throw new UserError('Usage: neurolane eco peer add <name> <git url[#ref] | repo path | ecosystem folder | card.json> [--ref main]');
   const f = path.join(ecoDir(brain), 'peers.yaml');
   const doc = readYaml(f) || { format: ECO_FORMAT, peers: {} };
-  doc.peers = { ...(doc.peers || {}), [name]: path.relative(brain.root, path.resolve(brain.root, location)) || '.' };
-  writeYaml(f, doc, 'Other services: name -> repo path, ecosystem folder or card.json');
-  return card;
+  let result;
+  if (isLink(location)) {
+    const link = parseLink(location);
+    const entry = { repo: link.repo, ref: (ref && ref !== true ? ref : link.ref) || 'main' };
+    try { entry.pin = remoteHead(entry.repo, entry.ref); } catch { /* resolved later; reported as unresolved */ }
+    doc.peers = { ...(doc.peers || {}), [name]: entry };
+    result = resolvePeers(brain, { peers: { [name]: entry } }, [name])[0];
+  } else {
+    if (/^[a-z]+:\/\//.test(location)) throw new UserError(`Unsupported link ${location}: use https://, git@, ssh://, file:// or github.com/<org>/<repo>.`);
+    const card = loadCard(path.resolve(brain.root, location));
+    doc.peers = { ...(doc.peers || {}), [name]: path.relative(brain.root, path.resolve(brain.root, location)) || '.' };
+    result = { name, status: 'local', card };
+  }
+  writeYaml(f, doc, 'Other services: name -> link {repo, ref, pin} or a local path. Links are fetched on demand into a cache; nothing is copied here.');
+  return result;
+}
+
+// Move link peers' pins to what their ref points at now.
+export function updatePeers(brain, names = []) {
+  const f = path.join(ecoDir(brain), 'peers.yaml');
+  const doc = readYaml(f) || { peers: {} };
+  const out = [];
+  for (const [n, e] of Object.entries(doc.peers || {})) {
+    if (names.length && !names.includes(n)) continue;
+    const entry = e && typeof e === 'object' ? e : isLink(e) ? parseLink(e) : null;
+    if (!entry) continue;
+    try {
+      const pin = remoteHead(entry.repo, entry.ref);
+      out.push({ name: n, from: entry.pin, to: pin });
+      doc.peers[n] = { ...entry, pin };
+    } catch (err) { out.push({ name: n, from: entry.pin, error: String(err.stderr || err.message).split('\n')[0] }); }
+  }
+  writeYaml(f, doc, 'Other services: name -> link {repo, ref, pin} or a local path. Links are fetched on demand into a cache; nothing is copied here.');
+  return out;
+}
+
+// Start an inferred map of a peer that has no ecosystem: in the cache, never in its repo.
+export function mapPeer(brain, name, { service } = {}) {
+  const own = loadOwn(brain);
+  const e = own.peers?.[name];
+  const entry = e && typeof e === 'object' ? e : isLink(e) ? parseLink(e) : null;
+  if (!entry) throw new UserError(`${name} is not a linked peer. Add it first: eco peer add ${name} <git url>`);
+  const dir = inferredDir(entry.repo);
+  if (!fs.existsSync(path.join(dir, 'service.yaml'))) initEco(brain, { service: service && service !== true ? service : name, repo: entry.repo, inferred: true, summary: `Inferred from ${entry.repo} by ${svc(own)}; not owned by that repo.` }, dir);
+  return dir;
 }
 
 export function exportCard(brain, { write = true } = {}) {

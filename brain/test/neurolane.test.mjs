@@ -590,3 +590,78 @@ test('eco: observed traffic vs declared, and plugs inherit contracts instead of 
   assert.equal(eco.join([lean, prov]).pairs[0].verdict, 'fits');
   assert.match(eco.contractFor(lean, eco.join([lean, prov]), 'x'), /provider contract \(owned by p\)[\s\S]*a: "string!"[\s\S]*sends all of it \(inherits\)/);
 });
+
+// A git repo holding a fixture service's ecosystem (or none), standing in for another team's repo.
+function peerRepo(fixture) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'eco-peer-'));
+  const git = (...a) => execFileSync('git', a, { cwd: dir, stdio: 'pipe' }).toString().trim();
+  git('init', '-q', '-b', 'main'); git('config', 'user.email', 't@t'); git('config', 'user.name', 't');
+  if (fixture) fs.cpSync(path.join(FIX, fixture), path.join(dir, 'brain', 'ecosystem'), { recursive: true });
+  fs.writeFileSync(path.join(dir, 'README.md'), 'x\n');
+  git('add', '-A'); git('commit', '-qm', 'init');
+  return { dir, git, url: `file://${dir}` };
+}
+
+test('eco links: peers are stored as links, fetched on demand by commit, pinned, mapped when missing', () => {
+  process.env.NEUROLANE_CACHE = fs.mkdtempSync(path.join(os.tmpdir(), 'eco-cache-'));
+  const s = ecoSandbox();
+  const pay = peerRepo('payments-service');
+  assert.match(s.neurolane('eco', 'peer', 'add', 'payments', pay.url), /pinned at [0-9a-f]{7} \(payments-service: 2 socket\(s\), 0 plug\(s\)\)\. Only the link is stored/);
+  const peers = fs.readFileSync(path.join(s.dir, 'brain/ecosystem/peers.yaml'), 'utf8');
+  assert.match(peers, /repo: "?file:/);
+  assert.ok(!peers.includes('idempotency_key'), 'no contract is copied into this repo');
+  assert.match(s.neurolane('eco', 'join'), /orders-api +-> payments-service .*drift/);
+  // Pinned: a new commit upstream changes nothing until the pin moves.
+  const f = path.join(pay.dir, 'brain/ecosystem/sockets/charge.yaml');
+  fs.writeFileSync(f, fs.readFileSync(f, 'utf8').replace('version: 1.5.0', 'version: 2.0.0'));
+  pay.git('commit', '-qam', 'v2');
+  assert.match(s.neurolane('eco', 'join'), /payments-service .*drift/);
+  assert.match(s.neurolane('eco', 'peers', 'update'), /payments: [0-9a-f]{7} -> [0-9a-f]{7}/);
+  assert.match(s.neurolane('eco', 'join'), /payments-service .*version-gap/);
+  // Offline: the pinned commit is in the cache, so a join works without the remote.
+  fs.renameSync(pay.dir, `${pay.dir}-gone`);
+  assert.match(s.neurolane('eco', 'join'), /payments-service .*version-gap/);
+  // A repo with no ecosystem is unmapped; an inferred map lives in the cache, not in that repo.
+  const web = peerRepo(null);
+  assert.match(s.neurolane('eco', 'peer', 'add', 'web', `${web.url}#main`), /unmapped/);
+  const out = s.neurolane('eco', 'peer', 'map', 'web', '--service', 'checkout-web');
+  const dir = out.match(/Inferred map for web at (\S+)/)[1];
+  assert.ok(dir.startsWith(process.env.NEUROLANE_CACHE));
+  execFileSync('node', ['brain/neurolane.mjs', 'eco', 'add', 'plug', 'place-order', '--sig', 'http POST /v1/orders', '--expects', '^2.0'], { cwd: s.dir, env: { ...process.env, NEUROLANE_ECO_DIR: dir } });
+  assert.ok(!fs.existsSync(path.join(web.dir, 'brain')));
+  assert.match(s.neurolane('eco', 'join'), /checkout-web \(inferred map\)[\s\S]*checkout-web +-> orders-api .*fits/);
+  assert.match(s.neurolane('eco', 'peers'), /web: inferred/);
+  // Who calls me: peers and traffic confirm known_clients, or flag it.
+  const obsFile = path.join(s.dir, 'traffic.txt');
+  fs.writeFileSync(obsFile, 'checkout-web orders-api POST /v1/orders 9\nmobile orders-api POST /v1/orders 2\n');
+  const deps = s.neurolane('eco', 'dependents', 'orders-create', '--observed', obsFile);
+  assert.match(deps, /checkout-web\/place-order \(inferred map\)/);
+  assert.match(deps, /mobile: seen in traffic, declares no plug/);
+  assert.match(deps, /known_clients is missing: mobile/);
+  assert.match(deps, /search other repos' code for "\/v1\/orders"/);
+  delete process.env.NEUROLANE_CACHE;
+});
+
+test('eco registry as a phonebook: a pushed service is published as a link, read from its repo', () => {
+  process.env.NEUROLANE_CACHE = fs.mkdtempSync(path.join(os.tmpdir(), 'eco-cache-'));
+  const s = ecoSandbox();
+  const origin = fs.mkdtempSync(path.join(os.tmpdir(), 'eco-origin-'));
+  execFileSync('git', ['init', '-q', '--bare', origin]);
+  s.git('remote', 'add', 'origin', `file://${origin}`);
+  s.neurolane('eco', 'export');
+  s.git('add', '-A'); s.git('commit', '-qm', 'export'); s.git('push', '-q', 'origin', 'main');
+  s.git('fetch', '-q', 'origin');
+  const reg = fs.mkdtempSync(path.join(os.tmpdir(), 'eco-reg-'));
+  assert.match(s.neurolane('eco', 'publish', '--registry', reg, '--main'), /\(link and commit only; the card is read from the repo\)/);
+  const entry = JSON.parse(fs.readFileSync(path.join(reg, 'links', 'orders-api.json'), 'utf8'));
+  assert.equal(entry.repo, `file://${origin}`);
+  assert.ok(!JSON.stringify(entry).includes('cart_id'));
+  assert.ok(!fs.existsSync(path.join(reg, 'cards')));
+  const idx = JSON.parse(fs.readFileSync(path.join(reg, 'index.json'), 'utf8'));
+  assert.equal(idx.services['orders-api'].stored, 'link');
+  assert.deepEqual(idx.signatures['http POST /v1/orders'].sockets, ['orders-api/orders-create@2.3.0']);
+  // An uncommitted change is published as a copy, and says why.
+  s.neurolane('eco', 'update', 'orders-create', '--version', '2.4.0');
+  assert.match(s.neurolane('eco', 'publish', '--registry', reg, '--main'), /Stored a copy of the card because brain\/ecosystem has uncommitted changes/);
+  delete process.env.NEUROLANE_CACHE;
+});

@@ -5,15 +5,19 @@
 // uses. The registry stores one card per service plus an index that points at them.
 //
 //   <registry>/
-//     index.json                       services (fingerprint, tier, signatures) + signature -> owners
-//     cards/<service>.json             the published card (what main runs)
-//     inflight/<service>__<lane>.json  a card from an open lane, not merged yet
+//     index.json                       services (link, commit, fingerprint, tier, signatures) + signature -> owners
+//     links/<service>.json             a phonebook entry: repo, ref, commit, fingerprint. No contract.
+//     cards/<service>.json             a stored card, only for a service with no reachable repo
+//     inflight/<service>__<lane>.json  a link (or card) from an open lane, not merged yet
 //     notices/<service>.jsonl          changes that reached this service's plugs, appended
 //
+// A link is resolved on demand (links.mjs): the card is read from the service's own repo at
+// that commit and cached by commit, so the registry never holds a second copy of it.
 // Alpha: the registry is a local folder (a shared git repo checkout or a mounted drive).
 import fs from 'node:fs';
 import path from 'node:path';
 import { UserError, today } from './store.mjs';
+import { resolveLink } from './links.mjs';
 import {
   ECO_FORMAT, loadOwn, loadCard, exportCard, fingerprint, join, svc, plugSig, socketSig, sigKind, normSig,
   chained, bumpHint, isExternal,
@@ -37,19 +41,53 @@ export function registryDir(brain, flag, { need = true } = {}) {
 
 export const readIndex = (reg) => readJson(path.join(reg, 'index.json'), { format: ECO_FORMAT, services: {}, signatures: {} });
 const cardFile = (reg, name) => path.join(reg, 'cards', `${safeName(name)}.json`);
-export const registryCard = (reg, name) => (fs.existsSync(cardFile(reg, name)) ? loadCard(cardFile(reg, name)) : null);
+const linkFile = (reg, name) => path.join(reg, 'links', `${safeName(name)}.json`);
 
-export function registryCards(reg) {
-  const d = path.join(reg, 'cards');
-  if (!fs.existsSync(d)) return [];
-  return fs.readdirSync(d).filter((f) => f.endsWith('.json')).sort().map((f) => loadCard(path.join(d, f)));
+// A link entry becomes a card by reading the service's repo at the linked commit (cached).
+function cardOfLink(e) {
+  const r = resolveLink({ repo: e.repo, pin: e.commit });
+  if (!r.dir) return null;
+  const c = loadCard(r.dir);
+  return { ...c, fingerprint: c.fingerprint || fingerprint(c), link: e.repo, commit: r.commit, inferred: r.status === 'inferred' || c.inferred || undefined };
 }
+
+export function registryCard(reg, name) {
+  if (fs.existsSync(linkFile(reg, name))) return cardOfLink(readJson(linkFile(reg, name), {}));
+  return fs.existsSync(cardFile(reg, name)) ? loadCard(cardFile(reg, name)) : null;
+}
+
+export function registryNames(reg) {
+  const names = new Set();
+  for (const sub of ['links', 'cards']) {
+    const d = path.join(reg, sub);
+    if (fs.existsSync(d)) for (const f of fs.readdirSync(d).filter((x) => x.endsWith('.json'))) names.add(readJson(path.join(d, f), {}).service || f.replace(/\.json$/, ''));
+  }
+  return [...names].sort();
+}
+
+export const registryCards = (reg) => registryNames(reg).map((n) => registryCard(reg, n)).filter(Boolean);
 
 export function inflightCards(reg) {
   const d = path.join(reg, 'inflight');
   if (!fs.existsSync(d)) return [];
-  return fs.readdirSync(d).filter((f) => f.endsWith('.json')).sort().map((f) => ({ file: path.join(d, f), ...readJson(path.join(d, f), {}) })).filter((x) => x.card);
+  return fs.readdirSync(d).filter((f) => f.endsWith('.json')).sort().map((f) => {
+    const x = { file: path.join(d, f), ...readJson(path.join(d, f), {}) };
+    if (!x.card && x.repo && x.commit) x.card = cardOfLink(x);
+    return x;
+  }).filter((x) => x.card);
 }
+
+// This service's link, when its ecosystem is committed and pushed: then the registry stores
+// where to read it, not what it says.
+function ownLink(brain, own) {
+  const repo = (own.repo && /^(https?:|git@|ssh:|file:|github\.com|gitlab\.com|bitbucket\.org)/.test(own.repo) ? own.repo : null) || brain.git(['remote', 'get-url', 'origin']);
+  if (!repo) return { why: 'no repo: in service.yaml and no origin remote' };
+  const dirty = brain.git(['status', '--porcelain', '--', path.relative(brain.root, ecoDir_(brain))]).split('\n').filter((l) => l && !l.endsWith('card.json'));
+  if (dirty.length) return { why: 'brain/ecosystem has uncommitted changes' };
+  if (!brain.git(['branch', '-r', '--contains', 'HEAD'])) return { why: 'this commit is not pushed' };
+  return { repo, commit: brain.git(['rev-parse', 'HEAD']), ref: brain.branch() };
+}
+const ecoDir_ = (brain) => process.env.NEUROLANE_ECO_DIR || path.join(brain.dir, 'ecosystem');
 
 // The index points at cards and never copies a contract: per service its signatures, per
 // signature who offers (sockets) and who uses (plugs) it. Rebuilt from the cards each publish.
@@ -59,7 +97,7 @@ export function buildRegistryIndex(reg) {
   for (const c of registryCards(reg)) {
     const socks = (c.sockets || []).map((s) => socketSig(c, s));
     const plugs = (c.plugs || []).filter((p) => !isExternal(p)).map((p) => plugSig(c, p));
-    idx.services[svc(c)] = { fingerprint: c.fingerprint, tier: c.tier, generated: c.generated, commit: c.commit, sockets: socks, plugs };
+    idx.services[svc(c)] = { link: c.link, commit: c.commit, stored: c.link ? 'link' : 'copy', fingerprint: c.fingerprint, tier: c.tier, sockets: socks, plugs };
     (c.sockets || []).forEach((s, i) => at(socks[i]).sockets.push(`${svc(c)}/${s.id}${s.contract?.version ? `@${s.contract.version}` : ''}`));
     (c.plugs || []).filter((p) => !isExternal(p)).forEach((p, i) => at(plugs[i]).plugs.push(`${svc(c)}/${p.id}${p.expects ? ` ${p.expects}` : ''}`));
   }
@@ -67,33 +105,39 @@ export function buildRegistryIndex(reg) {
   return idx;
 }
 
-// Publish this service. From an open lane the card goes to inflight/ (others see what is
-// coming without it replacing what runs); otherwise it replaces cards/<service>.json. An
+// Publish this service. When its ecosystem is committed and pushed, the registry stores only
+// a link (repo, commit); otherwise a copy of the card, and says why. From an open lane the
+// entry goes to inflight/ (others see what is coming without it replacing what runs). An
 // unchanged fingerprint writes nothing. Clients whose connection changes get a notice.
-export function publish(brain, reg, { lane } = {}) {
+export function publish(brain, reg, { lane, copy = false } = {}) {
   const { card } = exportCard(brain);
   const name = svc(card);
   if (!card.service) throw new UserError('service.yaml has no service name.');
+  const link = copy ? { why: '--copy' } : ownLink(brain, card);
+  const entry = link.repo ? { service: name, repo: link.repo, ref: link.ref, commit: link.commit, fingerprint: card.fingerprint, tier: card.tier, published: today() } : null;
   if (lane) {
     const f = path.join(reg, 'inflight', `${safeName(name)}__${safeName(lane.name)}.json`);
     const prev = readJson(f, null);
-    if (prev?.card?.fingerprint === card.fingerprint) return { mode: 'inflight', unchanged: true, file: f, notices: [] };
-    writeJson(f, { service: name, lane: lane.name, branch: lane.branch, asks: (lane.asks || []).slice(-3), updated: today(), card });
-    return { mode: 'inflight', file: f, notices: [] };
+    if ((prev?.fingerprint || prev?.card?.fingerprint) === card.fingerprint) return { mode: 'inflight', unchanged: true, file: f, notices: [] };
+    const head = { service: name, lane: lane.name, branch: lane.branch, asks: (lane.asks || []).slice(-3), updated: today() };
+    writeJson(f, entry ? { ...head, repo: entry.repo, commit: entry.commit, fingerprint: card.fingerprint } : { ...head, card });
+    return { mode: 'inflight', file: f, notices: [], stored: entry ? 'link' : 'copy', why: link.why };
   }
-  const f = cardFile(reg, name);
-  const prev = fs.existsSync(f) ? loadCard(f) : null;
-  // Lanes that closed since their in-flight card was written are gone: prune them.
+  const prev = registryCard(reg, name);
+  // Lanes that closed since their in-flight entry was written are gone: prune them.
   const open = new Set(brain.listLanes().filter((l) => l && l.status === 'open').map((l) => safeName(l.name)));
   const pruned = [];
-  for (const x of inflightCards(reg)) if (x.service === name && !open.has(safeName(x.lane))) { fs.rmSync(x.file); pruned.push(x.lane); }
-  if (prev?.fingerprint === card.fingerprint) return { mode: 'card', unchanged: true, file: f, notices: [], pruned };
-  writeJson(f, card);
+  const d = path.join(reg, 'inflight');
+  if (fs.existsSync(d)) for (const fn of fs.readdirSync(d)) { const x = readJson(path.join(d, fn), {}); if (x.service === name && !open.has(safeName(x.lane))) { fs.rmSync(path.join(d, fn)); pruned.push(x.lane); } }
+  const f = entry ? linkFile(reg, name) : cardFile(reg, name);
+  if (prev?.fingerprint === card.fingerprint && fs.existsSync(f)) return { mode: entry ? 'link' : 'card', unchanged: true, file: f, notices: [], pruned };
+  if (entry) { writeJson(f, entry); fs.rmSync(cardFile(reg, name), { force: true }); } else { writeJson(f, card); fs.rmSync(linkFile(reg, name), { force: true }); }
   buildRegistryIndex(reg);
-  const notices = prev ? noticesFor(reg, prev, loadCard(f)) : [];
+  const next = registryCard(reg, name) || card;
+  const notices = prev ? noticesFor(reg, prev, next) : [];
   fs.mkdirSync(path.join(reg, 'notices'), { recursive: true });
   for (const n of notices) fs.appendFileSync(path.join(reg, 'notices', `${safeName(n.to)}.jsonl`), `${JSON.stringify(n)}\n`);
-  return { mode: 'card', file: f, notices, pruned };
+  return { mode: entry ? 'link' : 'card', file: f, notices, pruned, why: link.why };
 }
 
 // Who must hear about a change: only services with a plug into a socket that changed.
@@ -350,4 +394,61 @@ export function formatObserved(r) {
   if (r.declaredUnseen.length) out.push(`Declared but not seen (${r.declaredUnseen.length}): dead code, a rare path, or traffic the sample missed:`, ...r.declaredUnseen.map((id) => `  - ${id}`));
   if (r.unknown.length) out.push(`Unknown services (${r.unknown.length}): no card to check against:`, ...r.unknown.map((o) => `  - ${o.why} (${o.client} -> ${o.server} ${o.method} ${o.path})`));
   return out.join('\n');
+}
+
+// ---------- dependents: who calls this service ----------
+
+// A repo knows what it calls, not who calls it. The reverse comes from what is shared: the
+// registry's index (every published plug is a subscription), loaded peers, and traffic. Each
+// socket's known_clients is checked against them. For callers none of these know, it gives
+// search terms to look for in other repos' code (with the person's connectors).
+export function dependents(own, { reg, peers = [], obs = [], socketId } = {}) {
+  const sockets = (own.sockets || []).filter((s) => !socketId || s.id === socketId);
+  if (socketId && !sockets.length) throw new UserError(`No socket ${socketId}.`);
+  const idx = reg ? readIndex(reg) : null;
+  const clients = new Map(peers.filter((c) => svc(c) !== svc(own)).map((c) => [svc(c), c]));
+  if (idx) for (const s of sockets) for (const p of idx.signatures[socketSig(own, s)]?.plugs || []) {
+    const n = p.split('/')[0];
+    if (n !== svc(own) && !clients.has(n)) { const c = registryCard(reg, n); if (c) clients.set(n, c); }
+  }
+  const j = join([own, ...clients.values()]);
+  return sockets.map((s) => {
+    const sig = socketSig(own, s);
+    const conns = j.pairs.filter((p) => p.to === own && p.socket === s);
+    const declared = new Set(conns.map((p) => svc(p.from)));
+    const seen = obs.filter((o) => o.server === svc(own) && segMatch(sig, normSig(`http ${o.method} ${o.path}`)));
+    const observedBy = [...new Set(seen.map((o) => o.client))];
+    const confirmed = new Set([...declared, ...observedBy]);
+    const listed = asList(s.known_clients);
+    return {
+      socket: s, sig, conns, observedOnly: observedBy.filter((c) => !declared.has(c)),
+      stale: confirmed.size || idx || obs.length ? listed.filter((c) => !confirmed.has(c)) : [],
+      missing: [...confirmed].filter((c) => !listed.includes(c)), search: searchTerms(sig),
+    };
+  });
+}
+
+// What a client's code would contain: the static part of a path, a topic, an RPC method.
+export function searchTerms(sig) {
+  const [kind, ...rest] = sig.split(' ');
+  if (kind === 'http') {
+    const segs = rest[1].split('/').filter(Boolean);
+    const stat = segs.slice(0, segs.indexOf('{}') < 0 ? segs.length : segs.indexOf('{}'));
+    return [`"/${stat.join('/')}"`].filter((t) => t !== '"/"');
+  }
+  if (kind === 'grpc') return [rest[0].split('/').pop(), rest[0].split('/')[0]];
+  return [rest[rest.length - 1]];
+}
+
+export function formatDependents(list) {
+  const out = [];
+  for (const d of list) {
+    out.push(`${d.socket.id} [${d.sig}]: ${d.conns.length + d.observedOnly.length} known dependent(s)`);
+    for (const p of d.conns) out.push(`  - ${svc(p.from)}/${p.plug.id}${p.from.inferred ? ' (inferred map)' : ''}${p.from.link ? ` <${p.from.link}>` : ''}: ${p.verdict}`);
+    for (const c of d.observedOnly) out.push(`  - ${c}: seen in traffic, declares no plug (map it or ask its owner)`);
+    if (d.missing.length) out.push(`  known_clients is missing: ${d.missing.join(', ')}`);
+    if (d.stale.length) out.push(`  known_clients not confirmed by the registry, peers or traffic: ${d.stale.join(', ')} (stale, or a client without a published map)`);
+    out.push(`  unregistered callers: search other repos' code for ${d.search.join(' or ')} (ask the person which connector or org to search), then add what you confirm with eco peer add <name> <git url>`);
+  }
+  return out.join('\n') || 'This service has no sockets.';
 }

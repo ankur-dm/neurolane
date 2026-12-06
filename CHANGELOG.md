@@ -18,6 +18,8 @@ All notable changes to neurolane are recorded here. The format follows [Keep a C
 - `eco cascade <socket>`: how far a change travels upstream across tiers and indirect service-to-service chains, with decay, `passthrough`, diamonds (routes), cycles and hub summaries; `--kind latency` follows synchronous hops only.
 - `eco observed <traffic file>`: declared connections checked against gateway or OTel traffic.
 - One owner per fact: plugs list only the fields they use or inherit the provider's contract; `eco contract <plug>` shows it and `eco check` flags plugs that copy a whole contract. `tier` and `registry` in `service.yaml`, `--passthrough` on entries.
+- Peers as links: `eco peer add <name> <git url[#ref]>` stores only the link and a pinned commit; the peer's `brain/ecosystem/` is fetched sparse and shallow into a cache keyed by commit (works offline), `eco peers [update]` shows status and moves pins, and `eco peer map` builds an inferred map in the cache for a repo with none. The registry stores a link and commit per service instead of its card when the map is pushed.
+- `eco dependents [socket] [--observed traffic]`: who calls this service, from the registry, peers and traffic, with `known_clients` checked and search terms for unregistered callers.
 - YAML reader: inline maps (`{a: b}`), nested inline lists and trailing `# comments`.
 
 ### Fixed
