@@ -1,16 +1,25 @@
 name: claude-project-thread-75qvhn
 branch: claude/project-thread-75qvhn
-status: open
-opened: 2026-12-05
-ask: "Add proper versioning so people can install stable versions of neurolane and its /brain-* skills: semver, changelog, tagged GitHub releases with packaged archives, and a CI build/release pipeline."
+status: promoted
+opened: 2026-12-06
+ask: Publish a GitHub Release automatically when a version bump lands on main, so releases don't need a manually pushed tag
 validation:
-  fired: []
-nodes: [impl-infra.release, concept.any-agent]
-links:
-  - "impl-infra.release|depends_on|impl-be.cli"
-  - "impl-infra.release|depends_on|impl-be.skills"
-  - "impl-be.skills|depends_on|impl-be.cli"
-  - "concept.any-agent|about|impl-be.skills"
-  - "concept.any-agent|about|impl-be.cli"
+  fired:
+    - id: impl-infra.release
+      charge: 1
+      why: "matched \"release\""
+    - id: impl-be.cli
+      charge: 0.6
+      why: "depends_on from impl-infra.release: packages the CLI and stamps its VERSION"
+    - id: impl-be.skills
+      charge: 0.6
+      why: "depends_on from impl-infra.release: ships the skills in the same versioned archive"
+    - id: concept.any-agent
+      charge: 0.41
+      why: "about (reverse) from impl-be.cli: install targets and the gate command make the CLI platform-neutral"
+nodes: []
+links: []
 removals: []
 files: []
+merged: 2026-12-06
+promoted: 2026-12-06
