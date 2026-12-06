@@ -3,8 +3,7 @@ id: concept.extend-first
 kind: concept
 title: Extend existing code before adding files
 parent: vision
-lifecycle: provisional
-lane: claude-project-thread-jchnhq
+lifecycle: active
 version: 2
 created: 2026-12-05
 updated: 2026-12-06
@@ -26,7 +25,9 @@ receptors:
 facets: []
 refs: []
 tags: []
-changelog: ["2026-12-06 v2: layout map and new-file warning"]
+changelog:
+  - "2026-12-06 v2: layout map and new-file warning"
+  - 2026-12-06 promoted from lane claude-project-thread-jchnhq
 ---
 
 ## Digest
