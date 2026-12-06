@@ -1,0 +1,33 @@
+name: claude-project-thread-vt1ftd
+branch: claude/project-thread-vt1ftd
+status: open
+opened: 2026-12-06
+ask: "Rewrite the README in simple English: explain what neurolane is and what has been built (releases and install for any agent v0.1.0, extend-first and repo layout v0.2.0, parallel lanes v0.3.0, ecosystem plugs and sockets alpha in PR 7), with Mermaid design diagrams"
+validation:
+  fired:
+    - id: concept.any-agent
+      charge: 1
+      why: "matched \"any agent\""
+    - id: concept.extend-first
+      charge: 1
+      why: "matched \"extend\""
+    - id: concept.parallel-lanes
+      charge: 1
+      why: "matched \"parallel\""
+    - id: impl-infra.release
+      charge: 1
+      why: "matched \"release\""
+    - id: impl-be.cli
+      charge: 1
+      why: mentions symbol install
+    - id: impl-be.skills
+      charge: 0.68
+      why: "about from concept.any-agent: skills are converted to each platform's format"
+    - id: vision
+      charge: 0.6
+      why: "matched \"neurolane\""
+nodes: []
+links: []
+removals: []
+files: []
+updates: [impl-infra.release]
