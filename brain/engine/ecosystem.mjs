@@ -172,7 +172,7 @@ export function join(cards) {
       if (!hits.length) { dangling.push({ from, plug, sig }); continue; }
       for (const { to, socket } of hits) {
         used.add(`${to.service}/${socket.id}`);
-        pairs.push({ from, plug, to, socket, sig, ...judge(from, plug, to, socket) });
+        pairs.push({ id: connId(from, plug, to, socket), from, plug, to, socket, sig, ...judge(from, plug, to, socket) });
       }
     }
   }
@@ -180,6 +180,9 @@ export function join(cards) {
   for (const c of cards) for (const s of c.sockets || []) if (!used.has(`${c.service}/${s.id}`)) open.push({ card: c, socket: s });
   return { pairs, dangling, open };
 }
+
+// A connection is one plug snapped into one socket: its own unit of work and of judgement.
+export const connId = (from, plug, to, socket) => `${from.service}/${plug.id} -> ${to.service}/${socket.id}`;
 
 const VERDICT_ORDER = ['version-gap', 'drift', 'auth-mismatch'];
 export function judge(from, plug, to, socket) {
@@ -244,6 +247,8 @@ export function formatJoin(cards, j, { budget = 2000 } = {}) {
   for (const [s, sigs] of byCard) out.push(`  ${s} open sockets: ${sigs.join(', ')}`);
   const stale = cards.filter((c) => c.fingerprint && c.sockets?.length && fingerprint(c) !== c.fingerprint);
   for (const c of stale) out.push(`  ${svc(c)}: card.json is stale (fingerprint changed). Run eco export there.`);
+  const deps = formatInterdeps(interdeps(cards, j), { max: 8 });
+  if (deps) out.push(...deps.split('\n').map((l) => `  ${l}`));
   const counts = ['fits', 'drift', 'version-gap', 'auth-mismatch'].map((v) => [v, j.pairs.filter((p) => p.verdict === v).length]).filter(([, n]) => n);
   out.push(`  summary: ${[...counts.map(([v, n]) => `${n} ${v}`), `${j.dangling.length} dangling`, `${j.open.length} open`].join(', ')}`);
   return clip(out, budget);
@@ -299,19 +304,30 @@ export function showEco(card, id) {
   return `${it.direction} ${it.id} (${file || 'card'})\n${stringifyYaml(rest)}${refs.length ? `Resolved:\n${refs.map((r) => `  ${r}`).join('\n')}\n` : ''}`;
 }
 
-// What would a change to this socket break? Known clients plus every loaded peer plugging in.
-export function impactEco(own, peers, id) {
+// What would a change to this socket break? Known clients, every loaded connection into it,
+// and every connection downstream of its handler, with the lanes already changing them.
+export function impactEco(own, peers, id, lanesByConn = new Map()) {
   const socket = own.sockets.find((s) => s.id === id);
   if (!socket) throw new UserError(`No socket "${id}". Impact is for sockets; for a plug run: eco show ${id}`);
-  const j = join([own, ...peers]);
-  const pairs = j.pairs.filter((p) => p.to === own && p.socket === socket);
+  const cards = [own, ...peers];
+  const j = join(cards);
+  const { up, down } = reach(cards, j, own, socket);
+  const lanes = (cid) => (lanesByConn.get(cid)?.length ? ` [lane ${lanesByConn.get(cid).join(', ')}]` : '');
   const out = [`Impact of changing socket ${id} (${normSig(socket.signature)}${socket.contract?.version ? ` v${socket.contract.version}` : ''}):`];
   const clients = asList(socket.known_clients);
   out.push(`  known clients: ${clients.join(', ') || 'none listed'}`);
-  if (pairs.length) for (const p of pairs) out.push(`  ${svc(p.from)} plugs in via ${p.plug.id}${p.plug.expects ? ` (expects ${p.plug.expects})` : ''}: ${p.verdict}${p.problems.length ? ` - ${p.problems.map((x) => x.text).join('; ')}` : ''}`);
-  else out.push(`  no loaded peer plugs in${peers.length ? '' : ' (no peers loaded: eco peer add <name> <path>)'}`);
-  const unseen = clients.filter((c) => !pairs.some((p) => svc(p.from) === c));
-  if (unseen.length) out.push(`  not loaded, check by hand: ${unseen.join(', ')}`);
+  out.push(`  upstream (${up.length} connection(s) into it):`);
+  if (up.length) for (const p of up) out.push(`    ${p.id}${p.plug.expects ? ` (expects ${p.plug.expects})` : ''}: ${p.verdict}${p.problems.length ? ` - ${p.problems.map((x) => x.text).join('; ')}` : ''}${lanes(p.id)}`);
+  else out.push(`    none loaded${peers.length ? '' : ' (no peers: eco peer add <name> <path>)'}`);
+  const unseen = clients.filter((c) => !up.some((p) => svc(p.from) === c));
+  if (unseen.length) out.push(`    not loaded, check by hand: ${unseen.join(', ')}`);
+  if (down.length) {
+    out.push(`  downstream (its handler's calls, hop by hop):`);
+    for (const d of down) out.push(d.dangling ? `    ${'  '.repeat(d.hop - 1)}${svc(d.card)}/${d.plug.id} -> ${d.plug.target || normSig(d.plug.signature)} (not loaded)` : `    ${'  '.repeat(d.hop - 1)}${d.pair.id}: ${d.pair.verdict}${lanes(d.pair.id)}`);
+  }
+  const ids = new Set([...up, ...down.filter((d) => d.pair).map((d) => d.pair)].map((p) => p.id));
+  const deps = interdeps(cards, j).filter((d) => d.conns.some((c) => ids.has(c)));
+  if (deps.length) out.push(formatInterdeps(deps).replace(/^/gm, '  '));
   out.push('  A contract change bumps contract.version (major for removals or new required fields), then eco export.');
   return out.join('\n');
 }
@@ -351,11 +367,13 @@ export function addEco(brain, direction, id, f, lane) {
     const contract = { version: str(f.version) || '1.0.0', request: parseFieldList(f.fields), response: parseFieldList(f.returns), spec: str(f.spec) };
     item.contract = Object.fromEntries(Object.entries(contract).filter(([, v]) => v !== undefined));
     item.known_clients = lst(f.clients) || [];
+    item.calls = lst(f.calls);
   } else {
     Object.assign(item, { target: str(f.target), expects: str(f.expects), sends: parseFieldList(f.fields), reads: parseFieldList(f.returns),
-      timeout_ms: f['timeout-ms'] !== undefined ? Number(f['timeout-ms']) : undefined, fallback: str(f.fallback) });
+      timeout_ms: f['timeout-ms'] !== undefined ? Number(f['timeout-ms']) : undefined,
+      retries: f.retries !== undefined && f.retries !== true ? { max: Number(f.retries) } : undefined, fallback: str(f.fallback), via: lst(f.via) });
   }
-  Object.assign(item, { auth: str(f.auth), limits: lst(f.limits), config: lst(f.config), paths: lst(f.paths) || [], owner: str(f.owner) });
+  Object.assign(item, { auth: str(f.auth), limits: lst(f.limits), config: lst(f.config), paths: lst(f.paths) || [], owner: str(f.owner), source: str(f.source) });
   if (lane) Object.assign(item, { lifecycle: 'provisional', lane: lane.name, added: today() });
   const clean = Object.fromEntries(Object.entries(item).filter(([, v]) => v !== undefined));
   writeYaml(path.join(ecoDir(brain), `${direction}s`, `${id}.yaml`), clean);
@@ -465,4 +483,224 @@ export function dropEco(brain, laneName) {
   let n = 0;
   for (const { file, data } of ecoItems(brain)) if (data.lane === laneName && data.lifecycle === 'provisional') { fs.rmSync(file); n++; }
   return n;
+}
+
+// ---------- connections and their interdependencies ----------
+
+const overlaps = (a, b) => asList(a).some((x) => asList(b).some((y) => x === y || globMatch(x, y) || globMatch(y, x)));
+
+// Inside one service, a socket's handler calls a plug when the plug says so (via), the socket
+// says so (calls), or their code paths overlap.
+export function chained(socket, plug) {
+  return asList(plug.via).includes(socket.id) || asList(socket.calls).includes(plug.id) || overlaps(socket.paths, plug.paths);
+}
+
+const budgetOf = (plug) => (Number(plug.timeout_ms) || 0) * ((Number(plug.retries?.max) || 0) + 1);
+
+export function interdeps(cards, j) {
+  const out = [];
+  const group = (key, item) => { const g = groups.get(key) || []; g.push(item); groups.set(key, g); };
+  let groups = new Map();
+  for (const p of j.pairs) group(`${svc(p.to)}/${p.socket.id}`, p);
+  for (const [key, ps] of groups) if (ps.length >= 2) out.push({ kind: 'shared-contract', conns: ps.map((p) => p.id), text: `${key} serves ${ps.length} connections (${ps.map((p) => svc(p.from)).join(', ')}): a contract or version change must still fit each one` });
+
+  groups = new Map();
+  for (const p of j.pairs) for (const l of asList(p.socket.limits)) group(`${svc(p.to)}|${l}`, p);
+  for (const [key, ps] of groups) {
+    const froms = [...new Set(ps.map((p) => svc(p.from)))];
+    if (froms.length < 2) continue;
+    const [service, l] = key.split('|');
+    const def = ps[0].to.ops?.limits?.limits?.[l];
+    out.push({ kind: 'shared-limit', conns: ps.map((p) => p.id), text: `${service} limit ${l}${def?.rate ? ` (${def.rate})` : ''} is shared by ${froms.join(', ')}: one client's burst can throttle the others` });
+  }
+
+  for (const c of cards) {
+    for (const s of c.sockets || []) {
+      const plugs = (c.plugs || []).filter((pl) => chained(s, pl));
+      if (!plugs.length) continue;
+      const ins = j.pairs.filter((p) => p.to === c && p.socket === s);
+      const outsOf = (pl) => j.pairs.filter((p) => p.from === c && p.plug === pl);
+      if (plugs.length >= 2) out.push({ kind: 'fan-out', conns: plugs.flatMap((pl) => outsOf(pl).map((p) => p.id)), text: `${svc(c)}/${s.id} fans out to ${plugs.map((pl) => pl.id).join(', ')}: a change to it can change load or payloads on each` });
+      for (const pl of plugs) {
+        const outs = outsOf(pl);
+        const downs = outs.length ? outs.map((p) => svc(p.to)) : [`${pl.target || normSig(pl.signature)} (not loaded)`];
+        const async = ['event', 'queue', 'cron'].includes(sigKind(pl.signature));
+        for (const inn of ins) {
+          const notes = [];
+          if (async) { for (const d of downs) out.push({ kind: 'chain', conns: [inn.id, ...outs.map((p) => p.id)], text: `${svc(inn.from)} -> ${svc(c)}/${s.id} -> ${pl.id} -> ${d}: asynchronous, so a payload change reaches its consumers but their failures do not reach the caller` }); continue; }
+          const tin = Number(inn.plug.timeout_ms) || 0, budget = budgetOf(pl);
+          if (tin && budget && tin <= budget) notes.push(`caller timeout ${tin}ms is not above ${pl.id}'s budget ${budget}ms (timeout x tries)`);
+          if (tin && !pl.timeout_ms) notes.push(`${pl.id} has no timeout_ms, so the caller's ${tin}ms is the only guard`);
+          const rin = Number(inn.plug.retries?.max) || 0, rout = Number(pl.retries?.max) || 0;
+          if (rin && rout) notes.push(`retries multiply: up to ${(rin + 1) * (rout + 1)} calls downstream per request`);
+          if (s.sla?.p99_ms && budget > s.sla.p99_ms) notes.push(`${pl.id}'s budget ${budget}ms exceeds ${s.id}'s p99 target ${s.sla.p99_ms}ms`);
+          for (const d of downs) out.push({ kind: 'chain', conns: [inn.id, ...outs.map((p) => p.id)], text: `${svc(inn.from)} -> ${svc(c)}/${s.id} -> ${pl.id} -> ${d}${notes.length ? `: ${notes.join('; ')}` : ': a failure downstream surfaces upstream'}` });
+        }
+      }
+    }
+    const inConn = (it) => j.pairs.some((p) => (p.to === c && p.socket === it) || (p.from === c && p.plug === it));
+    const items = [...(c.sockets || []), ...(c.plugs || [])];
+    for (const [what, keysOf] of [['auth', (it) => (it.auth && authKind(c, it.auth) !== 'none' ? [it.auth] : [])], ['config key', (it) => asList(it.config)]]) {
+      const by = new Map();
+      for (const it of items) for (const k of keysOf(it)) by.set(k, [...(by.get(k) || []), it]);
+      for (const [k, its] of by) if (its.length >= 2 && its.some(inConn)) out.push({ kind: what === 'auth' ? 'shared-auth' : 'shared-config', conns: j.pairs.filter((p) => its.includes(p.socket) || its.includes(p.plug)).map((p) => p.id), text: `${svc(c)} ${what} ${k} is used by ${its.map((it) => it.id).join(', ')}: changing or rotating it touches each` });
+    }
+  }
+  return out;
+}
+
+export function formatInterdeps(list, { max = 12 } = {}) {
+  if (!list.length) return '';
+  const lines = ['Interdependencies:', ...list.slice(0, max).map((d) => `  ${d.kind}: ${d.text}`)];
+  if (list.length > max) lines.push(`  +${list.length - max} more (eco connections --all)`);
+  return lines.join('\n');
+}
+
+export function findConnection(j, id) {
+  const q = String(id || '').replace(/\s+/g, ' ').trim();
+  const exact = j.pairs.find((p) => p.id === q);
+  if (exact) return exact;
+  const hits = j.pairs.filter((p) => p.id.includes(q));
+  if (hits.length === 1) return hits[0];
+  if (!hits.length) throw new UserError(`No connection matches "${id}". List them: neurolane eco connections`);
+  throw new UserError(`"${id}" matches ${hits.length} connections: ${hits.map((p) => p.id).join(' | ')}`);
+}
+
+export function formatConnections(j, lanesByConn = new Map()) {
+  if (!j.pairs.length) return 'No connections: no plug in the loaded services matches a socket.';
+  return j.pairs.map((p) => `- ${p.id}  [${p.sig}]  ${p.verdict}${lanesByConn.get(p.id)?.length ? `  (lane ${lanesByConn.get(p.id).join(', ')})` : ''}`).join('\n');
+}
+
+export function showConnection(cards, j, p, lanesByConn = new Map()) {
+  const side = (card, it, keys) => {
+    const o = Object.fromEntries(keys.filter((k) => it[k] !== undefined).map((k) => [k, it[k]]));
+    return stringifyYaml(o).trimEnd().split('\n').map((l) => `    ${l}`).join('\n');
+  };
+  const deps = interdeps(cards, j).filter((d) => d.conns.includes(p.id));
+  const lanes = lanesByConn.get(p.id) || [];
+  return [
+    `Connection ${p.id}`,
+    `  signature: ${p.sig}`,
+    `  verdict: ${p.verdict}${p.problems.length ? `\n${p.problems.map((x) => `    - ${x.text}`).join('\n')}` : ''}`,
+    `  plug ${p.plug.id} in ${svc(p.from)}:`, side(p.from, p.plug, ['expects', 'sends', 'reads', 'timeout_ms', 'retries', 'fallback', 'auth', 'via', 'paths']),
+    `  socket ${p.socket.id} in ${svc(p.to)}:`, side(p.to, p.socket, ['contract', 'auth', 'limits', 'sla', 'known_clients', 'paths']),
+    deps.length ? formatInterdeps(deps) : 'Interdependencies: none found among the loaded services.',
+    lanes.length ? `Lanes changing it: ${lanes.join(', ')}` : 'No open lane is changing it.',
+    `Work on it alone: neurolane lane open --ask "..." --connection "${p.id}"`,
+  ].join('\n');
+}
+
+// Every connection a change to this socket reaches: who plugs in (upstream, fan-in) and,
+// through the plugs its handler calls, everything downstream, hop by hop across services.
+export function reach(cards, j, card, socket) {
+  const up = j.pairs.filter((p) => p.to === card && p.socket === socket);
+  const down = [];
+  const seen = new Set();
+  const queue = [[card, socket, 1]];
+  while (queue.length) {
+    const [c, s, hop] = queue.shift();
+    const key = `${svc(c)}/${s.id}`;
+    if (seen.has(key) || hop > 6) continue;
+    seen.add(key);
+    for (const pl of (c.plugs || []).filter((x) => chained(s, x))) {
+      const outs = j.pairs.filter((p) => p.from === c && p.plug === pl);
+      if (!outs.length) down.push({ hop, plug: pl, card: c, dangling: true });
+      for (const p of outs) { down.push({ hop, pair: p }); queue.push([p.to, p.socket, hop + 1]); }
+    }
+  }
+  return { up, down };
+}
+
+// ---------- the brain side: neurons and lanes that touch an edge ----------
+
+export const edgeRef = (it) => `eco:${it.direction}/${it.id}`;
+
+export function edgesOfNode(card, n) {
+  const refs = new Set(n.refs || []);
+  return [...card.sockets, ...card.plugs].filter((it) => refs.has(edgeRef(it)) || overlaps(n.receptors?.paths, it.paths));
+}
+
+export function edgeLine(card, n, pad = '\n    ') {
+  const es = edgesOfNode(card, n);
+  if (!es.length) return '';
+  return `${pad}edges: ${es.slice(0, 4).map((it) => `${it.direction} ${it.id}${it.direction === 'socket' && asList(it.known_clients).length ? ` (${asList(it.known_clients).length} client(s))` : ''}`).join(', ')}${es.length > 4 ? ` +${es.length - 4} more` : ''}`;
+}
+
+function changedEcoIds(brain) {
+  const mains = brain.schema.lanes?.main_branches || ['main', 'master'];
+  const base = mains.map((m) => brain.git(['merge-base', 'HEAD', m])).find(Boolean);
+  const names = [
+    ...(base ? (brain.git(['diff', '--name-only', base, '--', 'brain/ecosystem']) || '').split('\n') : []),
+    ...(brain.git(['ls-files', '--others', '--exclude-standard', '--', 'brain/ecosystem']) || '').split('\n'),
+  ];
+  return new Set(names.map((f) => f.match(/brain\/ecosystem\/(socket|plug)s\/(.+)\.ya?ml$/)).filter(Boolean).map((m) => `${m[1]}/${m[2]}`));
+}
+
+// Sockets and plugs this lane's neuron updates or code edits may have changed, and that the
+// lane has not yet changed, re-versioned or marked unchanged (eco ok).
+export function reviewNeeded(brain, lane) {
+  if (!lane || !hasEco(brain)) return [];
+  const card = loadOwn(brain);
+  const done = new Set([...(lane.edges || []), ...changedEcoIds(brain)]);
+  const out = new Map();
+  for (const id of [...(lane.updates || []), ...(lane.nodes || []), ...(lane.removals || []).map((r) => r.id)]) {
+    const n = brain.get(id);
+    if (n) for (const it of edgesOfNode(card, n)) if (!out.has(edgeRef(it))) out.set(edgeRef(it), { it, why: `neuron ${id} changed` });
+  }
+  for (const f of [...(lane.files || []), ...(lane.created || [])]) {
+    for (const it of [...card.sockets, ...card.plugs]) if (asList(it.paths).some((g) => globMatch(g, f)) && !out.has(edgeRef(it))) out.set(edgeRef(it), { it, why: `${f} edited` });
+  }
+  return [...out.values()].filter(({ it }) => !done.has(`${it.direction}/${it.id}`));
+}
+
+export function formatReview(items) {
+  if (!items.length) return '';
+  return `Ecosystem entries to review (${items.length}): ${items.map(({ it, why }) => `${it.direction} ${it.id} (${why})`).join('; ')}. Update the YAML (bump contract.version if a socket's shape changed) or confirm it is unchanged: neurolane eco ok <id>`;
+}
+
+export function markOk(brain, lane, id, note) {
+  if (!lane) throw new UserError('eco ok records a review in the open lane: neurolane lane open --ask "..." first.');
+  const card = loadOwn(brain);
+  const it = [...card.sockets, ...card.plugs].find((x) => x.id === id);
+  if (!it) throw new UserError(`No socket or plug "${id}".`);
+  const key = `${it.direction}/${it.id}`;
+  lane.edges = [...new Set([...(lane.edges || []), key])];
+  if (note) lane.edge_notes = [...(lane.edge_notes || []), `${key}: ${note}`];
+  brain.saveLane(lane);
+  return it;
+}
+
+// ---------- discovery (opt-in: the agent asks the person which sources to use) ----------
+
+const SPEC_FILE = /^(openapi|swagger|asyncapi)[^/]*\.(ya?ml|json)$|\.proto$|^schema\.graphql$/i;
+const SKIP_DIR = new Set(['node_modules', '.git', 'dist', 'build', 'vendor', '.venv', 'venv', 'target', '.next', '__pycache__']);
+
+export function discoverLocal(brain, folders, { depth = 4 } = {}) {
+  if (!folders.length) throw new UserError('Name the folders to scan: neurolane eco discover --local ~/code/a,~/code/b. Ask the person first.');
+  const brains = [], specs = [];
+  const own = path.resolve(brain.root);
+  const walk = (dir, d) => {
+    let ents;
+    try { ents = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
+    const eco = path.join(dir, 'brain', 'ecosystem');
+    if (path.resolve(dir) !== own) {
+      if (fs.existsSync(path.join(eco, 'service.yaml'))) brains.push({ dir, card: safeCard(eco) });
+      else if (fs.existsSync(path.join(eco, 'card.json'))) brains.push({ dir, card: safeCard(path.join(eco, 'card.json')) });
+    }
+    for (const e of ents) {
+      if (e.isFile() && SPEC_FILE.test(e.name)) specs.push(path.join(dir, e.name));
+      else if (e.isDirectory() && d < depth && !SKIP_DIR.has(e.name) && !e.name.startsWith('.')) walk(path.join(dir, e.name), d + 1);
+    }
+  };
+  for (const f of folders) walk(path.resolve(f.replace(/^~(?=$|\/)/, process.env.HOME || '~')), 0);
+  return { brains, specs };
+}
+
+function safeCard(loc) { try { return loadCard(loc); } catch { return null; } }
+
+export function recordDiscovery(brain, source, detail) {
+  const f = path.join(ecoDir(brain), 'service.yaml');
+  const doc = readYaml(f) || {};
+  doc.discovery = { ...(doc.discovery || {}), [source]: { ...detail, last_run: today() } };
+  writeYaml(f, doc, 'The service card. Spec: brain/setup/ecosystem/SPEC.md');
 }

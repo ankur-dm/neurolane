@@ -1,0 +1,48 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/ankur-dm/neurolane/brain/setup/ecosystem/eco.schema.json",
+  "title": "neurolane-eco/v1 socket or plug",
+  "type": "object",
+  "required": ["format", "id", "direction", "signature"],
+  "properties": {
+    "format": { "const": "neurolane-eco/v1" },
+    "id": { "type": "string", "pattern": "^[a-z0-9][a-z0-9._-]*$" },
+    "direction": { "enum": ["socket", "plug"] },
+    "signature": { "type": "string", "pattern": "^(http|grpc|graphql|ws|event|queue|webhook|db|cache|cron|saas|file) .+" },
+    "summary": { "type": "string" },
+    "auth": { "type": "string" },
+    "limits": { "type": "array", "items": { "type": "string" } },
+    "config": { "type": "array", "items": { "type": "string" } },
+    "paths": { "type": "array", "items": { "type": "string" } },
+    "owner": { "type": "string" },
+    "source": { "type": "string" },
+    "lifecycle": { "enum": ["provisional", "active"] },
+    "contract": {
+      "type": "object",
+      "properties": {
+        "version": { "type": "string" },
+        "request": { "$ref": "#/$defs/fields" },
+        "response": { "$ref": "#/$defs/fields" },
+        "errors": { "type": "array", "items": { "type": "string" } },
+        "spec": { "type": "string" }
+      }
+    },
+    "known_clients": { "type": "array", "items": { "type": "string" } },
+    "calls": { "type": "array", "items": { "type": "string" } },
+    "sla": { "type": "object", "properties": { "p99_ms": { "type": "number" }, "availability": { "type": "number" } } },
+    "target": { "type": "string" },
+    "expects": { "type": "string" },
+    "sends": { "$ref": "#/$defs/fields" },
+    "reads": { "$ref": "#/$defs/fields" },
+    "timeout_ms": { "type": "number" },
+    "retries": { "type": "object", "properties": { "max": { "type": "integer" }, "backoff": { "type": "string" } } },
+    "fallback": { "type": "string" },
+    "via": { "type": "array", "items": { "type": "string" } }
+  },
+  "$defs": {
+    "fields": {
+      "type": "object",
+      "additionalProperties": { "type": "string", "pattern": "^(string|int|number|bool|object|any|enum\\([^)]*\\)|list<[^>]+>)!?$" }
+    }
+  }
+}

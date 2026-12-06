@@ -91,7 +91,14 @@ export async function onPostEdit(brain) {
   const input = await readStdin();
   if (!brain.exists()) return;
   const rel = relPath(brain, input.tool_input?.file_path || input.tool_input?.notebook_path);
-  if (!rel || rel.startsWith('..') || rel.startsWith('brain/')) return;
+  if (!rel || rel.startsWith('..')) return;
+  const eco = rel.match(/^brain\/ecosystem\/(socket|plug)s\/(.+)\.ya?ml$/);
+  if (eco) {
+    const l = currentLane(brain);
+    if (l) { l.edges = [...new Set([...(l.edges || []), `${eco[1]}/${eco[2]}`])]; brain.saveLane(l); }
+    return;
+  }
+  if (rel.startsWith('brain/')) return;
   const lane = currentLane(brain);
   const first = lane && !lane.files.includes(rel);
   if (first) { lane.files.push(rel); brain.saveLane(lane); }

@@ -26,7 +26,7 @@ export function codeOf(n, max = 5) {
   const seen = new Set();
   for (const raw of [...(n.receptors?.paths || []), ...(n.refs || [])]) {
     const p = parseWeighted(raw, 1).term.split('#')[0];
-    if (p && !/^[a-z]+:\/\//i.test(p)) seen.add(p);
+    if (p && !/^[a-z]+:\/\//i.test(p) && !p.startsWith('eco:')) seen.add(p);
   }
   const all = [...seen];
   return all.length > max ? [...all.slice(0, max), `+${all.length - max} more`] : all;

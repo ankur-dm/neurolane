@@ -20,7 +20,13 @@ validation:
     - id: impl-be.skills
       charge: 0.6
       why: "depends_on (reverse) from impl-be.cli: every skill shells out to the CLI"
-nodes: []
-links: []
+nodes: [impl-be.ecosystem]
+links:
+  - "impl-be.ecosystem|depends_on|impl-be.cli"
+  - "concept.any-agent|about|impl-be.ecosystem"
+  - "concept.parallel-lanes|about|impl-be.ecosystem"
 removals: []
 files: []
+updates: [impl-be.cli, impl-be.skills, vision]
+asks:
+  - "Also: optional discovery that asks the user which sources (connectors, local scan) to use; each plug-to-socket connection isolated as its own lane with interdependencies reported; neuron changes linked to the edges they affect"

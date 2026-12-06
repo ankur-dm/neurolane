@@ -4,6 +4,20 @@ All notable changes to neurolane are recorded here. The format follows [Keep a C
 
 ## [Unreleased]
 
+### Added
+
+- Ecosystem (alpha): `brain/ecosystem/` describes a service's edges in the open `neurolane-eco/v1` format ([spec](brain/setup/ecosystem/SPEC.md)): sockets (inbound), plugs (outbound) and ops files for DevOps, config, security and rate limits. It is never loaded by ignition.
+- `eco` commands: `init`, `add socket|plug`, `overview`, `show`, `check`, `export` (writes `card.json` with a fingerprint), `peer add`, `join`, `connections`, `connection`, `impact`, `ok`, `discover --local`.
+- `eco join` pairs plugs to sockets across services by normalised signature and judges each connection (fits, drift, version-gap, auth-mismatch), lists dangling plugs and open sockets, and reports interdependencies: shared contract, shared rate limit, call chains (timeouts, retry multiplication, SLA), fan-out, shared auth and config.
+- `lane open --connection "<id>"` scopes a lane to one plug-to-socket connection; parallel lanes on the same connection or socket are reported to each other.
+- Fired neurons that own a socket or plug end with an `edges:` line; lanes that change them list those edges for review in `lane status` and `check` until edited or confirmed with `eco ok`. Edits to an edge's code and asks about clients, limits or config get a one-line `[eco]` pointer.
+- The `brain-eco` skill maps a service's ecosystem, asking the user first which discovery sources to use (code, connectors such as GitHub or Slack, a local scan).
+- YAML reader: inline maps (`{a: b}`), nested inline lists and trailing `# comments`.
+
+### Fixed
+
+- `lane status` prints "Temporary synapses: none" with its space again.
+
 ## [0.3.0] - 2026-12-06
 
 ### Added

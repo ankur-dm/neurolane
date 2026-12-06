@@ -12,6 +12,7 @@ auth: oauth-user
 limits: [public-api]
 config: [ORDERS_MAX_ITEMS]
 known_clients: [checkout-web, partner-gateway]
+calls: [charge-payment, order-created-event]   # what its handler calls
 sla: {p99_ms: 300, availability: 99.9}
 paths: [src/routes/orders.ts]
 owner: team-orders

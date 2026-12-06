@@ -287,3 +287,143 @@ test('parallel sessions see related lanes and ignore unrelated ones', () => {
   s.git('checkout', '-q', 'feat/order-service');
   assert.match(s.neurolane('lane', 'peers'), /No other session's open lane relates/);
 });
+
+// ---------- ecosystem: plugs and sockets ----------
+const FIX = path.join(SRC, 'test', 'fixtures', 'ecosystem');
+const eco = await import('../engine/ecosystem.mjs');
+const fixtureCards = (...names) => names.map((n) => eco.loadCard(path.join(FIX, n)));
+
+test('eco: signatures normalise, semver ranges match, YAML takes inline maps and comments', () => {
+  assert.equal(eco.normSig('HTTP post /v1/orders/:id/'), 'http POST /v1/orders/{}');
+  assert.equal(eco.normSig('http GET /v1/orders/{orderId}?x=1'), 'http GET /v1/orders/{}');
+  assert.equal(eco.normSig('grpc /payments.v1.Payments/Charge'), 'grpc payments.v1.Payments/Charge');
+  assert.equal(eco.normSig('event  Kafka  orders.Created'), 'event kafka orders.Created');
+  assert.ok(eco.satisfies('1.5.0', '^1.4'));
+  assert.ok(!eco.satisfies('2.0.0', '^1.4'));
+  assert.ok(eco.satisfies('2.1.3', '~2.1'));
+  assert.ok(eco.satisfies('1.2.0', '>=1.0 <3'));
+  assert.deepEqual(parseYaml('a: {x: string!, n: [1, 2]}  # note\nb: "q # kept"\n'), { a: { x: 'string!', n: [1, 2] }, b: 'q # kept' });
+});
+
+test('eco: joining services pairs plugs to sockets and judges each connection', () => {
+  const cards = fixtureCards('orders-api', 'payments-service', 'checkout-web', 'partner-gateway');
+  const j = eco.join(cards);
+  const v = Object.fromEntries(j.pairs.map((p) => [p.id, p.verdict]));
+  assert.equal(v['checkout-web/place-order -> orders-api/orders-create'], 'fits');
+  assert.equal(v['partner-gateway/forward-order -> orders-api/orders-create'], 'drift');
+  assert.equal(v['orders-api/charge-payment -> payments-service/charge'], 'drift');
+  assert.match(j.pairs.find((p) => p.plug.id === 'charge-payment').problems[0].text, /idempotency_key/);
+  assert.deepEqual(j.dangling.map((d) => d.plug.id), ['order-created-event']);
+  assert.deepEqual(j.open.map((o) => o.socket.id), ['refund']);
+  const kinds = eco.interdeps(cards, j).map((d) => d.kind);
+  for (const k of ['shared-contract', 'shared-limit', 'fan-out', 'chain', 'shared-auth']) assert.ok(kinds.includes(k), k);
+  const chain = eco.interdeps(cards, j).find((d) => d.kind === 'chain' && d.text.startsWith('checkout-web') && d.text.includes('charge-payment'));
+  assert.match(chain.text, /retries multiply: up to 12 calls/);
+  assert.match(chain.text, /caller timeout 1500ms is not above/);
+  // A version bump the plug does not accept is a version gap.
+  const [orders, , checkout] = cards;
+  const bumped = { ...orders, sockets: orders.sockets.map((s) => ({ ...s, contract: { ...s.contract, version: '3.0.0' } })) };
+  assert.equal(eco.join([bumped, checkout]).pairs[0].verdict, 'version-gap');
+});
+
+function ecoSandbox() {
+  const s = sandbox();
+  seed(s);
+  s.neurolane('init');
+  s.neurolane('eco', 'init', '--service', 'orders-api', '--summary', 'Takes orders');
+  fs.mkdirSync(path.join(s.dir, 'src/routes'), { recursive: true });
+  fs.writeFileSync(path.join(s.dir, 'src/routes/orders.ts'), 'export {}\n');
+  fs.mkdirSync(path.join(s.dir, 'src/payments'), { recursive: true });
+  fs.writeFileSync(path.join(s.dir, 'src/payments/client.ts'), 'export {}\n');
+  s.git('add', '-A'); s.git('commit', '-qm', 'seed');
+  s.neurolane('eco', 'add', 'socket', 'orders-create', '--sig', 'http POST /v1/orders', '--fields', 'cart_id:string!,currency:string',
+    '--returns', 'order_id:string!', '--version', '2.3.0', '--clients', 'checkout-web', '--paths', 'src/routes/orders.ts', '--calls', 'charge-payment');
+  s.neurolane('eco', 'add', 'plug', 'charge-payment', '--sig', 'grpc payments.v1.Payments/Charge', '--target', 'payments-service', '--expects', '^1.4',
+    '--fields', 'order_id:string!,amount_minor:int!,currency:string!', '--returns', 'charge_id:string!', '--timeout-ms', '2000', '--paths', 'src/payments/**');
+  s.neurolane('add', 'be.orders-route', '--kind', 'impl-be', '--parent', 'vision', '--title', 'Orders route', '--summary', 'Order creation endpoint',
+    '--terms', 'orders,checkout', '--paths', 'src/routes/orders.ts', '--permanent');
+  s.git('add', '-A'); s.git('commit', '-qm', 'eco');
+  return s;
+}
+
+test('eco: CLI maps a service, exports a card and joins peers into one system', () => {
+  const s = ecoSandbox();
+  assert.match(s.neurolane('eco', 'overview'), /orders-create: http POST \/v1\/orders \| v2\.3\.0[\s\S]*charge-payment: grpc/);
+  assert.match(s.neurolane('eco', 'check'), /No card\.json yet/);
+  assert.match(s.neurolane('eco', 'export'), /1 socket\(s\), 1 plug\(s\), fingerprint/);
+  assert.equal(s.neurolane('eco', 'check').trim(), 'Ecosystem is valid.');
+  s.neurolane('eco', 'peer', 'add', 'payments', path.join(FIX, 'payments-service'));
+  const joined = s.neurolane('eco', 'join', '--with', path.join(FIX, 'checkout-web'));
+  assert.match(joined, /orders-api\s+-> payments-service\s+grpc payments\.v1\.Payments\/Charge\s+drift/);
+  assert.match(joined, /checkout-web\s+-> orders-api\s+http POST \/v1\/orders\s+fits/);
+  assert.match(joined, /chain: checkout-web -> orders-api\/orders-create -> charge-payment -> payments-service/);
+  assert.match(s.neurolane('eco', 'connections'), /orders-api\/charge-payment -> payments-service\/charge/);
+  assert.match(s.neurolane('eco', 'connection', 'charge-payment'), /verdict: drift[\s\S]*idempotency_key/);
+  assert.match(s.neurolane('eco', 'impact', 'orders-create', '--with', path.join(FIX, 'checkout-web')), /upstream \(1 connection[\s\S]*downstream[\s\S]*payments-service\/charge: drift/);
+  // A changed contract without a version bump is flagged.
+  const f = path.join(s.dir, 'brain/ecosystem/sockets/orders-create.yaml');
+  fs.writeFileSync(f, fs.readFileSync(f, 'utf8').replace('currency: string', 'currency: string\n    coupon: string'));
+  assert.match(s.neurolane('eco', 'check'), /contract changed but contract\.version is still 2\.3\.0/);
+});
+
+test('eco: the brain stays small but points at edges, and lanes must review edges they touch', () => {
+  const s = ecoSandbox();
+  // Ignite never loads the ecosystem, only names the edges of a fired neuron.
+  const fired = s.neurolane('ignite', '--text', 'change the orders checkout route', '--dry');
+  assert.match(fired, /be\.orders-route[\s\S]*edges: socket orders-create \(1 client\(s\)\)/);
+  assert.doesNotMatch(fired, /cart_id/);
+  // A prompt about clients gets a one-line pointer, not the ecosystem.
+  const p = s.hook('prompt', { prompt: 'which clients call the orders endpoint?' });
+  assert.match(p.stdout, /\[eco\] This ask may cross orders-api's edges/);
+  s.git('checkout', '-q', '-b', 'feat');
+  s.neurolane('lane', 'open', '--ask', 'change order creation');
+  s.neurolane('update', 'be.orders-route', '--on-fire', 'now validates coupons');
+  assert.match(s.neurolane('lane', 'status'), /Ecosystem entries to review \(1\): socket orders-create \(neuron be\.orders-route changed\)/);
+  assert.match(s.neurolane('check'), /Ecosystem entries to review/);
+  // Editing the socket's code also nudges.
+  const post = s.hook('post-edit', { tool_input: { file_path: path.join(s.dir, 'src/routes/orders.ts') } });
+  assert.match(post.stdout, /implements socket orders-create[\s\S]*eco impact orders-create/);
+  s.neurolane('eco', 'ok', 'orders-create', '--note', 'internal validation only');
+  assert.doesNotMatch(s.neurolane('lane', 'status'), /Ecosystem entries to review/);
+});
+
+test('eco: provisional sockets follow their lane, and a lane can be scoped to one connection', () => {
+  const s = ecoSandbox();
+  s.neurolane('eco', 'peer', 'add', 'payments', path.join(FIX, 'payments-service'));
+  s.git('checkout', '-q', '-b', 'refunds');
+  const opened = s.neurolane('lane', 'open', '--ask', 'add idempotency keys to charges', '--connection', 'charge-payment');
+  assert.match(opened, /Scoped to connection orders-api\/charge-payment -> payments-service\/charge \(drift\)/);
+  s.neurolane('eco', 'add', 'plug', 'refund-payment', '--sig', 'grpc payments.v1.Payments/Refund', '--paths', 'src/payments/**');
+  const lane = parseYaml(fs.readFileSync(path.join(s.dir, 'brain/lanes/refunds.yaml'), 'utf8'));
+  assert.deepEqual(lane.connections, ['orders-api/charge-payment -> payments-service/charge']);
+  assert.ok(lane.edges.includes('plug/refund-payment') && lane.edges.includes('plug/charge-payment'));
+  assert.match(s.neurolane('eco', 'connections'), /charge-payment -> payments-service\/charge .* \(lane refunds\)/);
+  assert.match(s.neurolane('eco', 'connections'), /refund-payment -> payments-service\/refund/);
+  s.neurolane('lane', 'drop', 'refunds');
+  assert.ok(!fs.existsSync(path.join(s.dir, 'brain/ecosystem/plugs/refund-payment.yaml')));
+  assert.ok(fs.existsSync(path.join(s.dir, 'brain/ecosystem/plugs/charge-payment.yaml')));
+});
+
+test('eco: parallel lanes on the same connection or socket see each other', async () => {
+  const { relate } = await import('../engine/peers.mjs');
+  const me = { snap: { removals: [], nodes: [], connections: ['a/x -> svc/s'], edges: ['socket/s'] }, relies: new Set(), changes: new Set(), files: [], text: '', topic: '' };
+  const peer = (conns) => ({ name: 'p', ask: 'other', asks: [], fired: [], updates: [], links: [], nodes: [], removals: [], files: [], connections: conns, edges: ['socket/s'] });
+  assert.equal(relate({ schema: {} }, me, peer(['a/x -> svc/s'])).verdict, 'OVERLAPS');
+  const sibling = relate({ schema: {} }, { ...me, snap: { ...me.snap, edges: [] } }, { ...peer(['b/y -> svc/s']), edges: [] });
+  assert.match(sibling.findings[0].text, /another connection of socket svc\/s/);
+});
+
+test('eco: local discovery finds other services and specs, only in the folders named', () => {
+  const s = ecoSandbox();
+  const code = fs.mkdtempSync(path.join(os.tmpdir(), 'neurolane-code-'));
+  fs.cpSync(path.join(FIX, 'payments-service'), path.join(code, 'payments', 'brain', 'ecosystem'), { recursive: true });
+  fs.mkdirSync(path.join(code, 'legacy', 'api'), { recursive: true });
+  fs.writeFileSync(path.join(code, 'legacy', 'api', 'openapi.yaml'), 'openapi: 3.0.0\n');
+  assert.throws(() => s.neurolane('eco', 'discover'), /Name the folders to scan/);
+  const out = s.neurolane('eco', 'discover', '--local', code, '--add');
+  assert.match(out, /payments-service at .*payments \(2 socket\(s\), 0 plug\(s\)\)/);
+  assert.match(out, /openapi\.yaml/);
+  assert.match(out, /Added 1 peer/);
+  assert.match(fs.readFileSync(path.join(s.dir, 'brain/ecosystem/service.yaml'), 'utf8'), /discovery:\n  local:/);
+  assert.match(s.neurolane('eco', 'join'), /orders-api\s+-> payments-service/);
+});

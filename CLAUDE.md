@@ -56,3 +56,13 @@ Commit the `brain/` changes with the code they describe.
 - `rollup` lists parents whose summaries went stale. Rewrite each one, then run `rollup --mark <id>`.
 - `layout --write` refreshes `facet.layout` after the repo's structure changes.
 - `view` writes `brain/viewer.html`, a browsable map where double-clicking a neuron expands it.
+
+## 5. Across services: the ecosystem
+
+`brain/ecosystem/` describes this service's edges, apart from the neurons so it costs no context until you need it: sockets (who calls this service, with what), plugs (what it calls), and ops (DevOps, config, security, rate limits). Format: `brain/setup/ecosystem/SPEC.md`.
+
+- You get pointers, not contents: a fired neuron that owns an edge ends with `edges: ...`, an edit to a socket's or plug's code adds an `[eco]` line, and an ask about clients, integrations, limits, config or deploy adds one line pointing at `eco overview`.
+- Before changing a socket's contract, run `eco impact <socket>`: its known clients, every connection into it, everything downstream, and lanes already changing them. Bump `contract.version` when the shape changes, then `eco export`.
+- When your lane changes a neuron or code linked to an edge, `lane status` and `check` list that socket or plug until you update its YAML or confirm it is unchanged with `eco ok <id>`.
+- For work across services, load them together: `eco join` (peers from `eco peer add`, or `--with <path>`) pairs plugs to sockets, judges each connection (fits, drift, version-gap, auth-mismatch) and lists how connections depend on each other. `eco connection "<id>"` shows one alone; `lane open --connection "<id>"` scopes a lane to it.
+- Discovery is optional: ask the user which sources to use (code, connectors such as GitHub or Slack, a local scan with `eco discover --local`) before looking beyond this repo. The `brain-eco` skill walks through it.

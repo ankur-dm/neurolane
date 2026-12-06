@@ -5,7 +5,7 @@
 import { today, UserError } from './store.mjs';
 import { ignite } from './ignite.mjs';
 import { uncoveredNewFiles } from './layout.mjs';
-import { promoteEco, dropEco } from './ecosystem.mjs';
+import { promoteEco, dropEco, reviewNeeded, formatReview } from './ecosystem.mjs';
 
 export function currentLane(brain) {
   const lane = brain.loadLane(brain.laneName());
@@ -148,6 +148,9 @@ export function laneStatus(brain, name) {
   out.push(`Temporary synapses: ${lane.links.join(', ') || 'none'}`);
   out.push(`Marked for removal: ${lane.removals.map((r) => r.id).join(', ') || 'none'}`);
   if (lane.files?.length) out.push(`Code files touched: ${lane.files.join(', ')}`);
+  if (lane.connections?.length) out.push(`Connections in scope: ${lane.connections.join(' | ')}`);
+  if (lane.edges?.length) out.push(`Ecosystem entries changed or reviewed: ${lane.edges.join(', ')}`);
+  if (lane.status === 'open') { try { const r = formatReview(reviewNeeded(brain, lane)); if (r) out.push(r); } catch { /* optional */ } }
   if (lane.created?.length) {
     const loose = new Set(uncoveredNewFiles(brain, lane));
     out.push(`New files: ${lane.created.map((f) => (loose.has(f) ? `${f} (no neuron covers it: extend an existing file or add it to a neuron's --paths)` : f)).join(', ')}`);
