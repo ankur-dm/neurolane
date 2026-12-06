@@ -21,3 +21,5 @@ nodes: [concept.extend-first]
 links: ["concept.extend-first|about|impl-be.cli", "concept.extend-first|about|impl-be.skills"]
 removals: []
 files: []
+asks:
+  - "Full fix, warn mode: a layout command that records the repo's folder layout, naming and test placement as a brain facet, and a warning when an edit creates a file no neuron covers, naming existing owners and siblings to extend."

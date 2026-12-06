@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { isLive, today } from './store.mjs';
 import { buildIndex, childrenHash } from './graph.mjs';
+import { uncoveredNewFiles } from './layout.mjs';
 
 const words = (s) => String(s || '').trim().split(/\s+/).filter(Boolean).length;
 const daysSince = (d) => (Date.now() - Date.parse(d)) / 864e5;
@@ -49,6 +50,9 @@ export function check(brain) {
   }
   for (const l of lanes.values()) {
     if (l.status === 'open' && daysSince(l.opened) > (sc.lanes.stale_after_days || 30)) candidates.push(`lane ${l.name}: open since ${l.opened}`);
+    if (l.status === 'open' && l.branch === brain.branch()) {
+      for (const f of uncoveredNewFiles(brain, l)) warnings.push(`new file ${f} (lane ${l.name}) is covered by no neuron: fold it into an existing file or add it to the owning neuron's --paths`);
+    }
   }
   const stale = staleSummaries(brain, idx);
   for (const s of stale) warnings.push(`${s}: summary is stale (children changed); run /brain-rollup`);

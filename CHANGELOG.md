@@ -4,6 +4,11 @@ All notable changes to neurolane are recorded here. The format follows [Keep a C
 
 ## [Unreleased]
 
+### Added
+
+- `layout [--write]` records the repo's folders, naming style and test placement as `facet.layout`; `lane open` shows it so new files follow the repo's structure.
+- A new-file warning: when an edit creates a file no neuron covers, or one that looks like a copy (`foo2.ts`, `new_foo.ts`), the post-edit hook and `gate <path>` name the owning neurons, sibling files and naming to follow. It warns and never blocks. `lane status` and `check` list such files until they're resolved.
+
 ### Changed
 
 - Fired neurons, `impact`, `pack` and `read` now list each neuron's code locations (`code:`), so agents edit the files that already own a behaviour instead of creating new ones.

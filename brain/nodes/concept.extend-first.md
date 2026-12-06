@@ -5,11 +5,11 @@ title: Extend existing code before adding files
 parent: vision
 lifecycle: provisional
 lane: claude-project-thread-jchnhq
-version: 1
+version: 2
 created: 2026-12-05
-updated: 2026-12-05
+updated: 2026-12-06
 summary: Agents using neurolane must change code where it already lives and follow the target repo's layout and naming. New files are a last resort, placed beside their siblings. Fixes user reports of new-file sprawl.
-on_fire: "Fired, impact and pack lines show a code: list (paths, refs) per neuron so agents know which files to open. protocol.md section 2 and brain-change/brain-plan carry the extend-before-add rule: update the owning neuron and its files rather than add a neuron per change."
+on_fire: "Fired, impact, pack and read lines show code: (paths, refs). layout --write records folders, naming and test placement in facet.layout, shown on lane open. A new file no neuron covers, or a copy-like name, triggers a warning (post-edit hook, gate) with owners, siblings and naming; lane status and check list it. Warn only, never block. Rule text lives in protocol.md and brain-change/brain-plan."
 receptors:
   terms:
     - new file
@@ -23,8 +23,10 @@ receptors:
     - file placement
   symbols: []
   paths: []
+facets: []
 refs: []
 tags: []
+changelog: ["2026-12-06 v2: layout map and new-file warning"]
 ---
 
 ## Digest

@@ -24,7 +24,8 @@ This applies to every change request, whether or not anyone invoked the brain co
    - Neurons this change replaces or retires get `lane remove <id> --reason "..." --superseded-by <ids>`.
 4. **Then change the code, where it already lives.**
    - Edit or append to the files listed under the owning neuron's `code:`. Add the new function, route, component or test next to the ones like it.
-   - Create a new file only when none of those files is a natural home (a new module, page or migration). Before you do, list the sibling files in the target folder (`git ls-files <dir>`) and match their location, naming, exports and test placement. Never start a parallel folder or a `new_`/`v2` copy of an existing file.
+   - Create a new file only when none of those files is a natural home (a new module, page or migration). Before you do, read the repo layout (`read facet.layout`; `layout --write` creates it) and list the sibling files in the target folder (`git ls-files <dir>`), then match their location, naming, exports and test placement. Never start a parallel folder or a `new_`/`v2` copy of an existing file.
+   - When you create a file that no neuron covers, neurolane warns you (post-edit hook, or `gate <path>` output) with the owners, siblings and lookalike files it found. Act on it: move the code into the existing file, or add the new file to the owning neuron's `--paths`.
    - Before editing a file, run `gate <path>`: it exits non-zero and says why when no lane is open. Where hooks are installed, a pre-edit hook runs the same gate for you and blocks the edit.
 5. **Before you finish:** review the files you created and fold any that duplicate an existing file's job back into it. Check that every touched file is covered by some neuron's `--paths` or `refs`, refresh the `on_fire` notes so they describe the new state, and run `check`.
 
@@ -50,8 +51,9 @@ Commit the `brain/` changes with the code they describe.
 
 ## 4. Housekeeping
 
-- `check` validates the graph and lists obsolete candidates. Review those with the user (the `brain-prune` skill).
+- `check` validates the graph, flags new files in your lane that no neuron covers, and lists obsolete candidates. Review those with the user (the `brain-prune` skill).
 - `rollup` lists parents whose summaries went stale. Rewrite each one, then run `rollup --mark <id>`.
+- `layout --write` refreshes `facet.layout` after the repo's structure changes.
 - `view` writes `brain/viewer.html`, a browsable map where double-clicking a neuron expands it.
 
 ## 5. Skills

@@ -173,6 +173,59 @@ test('gate blocks code edits for agents without hooks', () => {
   assert.equal(run('src/app.ts').status, 0);
 });
 
+function sampleRepo(s) {
+  const put = (f, body = 'export {};\n') => { fs.mkdirSync(path.join(s.dir, path.dirname(f)), { recursive: true }); fs.writeFileSync(path.join(s.dir, f), body); };
+  for (const f of ['src/server/validators/signup-rules.ts', 'src/server/validators/login-rules.ts', 'src/server/routes/user-routes.ts',
+    'test/server/signup-rules.test.ts', 'test/server/login-rules.test.ts']) put(f);
+  s.git('add', '-A'); s.git('commit', '-qm', 'app');
+  return put;
+}
+
+test('layout records folders, naming and test placement, and lanes show it', () => {
+  const s = sandbox(); seed(s); sampleRepo(s);
+  const shown = s.neurolane('layout');
+  assert.match(shown, /Code lives in src\/ \(3 \.ts\), test\/ \(2 \.ts\)/);
+  assert.match(shown, /Files are kebab-case/);
+  assert.match(shown, /Tests sit in a separate test\/ tree as \*\.test\.ts/);
+  assert.doesNotMatch(shown, /brain\//, 'the brain itself is not repo layout');
+  assert.match(s.neurolane('lane', 'open', '--ask', 'x'), /No layout recorded yet/);
+  assert.match(s.neurolane('layout', '--write'), /Wrote facet\.layout/);
+  assert.match(s.read('facet.layout'), /lifecycle: active/, 'layout describes reality, never provisional');
+  assert.match(s.neurolane('layout', '--write'), /Refreshed facet\.layout/);
+  assert.match(s.neurolane('lane', 'open', '--ask', 'y'), /Repo layout \(facet\.layout\): Code lives in src\//);
+});
+
+test('creating a file no neuron covers warns with what to extend instead', () => {
+  const s = sandbox(); seed(s); const put = sampleRepo(s);
+  s.neurolane('layout', '--write');
+  s.git('checkout', '-q', '-b', 'feat/pw');
+  s.neurolane('lane', 'open', '--ask', 'stricter passwords');
+  const create = (rel) => {
+    assert.equal(s.hook('pre-edit', { tool_name: 'Write', tool_input: { file_path: path.join(s.dir, rel) } }).status, 0, 'a warning, never a block');
+    put(rel);
+    const out = s.hook('post-edit', { tool_name: 'Write', tool_input: { file_path: path.join(s.dir, rel) } }).stdout;
+    return out ? JSON.parse(out).hookSpecificOutput.additionalContext : '';
+  };
+  const helper = create('src/server/helpers/PasswordCheck.ts');
+  assert.match(helper, /New file src\/server\/helpers\/PasswordCheck\.ts is not covered by any neuron/);
+  assert.match(helper, /Neurons owning this area: be\.signup-validator \(code: src\/server\/validators\/\*\*\)/);
+  assert.match(helper, /src\/server\/helpers\/ is a new folder\. Nearest existing code is in src\/server\//);
+  assert.match(helper, /Naming: siblings are kebab-case, this file is PascalCase/);
+  assert.match(helper, /Repo layout: Code lives in src\//);
+  const copy = create('src/server/validators/signup-rules-v2.ts');
+  assert.match(copy, /looks like a copy of existing code[\s\S]*Looks like an existing file: src\/server\/validators\/signup-rules\.ts/);
+  assert.doesNotMatch(create('src/server/validators/password-rules.ts'), /New file/, 'a covered, planned file is fine');
+  const again = s.hook('post-edit', { tool_input: { file_path: path.join(s.dir, 'src/server/helpers/PasswordCheck.ts') } }).stdout;
+  assert.doesNotMatch(again, /New file/, 'warns once, on the edit that created it');
+  assert.match(s.neurolane('lane', 'status'), /New files: src\/server\/helpers\/PasswordCheck\.ts \(no neuron covers it/);
+  assert.match(s.neurolane('check'), /new file src\/server\/helpers\/PasswordCheck\.ts .*covered by no neuron/);
+  s.neurolane('update', 'be.signup-validator', '--paths', 'src/server/validators/**,src/server/helpers/**');
+  assert.doesNotMatch(s.neurolane('check'), /covered by no neuron/);
+  const gated = spawnSync('node', ['brain/neurolane.mjs', 'gate', 'src/server/routes/userRoutes2.ts'], { cwd: s.dir, encoding: 'utf8' });
+  assert.equal(gated.status, 0);
+  assert.match(gated.stdout, /Looks like an existing file: src\/server\/routes\/user-routes\.ts/, 'hookless agents get the same warning from gate');
+});
+
 test('queries stay small and the viewer renders', () => {
   const s = sandbox(); seed(s);
   assert.match(s.neurolane('expand', 'domain.accounts', '--depth', '2'), /be\.signup-validator/);
