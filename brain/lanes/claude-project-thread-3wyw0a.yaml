@@ -1,6 +1,6 @@
 name: claude-project-thread-3wyw0a
 branch: claude/project-thread-3wyw0a
-status: open
+status: promoted
 opened: 2026-12-06
 ask: "Make parallel sessions aware of each other's in-flight change lanes: show only relevant open lanes from other branches/worktrees, label them conflicts/overlaps/builds-on, and steer the agent to fit its change to them instead of conflicting. Irrelevant lanes stay silent. Additive; core lane logic unchanged. Minor bump."
 validation:
@@ -10,3 +10,5 @@ links: ["concept.parallel-lanes|about|impl-be.cli", "concept.parallel-lanes|abou
 removals: []
 files: []
 updates: [impl-be.cli, impl-be.skills]
+merged: 2026-12-06
+promoted: 2026-12-06

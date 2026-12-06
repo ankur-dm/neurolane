@@ -1,6 +1,6 @@
 {
   "name": "neurolane",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "A self-igniting neural knowledge graph that keeps AI coding agents' context small, with change lanes that tie every code change to the graph.",
   "type": "module",
   "license": "MIT",

@@ -3,8 +3,7 @@ id: concept.parallel-lanes
 kind: concept
 title: Parallel sessions see each other's lanes
 parent: vision
-lifecycle: provisional
-lane: claude-project-thread-3wyw0a
+lifecycle: active
 version: 1
 created: 2026-12-06
 updated: 2026-12-06
@@ -14,8 +13,10 @@ receptors:
   terms: [parallel, peer lane, other session, in-flight, concurrent, coordinate]
   symbols: [collectPeers, relatePeers]
   paths: [brain/engine/peers.mjs]
+facets: []
 refs: []
 tags: []
+changelog: [2026-12-06 promoted from lane claude-project-thread-3wyw0a]
 ---
 
 ## Digest
