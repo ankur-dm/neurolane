@@ -4,6 +4,9 @@ brain/viewer.html
 brain/index.json
 brain/receptors.json
 
+# release builds (scripts/release/build.mjs)
+dist/
+
 # tooling
 node_modules/
 .DS_Store

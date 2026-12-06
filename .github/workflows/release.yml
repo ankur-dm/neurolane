@@ -1,0 +1,57 @@
+name: release
+on:
+  push:
+    tags: ['v*.*.*']
+permissions:
+  contents: read
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        node: [18, 20, 22]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+      - run: git config --global user.email ci@example.com && git config --global user.name ci
+      - run: npm test
+      - run: node brain/neurolane.mjs check
+  publish:
+    needs: test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Build archives (fails unless the tag matches the version)
+        run: node scripts/release/build.mjs --tag "$GITHUB_REF_NAME"
+      - name: Smoke-test the archive in a fresh repo
+        run: |
+          set -euo pipefail
+          dir=$(mktemp -d)
+          cd "$dir" && git init -q
+          tar -xzf "$GITHUB_WORKSPACE/dist/neurolane-$GITHUB_REF_NAME.tar.gz" --strip-components=1 "neurolane-$GITHUB_REF_NAME/brain"
+          test "$(node brain/neurolane.mjs version)" = "${GITHUB_REF_NAME#v}"
+          node brain/neurolane.mjs init --vision "smoke test"
+          node brain/neurolane.mjs install --target all
+          test -f AGENTS.md && test -f CLAUDE.md && test -f GEMINI.md
+          test -f .agents/skills/brain-map/SKILL.md && test -f .claude/commands/brain-map.md
+          node brain/neurolane.mjs check
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag="$GITHUB_REF_NAME"
+          flags=()
+          if [[ "$tag" == *-* ]]; then flags+=(--prerelease --latest=false); fi
+          gh release create "$tag" dist/*.tar.gz dist/*.zip dist/SHA256SUMS \
+            --title "neurolane $tag" --notes-file dist/RELEASE_NOTES.md --verify-tag "${flags[@]}"

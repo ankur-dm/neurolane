@@ -2,11 +2,13 @@
 
 `brain/` is a hierarchical, self-igniting knowledge graph that keeps AI context small. It is plain files in git. There is no server, no database and no dependencies: you only need Node 18 or later.
 
-First-time setup, from the repo root: `node brain/neurolane.mjs init`, then `node brain/neurolane.mjs install` (copies the hooks and `/brain-*` commands into `.claude/`), then restart Claude Code.
+First-time setup, from the repo root: `node brain/neurolane.mjs init`, then `node brain/neurolane.mjs install --target all` (writes the protocol into `CLAUDE.md`, `AGENTS.md` and `GEMINI.md`, the `brain-*` skills into each agent's skills folder, and the Claude Code hooks into `.claude/`), then restart your agent. `node brain/neurolane.mjs version` shows the installed release.
 
 ```
 brain/
-  setup/claude/      hooks + slash commands that `install` copies into .claude/
+  setup/protocol.md  the agent protocol that `install` writes into CLAUDE.md, AGENTS.md or GEMINI.md
+  setup/claude/      hooks + slash commands; `install` copies them into .claude/ and turns the
+                     commands into SKILL.md skills for other agents
   neurolane.mjs            CLI (node brain/neurolane.mjs help)
   schema.yaml        registry: kinds, facets, lifecycle, synapse types, signals, tuning
   nodes/<id>.md      one neuron per file: YAML frontmatter + "## Digest" + "## Body"
@@ -37,7 +39,7 @@ All tuning values live in `schema.yaml` under `ignition`.
 
 ## Change lanes
 
-Every code change goes through a lane. See `CLAUDE.md` section 2 for the full protocol. In short:
+Every code change goes through a lane. See section 2 of `setup/protocol.md` for the full protocol. In short:
 
 - **Open and block:** `lane open --ask` opens the lane. Until a lane is open, the pre-edit hook blocks code edits.
 - **Provisional work:** inside a lane, `add` and `link` create provisional neurons and temporary synapses, and `lane remove` marks neurons for removal.

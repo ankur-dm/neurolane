@@ -1,0 +1,21 @@
+# Changelog
+
+All notable changes to neurolane are recorded here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as described in [RELEASING.md](RELEASING.md).
+
+## [Unreleased]
+
+## [0.1.0] - 2026-12-05
+
+First tagged release.
+
+### Added
+
+- The neurolane CLI (`node brain/neurolane.mjs`): neurons, synapses, self-ignition, change lanes, `check`, `rollup` and the HTML viewer. Zero dependencies, Node 18 or later.
+- Seven `brain-*` skills: map, change, impact, plan, link-code, prune and rollup.
+- `install --target claude,agents,gemini,copilot|all` wires neurolane into any agent: the protocol as a managed block in `CLAUDE.md`, `AGENTS.md` or `GEMINI.md`, the skills as Agent Skills (`SKILL.md`) in `.agents/skills`, `.gemini/skills` or `.github/skills`, and for Claude Code the `/brain-*` slash commands and hooks.
+- `gate <path>`: the change-lane check as a command, for agents without hooks.
+- `version` (also `--version`) prints the installed release.
+- Versioned releases: `scripts/release/bump.mjs` and `scripts/release/build.mjs`, and a tag-driven GitHub Actions workflow that publishes `.tar.gz` and `.zip` archives with `SHA256SUMS`.
+
+[Unreleased]: https://github.com/ankur-dm/neurolane/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/ankur-dm/neurolane/releases/tag/v0.1.0

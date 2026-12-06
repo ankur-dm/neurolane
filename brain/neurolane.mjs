@@ -10,10 +10,12 @@ import { buildIndex, loadIndex, overview, expand, pathTo, readNode, links, searc
 import { ignite, formatIgnition } from './engine/ignite.mjs';
 import { openLane, currentLane, markRemoval, mergeLane, syncMain, promoteLane, promoteMerged, dropLane, laneStatus } from './engine/lanes.mjs';
 import { check, rollup } from './engine/maintenance.mjs';
-import { onPrompt, onPreEdit, onPostEdit } from './engine/hooks.mjs';
+import { onPrompt, onPreEdit, onPostEdit, gate } from './engine/hooks.mjs';
+import { install, parseTargets } from './engine/install.mjs';
 import { writeViewer } from './engine/viewer.mjs';
+import { VERSION } from './engine/version.mjs';
 
-const HELP = `neurolane: neural knowledge graph for AI agents (no server, files in brain/)
+const HELP = `neurolane ${VERSION}: neural knowledge graph for AI agents (no server, files in brain/)
 
 Explore (pull)
   overview [--all]                      vision and top branches, summaries only
@@ -45,6 +47,7 @@ Change lanes (every code change goes through one)
   lane sync                             on main: merge every lane that arrived via a merge
   lane promote [name|--merged]          on production deploy: provisional becomes permanent
   lane drop [name]                      closed branch, revert or rollback: undo the lane
+  gate <path>                           exit 2 with the reason if editing <path> needs a lane that isn't open
 
 Lifecycle and health
   check                                 validate; list stale summaries and obsolete candidates
@@ -54,7 +57,10 @@ Lifecycle and health
   view                                  write brain/viewer.html (open it in a browser)
 
 Setup
-  install                               copy hooks and /brain-* commands into .claude/ (run once)
+  install [--target claude,agents,gemini,copilot|all]
+                                        wire the protocol, skills and hooks into your agents
+                                        (default: claude,agents). Rerun after every upgrade.
+  version                               print the installed neurolane version
 
 Hooks (called by .claude/settings.json)
   hook prompt | hook pre-edit | hook post-edit`;
@@ -94,30 +100,6 @@ function init(brain, flags) {
   }
   buildIndex(brain);
   return `Brain ready at ${path.relative(process.cwd(), brain.dir) || '.'}. Next: /brain-map to grow it, or neurolane add ...`;
-}
-
-// Copy the Claude Code hooks and slash commands from brain/setup/claude into .claude/,
-// merging hooks into an existing settings.json instead of overwriting it.
-function install(brain) {
-  const src = path.join(brain.dir, 'setup', 'claude');
-  const dst = path.join(brain.root, '.claude');
-  fs.mkdirSync(path.join(dst, 'commands'), { recursive: true });
-  const cmds = fs.readdirSync(path.join(src, 'commands'));
-  for (const f of cmds) fs.copyFileSync(path.join(src, 'commands', f), path.join(dst, 'commands', f));
-  const ours = JSON.parse(fs.readFileSync(path.join(src, 'settings.json'), 'utf8'));
-  const sp = path.join(dst, 'settings.json');
-  const cur = fs.existsSync(sp) ? JSON.parse(fs.readFileSync(sp, 'utf8')) : {};
-  cur.hooks ||= {};
-  for (const [event, entries] of Object.entries(ours.hooks)) {
-    const list = (cur.hooks[event] ||= []);
-    for (const e of entries) {
-      const sig = JSON.stringify(e);
-      const i = list.findIndex((x) => JSON.stringify(x).includes('brain/neurolane.mjs'));
-      if (i >= 0) list[i] = e; else if (!list.some((x) => JSON.stringify(x) === sig)) list.push(e);
-    }
-  }
-  fs.writeFileSync(sp, `${JSON.stringify(cur, null, 2)}\n`);
-  return `Installed ${cmds.length} slash commands into .claude/commands and the brain hooks into .claude/settings.json. Restart Claude Code to load them.`;
 }
 
 function addNode(brain, id, f) {
@@ -196,6 +178,7 @@ async function main() {
   const [cmd, ...rest] = process.argv.slice(2);
   const { pos, flags } = parseArgs(rest);
   const brain = new Brain(flags.brain ? path.resolve(flags.brain) : findBrain());
+  if (cmd === 'version' || cmd === '--version' || cmd === '-v') return console.log(VERSION);
   if (!cmd || cmd === 'help' || flags.help) return console.log(HELP);
   if (cmd === 'hook') {
     if (pos[0] === 'prompt') return onPrompt(brain);
@@ -204,7 +187,13 @@ async function main() {
     throw new UserError('hook prompt | pre-edit | post-edit');
   }
   if (cmd === 'init') return console.log(init(brain, flags));
-  if (cmd === 'install') return console.log(install(brain));
+  if (cmd === 'install') return console.log(install(brain, parseTargets(flags.target)));
+  if (cmd === 'gate') {
+    if (!pos[0]) throw new UserError('Usage: neurolane gate <path>');
+    process.exitCode = gate(brain, pos[0]);
+    if (!process.exitCode) console.log(`OK to edit ${pos[0]}.`);
+    return;
+  }
   if (!brain.exists()) throw new UserError('No brain here yet. Run: node brain/neurolane.mjs init --vision "..."');
   const idx = () => loadIndex(brain);
   const all = !!flags.all;
