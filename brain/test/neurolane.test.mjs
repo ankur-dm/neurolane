@@ -236,3 +236,54 @@ test('queries stay small and the viewer renders', () => {
   s.neurolane('view');
   assert.match(fs.readFileSync(path.join(s.dir, 'brain/viewer.html'), 'utf8'), /be\.signup-validator/);
 });
+
+test('parallel sessions see related lanes and ignore unrelated ones', () => {
+  const s = sandbox(); seed(s);
+  s.git('add', '-A'); s.git('commit', '-qm', 'brain');
+  // Session A works in its own worktree on the repository layer; nothing is committed yet.
+  const wt = path.join(s.dir, '..', `${path.basename(s.dir)}-repo`);
+  s.git('worktree', 'add', '-q', '-b', 'feat/order-repo', wt);
+  const a = (...args) => execFileSync('node', ['brain/neurolane.mjs', ...args], { cwd: wt, encoding: 'utf8' });
+  a('lane', 'open', '--ask', 'Add an order repository layer that persists orders');
+  a('add', 'be.order-repo', '--kind', 'impl-be', '--parent', 'domain.accounts', '--title', 'Order repository', '--summary', 'Persists orders',
+    '--terms', 'order repository,orders:0.7', '--symbols', 'OrderRepo', '--paths', 'src/server/repo/orders.ts');
+  // Session C works on something unrelated.
+  s.git('branch', 'feat/theme');
+  const wt2 = path.join(s.dir, '..', `${path.basename(s.dir)}-theme`);
+  s.git('worktree', 'add', '-q', wt2, 'feat/theme');
+  execFileSync('node', ['brain/neurolane.mjs', 'lane', 'open', '--ask', 'Dark mode colour theme for the dashboard'], { cwd: wt2 });
+
+  // Session B builds the service logic on top of it.
+  s.git('checkout', '-q', '-b', 'feat/order-service');
+  const opened = s.neurolane('lane', 'open', '--ask', 'Build the order service business logic on top of the order repository');
+  assert.match(opened, /Parallel lanes related to this change/);
+  assert.match(opened, /BUILDS ON lane feat-order-repo \(feat\/order-repo, another worktree here\): "Add an order repository layer/);
+  assert.match(opened, /their new be\.order-repo \(impl-be\) matched "order repository": Persists orders/);
+  assert.doesNotMatch(opened, /feat-theme/, 'unrelated lanes cost no context');
+  assert.match(s.neurolane('lane', 'peers', '--all'), /RELATED lane feat-theme[\s\S]*relevance 0\.00/);
+
+  // A retires something B relies on: a conflict, shown to B's next prompt once.
+  a('lane', 'remove', 'be.signup-validator', '--reason', 'moving checks to the gateway', '--superseded-by', 'be.order-repo');
+  s.neurolane('update', 'be.signup-validator', '--on-fire', 'order checks reuse it');
+  const prompt = () => { const o = s.hook('prompt', { prompt: 'tighten signup validation' }).stdout; return o ? JSON.parse(o).hookSpecificOutput.additionalContext : ''; };
+  const first = prompt();
+  assert.match(first, /CONFLICTS lane feat-order-repo[\s\S]*they retire be\.signup-validator, which your change relies on \(moving checks to the gateway\); replaced by be\.order-repo/);
+  assert.doesNotMatch(prompt(), /Parallel lanes/, 'the same news is not repeated every turn');
+
+  // Editing a file the other lane edits is an overlap, reported after the edit.
+  execFileSync('node', ['brain/neurolane.mjs', 'hook', 'post-edit'], { cwd: wt, input: JSON.stringify({ tool_input: { file_path: path.join(wt, 'src/server/validators/signup.ts') } }) });
+  const post = s.hook('post-edit', { tool_input: { file_path: path.join(s.dir, 'src/server/validators/signup.ts') } }).stdout;
+  assert.match(JSON.parse(post).hookSpecificOutput.additionalContext, /both edit src\/server\/validators\/signup\.ts/);
+
+  // Once A's worktree is gone, its committed (or pushed) branch is still read through git.
+  execFileSync('git', ['add', '-A'], { cwd: wt }); execFileSync('git', ['commit', '-qm', 'repo lane'], { cwd: wt });
+  s.git('worktree', 'remove', '--force', wt);
+  assert.match(s.neurolane('lane', 'peers'), /CONFLICTS lane feat-order-repo \(feat\/order-repo, local branch\)/);
+  // A dropped lane disappears for everyone.
+  s.git('add', '-A'); s.git('commit', '-qm', 'service lane');
+  s.git('checkout', '-q', 'feat/order-repo');
+  s.neurolane('lane', 'drop');
+  s.git('add', '-A'); s.git('commit', '-qm', 'drop');
+  s.git('checkout', '-q', 'feat/order-service');
+  assert.match(s.neurolane('lane', 'peers'), /No other session's open lane relates/);
+});

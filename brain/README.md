@@ -47,6 +47,14 @@ Every code change goes through a lane. See section 2 of `setup/protocol.md` for 
 - **Production deploy:** `lane promote --merged` makes the lane's work permanent. Add it as a step in your deploy pipeline and commit the result.
 - **Closed branch, revert or rollback:** `lane drop <name>` undoes the lane.
 
+## Parallel sessions
+
+Several agent sessions can change one system at once, for example one building a repository layer while another builds the service logic on top of it. Each session sees the others' open lanes that relate to its own change, so it can fit its work to them instead of contradicting them.
+
+- **Where lanes come from:** the open lane on every other local or pushed branch (read with git and cached by commit, so `git fetch` brings in other machines' work), plus a registry in the git common dir (`.git/neurolane/lanes/`) that every lane save writes to. The registry shows other worktrees on the same clone before they commit.
+- **How they're judged:** CONFLICTS when one lane retires a neuron the other relies on or both add the same id; OVERLAPS when both change the same neuron or file; BUILDS ON when your ask or files match a neuron they're adding, or their new links touch your neurons; BUILT ON for the reverse. Merely firing the same neurons is too weak to report, so unrelated lanes cost no context. Tune it with `lanes.peer_threshold` in `schema.yaml` (default 0.5).
+- **Where they show:** `lane open`, `lane peers [--text ...] [--all]`, the prompt hook (only news it hasn't shown yet) and the post-edit hook (when you edit a file another lane edits). It advises; it never blocks.
+
 ## Repo layout and new files
 
 Agents tend to add new files rather than extend existing ones. Three things push back:

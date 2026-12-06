@@ -4,6 +4,15 @@ All notable changes to neurolane are recorded here. The format follows [Keep a C
 
 ## [Unreleased]
 
+### Added
+
+- Parallel lanes: sessions now see other sessions' open lanes that relate to their change, from other worktrees (a registry in the git common dir) and other local or pushed branches. Each is labelled CONFLICTS, OVERLAPS, BUILDS ON or BUILT ON with the evidence; unrelated lanes are left out. Shown by `lane open`, the new `lane peers [--text] [--files] [--all]`, the prompt hook (only news) and the post-edit hook (shared files). Advisory, never blocks. `lanes.peer_threshold` tunes it.
+- `update` inside an open lane records the neuron in the lane's `updates`, so parallel sessions can see which neurons a branch reshapes.
+
+### Changed
+
+- The protocol and `brain-change`/`brain-plan` skills tell agents to fit their change to related parallel lanes (build on what they add, keep what they rely on) and to stop and ask on a real conflict.
+
 ## [0.2.0] - 2026-12-06
 
 ### Added

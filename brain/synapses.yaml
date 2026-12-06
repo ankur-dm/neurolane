@@ -35,3 +35,17 @@ synapses:
     type: about
     weight: 0.9
     note: protocol and change/plan skills carry the extend-before-add rule
+  - from: concept.parallel-lanes
+    to: impl-be.cli
+    type: about
+    weight: 0.9
+    note: peers.mjs, lane peers, hooks show related lanes
+    provisional: true
+    lane: claude-project-thread-3wyw0a
+  - from: concept.parallel-lanes
+    to: impl-be.skills
+    type: about
+    weight: 0.9
+    note: "protocol: check peers before changing, fit to them"
+    provisional: true
+    lane: claude-project-thread-3wyw0a
