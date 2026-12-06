@@ -1,19 +1,250 @@
 # neurolane
 
-neurolane gives AI coding agents a neural knowledge graph of your product. The graph runs from the vision through epics, stories and tasks down to the frontend, backend and integration code. The agent works from compact summaries and opens a node only when it needs the detail, so its context stays small.
+neurolane gives AI coding agents a map of your product, kept as plain files in your git repo. The map is a small "brain": a tree of notes called **neurons**, from the product vision down to the code files, joined by weighted links called **synapses**.
 
-- **Neurons, not documents.** Each node carries a short summary for AI readers, a digest and a full body, and expands into branches and facets such as git, CI/CD and code.
-- **Self-igniting.** Every prompt and file edit fires the neurons whose receptors match. The charge spreads along weighted synapses, and the agent is told which neurons lit up, why, and what exists there today.
-- **Change lanes.** Every change goes through the brain before it touches the code. The agent checks the ask, opens a lane for the branch, and adds temporary nodes and links. A production deploy makes them permanent. A revert or rollback removes them. A node marked for removal leaves the graph only when the branch merges to main.
-- **Nothing to deploy.** Everything is plain files in git, run by a zero-dependency Node script (Node 18 or later).
-- **Any agent, any model.** The CLI works in every agent that can run a shell command. `install` wires the protocol and the `brain-*` skills into Claude Code, OpenAI Codex, Gemini CLI, GitHub Copilot, Cursor and any agent that reads `AGENTS.md`, including open-source agents running open models.
+When you or the agent say something, the matching neurons "fire" and the agent gets a short note about each one: what it is, how it works today and which files own it. So the agent reads a few hundred words instead of the whole codebase, and it changes the code in the right place.
+
+Every change also goes through the brain first, in a **change lane** tied to the git branch. The lane keeps the map and the code in step: it is kept when the branch ships, and thrown away when the branch is dropped or rolled back.
+
+- **No server, no database, no install step.** One Node script (Node 18 or later) with zero dependencies, plus files in `brain/`.
+- **Works with any agent.** Claude Code, OpenAI Codex, Gemini CLI, GitHub Copilot, Cursor and any agent that reads `AGENTS.md`, including open-source agents on open models.
+- **Versioned releases.** Pin a version, and upgrade when you choose.
+
+## Contents
+
+- [How it works](#how-it-works)
+- [What we have built](#what-we-have-built)
+  - [v0.1.0: versioned releases for any agent](#v010-versioned-releases-for-any-agent)
+  - [v0.2.0: extend existing files, follow the repo layout](#v020-extend-existing-files-follow-the-repo-layout)
+  - [v0.3.0: parallel sessions see each other](#v030-parallel-sessions-see-each-other)
+  - [v0.4.0: plugs and sockets between services (alpha)](#v040-plugs-and-sockets-between-services-alpha)
+- [Install a release](#install-a-release)
+- [Using it](#using-it)
+- [Docs](#docs)
+
+## How it works
+
+### The big picture
+
+```mermaid
+flowchart LR
+    You["You"] -->|"ask"| Agent["AI coding agent"]
+    Agent -->|"prompt and file edits"| Hooks["Hooks, or the agent runs the CLI"]
+    Hooks --> CLI["neurolane CLI<br/>brain/neurolane.mjs"]
+    CLI <-->|"reads and writes"| Brain[("brain/ folder<br/>neurons, synapses, lanes")]
+    CLI -->|"fired neurons:<br/>why, what exists now, code files"| Agent
+    Agent -->|"edits"| Code["Your code"]
+    Brain -.->|"committed together"| Git[("git")]
+    Code -.-> Git
+```
+
+Everything lives in `brain/` next to your code and is committed with it. There is nothing to deploy or keep running.
+
+### Neurons: a map from vision to code
+
+Each neuron is one Markdown file in `brain/nodes/`. It has three levels of detail, so the agent can stop reading early:
+
+- a **summary** of about 40 words (what it is and why it matters),
+- an **on_fire** note of about 60 words (how it works today, where it lives, what a change costs),
+- a digest and a full body for when the detail is really needed.
+
+Neurons form a tree, and synapses add links across the tree (`depends_on`, `implements`, `constrains`, `about` and others).
+
+```mermaid
+flowchart TD
+    V["vision"] --> D1["domain: Checkout"]
+    V --> D2["domain: Accounts"]
+    D1 --> E1["epic: One-click pay"]
+    E1 --> S1["story: Saved cards"]
+    S1 --> T1["task: Card vault API"]
+    T1 --> FE["impl-fe: card form"]
+    T1 --> BE["impl-be: vault service"]
+    C(["concept: validation"])
+    C -. about .-> FE
+    C -. about .-> BE
+    BE -. depends_on .-> D2
+```
+
+Ideas that cut across many places, such as validation, auth or payments, go in a **concept** neuron linked with `about` to every place that implements them.
+
+### Ignition: the right context, automatically
+
+Each neuron has **receptors**: words people use (`terms`), code names (`symbols`) and file patterns (`paths`). When a prompt or an edited file matches, the neuron gets a charge. The charge spreads along synapses and grows weaker at each hop. Neurons above a threshold fire, and only the strongest few are shown, within a token budget.
+
+```mermaid
+sequenceDiagram
+    participant U as You
+    participant A as Agent
+    participant H as Hook
+    participant N as neurolane
+    U->>A: "Let users save a second card"
+    A->>H: prompt
+    H->>N: ignite --text "..."
+    N->>N: match receptors, spread charge, pick the top neurons
+    N-->>A: [brain] Neurons fired: why, now:, code:
+    A->>A: open only the files under code:
+```
+
+In Claude Code, hooks do this on every prompt and every edit. Other agents run `ignite` themselves, as the protocol tells them to.
+
+### Change lanes: the map changes with the code
+
+The rule is simple: **change the brain first, then the code.** The agent checks the ask against the brain, opens a lane for its branch, updates the neurons the change touches, and only then edits code. In Claude Code a hook blocks code edits until a lane is open.
+
+What happens to the lane depends on what happens to the branch:
+
+```mermaid
+stateDiagram-v2
+    [*] --> Open: lane open --ask "..."
+    Open --> Open: update / add / link / lane remove
+    Open --> Merged: branch merges to main (lane sync)
+    Open --> Dropped: branch closed, reverted or rolled back (lane drop)
+    Merged --> Permanent: production deploy (lane promote --merged)
+    Dropped --> [*]: everything the lane added is removed
+    Permanent --> [*]
+```
+
+- Inside a lane, new neurons are **provisional** and new links are **temporary**.
+- A neuron marked for removal leaves the graph only when the branch merges to main.
+- A production deploy makes the lane's work permanent.
+
+## What we have built
+
+| Version | In one line |
+| --- | --- |
+| **v0.1.0** | Pinnable releases, and one install command for any AI agent. |
+| **v0.2.0** | Agents extend the files that already own a behaviour, and new files follow the repo's layout. |
+| **v0.3.0** | Agents working in parallel see each other's related changes, and fit to them. |
+| **v0.4.0** | Plugs and sockets (alpha): how services connect, so agents can see several services as one system. |
+
+See [`CHANGELOG.md`](CHANGELOG.md) for the full list.
+
+### v0.1.0: versioned releases for any agent
+
+**The problem.** neurolane used to be copied by hand and only worked with Claude Code. Teams want a stable version they can pin, and they use many different agents.
+
+**What we built.**
+
+- **One version for everything.** The CLI, the engine, the `brain-*` skills, the hooks and the protocol ship together under one version number. Skills are short prompts over CLI commands, so a skill and the CLI it calls always come from the same release.
+- **Releases publish themselves.** When a "Release vX.Y.Z" pull request merges to main, a GitHub Actions workflow tests on Node 18, 20 and 22, builds `.tar.gz` and `.zip` archives with `SHA256SUMS`, tries the archive in a fresh repo, then tags and publishes the release.
+- **One install for any agent.** `install --target ...` writes the protocol into the file each agent reads and converts the skills into each agent's format.
+
+```mermaid
+flowchart LR
+    PR["Release vX.Y.Z PR"] -->|"merge"| Main["main"]
+    Main --> WF["release workflow"]
+    WF --> T["tests on Node 18, 20, 22"]
+    T --> B["build .tar.gz, .zip, SHA256SUMS"]
+    B --> S["smoke test in a fresh repo"]
+    S --> R["tag vX.Y.Z and GitHub Release"]
+    R --> U["Your repo:<br/>download, then install --target ..."]
+    U --> C1["CLAUDE.md + /brain-* + hooks"]
+    U --> C2["AGENTS.md + .agents/skills"]
+    U --> C3["GEMINI.md + .gemini/skills"]
+    U --> C4["AGENTS.md + .github/skills"]
+```
+
+`install` writes the protocol between `<!-- neurolane:begin -->` and `<!-- neurolane:end -->` markers, so the rest of your `CLAUDE.md` or `AGENTS.md` is never touched. Agents without hooks use `gate <path>` to run the same lane check by command. [`RELEASING.md`](RELEASING.md) says what each kind of version bump promises.
+
+### v0.2.0: extend existing files, follow the repo layout
+
+**The problem.** Agents tend to create new files (`helpers2.ts`, `new_service.py`, a parallel folder) instead of changing the file that already does the job. The codebase sprawls and logic gets duplicated.
+
+**What we built.**
+
+- **Every neuron says where its code lives.** Fired neurons, `impact`, `pack` and `read` all print a `code:` line, so the agent opens and extends those files.
+- **A record of the repo's layout.** `layout --write` saves the repo's folders, file naming style and test placement as `facet.layout`. `lane open` shows it, so any new file goes beside its siblings with matching names.
+- **A warning on new files.** When an edit creates a file that no neuron covers, or one that looks like a copy, the agent is told which neurons own that area, which sibling files exist and what naming to follow. It warns and never blocks. `lane status` and `check` keep listing the file until it is folded into existing code or added to a neuron.
+- **Clear rules.** The protocol and the `brain-change` and `brain-plan` skills say: extend before you add.
+
+```mermaid
+flowchart TD
+    Ask["Agent needs to change behaviour X"] --> Fire["Neurons fire with code: lines"]
+    Fire --> Q{"Does a listed file<br/>already do this job?"}
+    Q -->|"yes"| Edit["Edit that file, next to similar code"]
+    Q -->|"no"| New["Create a new file"]
+    New --> Gate{"Covered by a neuron,<br/>and named like its siblings?"}
+    Gate -->|"yes"| OK["Fine"]
+    Gate -->|"no"| Warn["Warning: owners, siblings, naming to follow"]
+    Warn --> Fix["Fold it into an existing file,<br/>or add it to a neuron's paths"]
+```
+
+### v0.3.0: parallel sessions see each other
+
+**The problem.** Several agent sessions often change the same system at once, for example one building a data layer while another builds the service on top of it. Without knowing about each other they duplicate work or break each other's assumptions.
+
+**What we built.** Each session now sees the other sessions' open lanes, but only the ones related to its own change. Unrelated lanes stay silent, so context stays small.
+
+- **Where it looks.** Open lanes on other local and pushed branches (read with git, cached by commit, so `git fetch` brings in other machines' work), plus a small registry inside `.git/` that shows other worktrees of the same clone even before they commit.
+- **How it labels them.**
+  - **CONFLICTS**: one lane removes a neuron the other relies on, or both add the same id.
+  - **OVERLAPS**: both change the same neuron or file.
+  - **BUILDS ON**: they are adding something your change can use.
+  - **BUILT ON**: they need what you are adding.
+- **Where it shows.** `lane open`, `lane peers`, the prompt hook (only new news) and the post-edit hook (when you edit a file another lane also edits). It advises and never blocks. On a real conflict, the agent stops and asks you.
+
+```mermaid
+flowchart LR
+    subgraph S1["Session A: branch repo-layer"]
+        L1["lane: adds impl-be.orders-repo"]
+    end
+    subgraph S2["Session B: branch order-service"]
+        L2["lane: changes impl-be.orders"]
+    end
+    L1 -->|"saved to"| Reg[("registry in .git/<br/>+ pushed branches")]
+    L2 -->|"saved to"| Reg
+    Reg -->|"relate and score"| P["lane peers"]
+    P -->|"BUILDS ON: use orders-repo,<br/>don't build it again"| S2
+    P -->|"BUILT ON: keep its contract stable"| S1
+```
+
+### v0.4.0: plugs and sockets between services (alpha)
+
+> Released in [v0.4.0](https://github.com/ankur-dm/neurolane/releases/tag/v0.4.0) as an alpha. The format and the `eco` commands may still change in a minor release; the changelog will say how to migrate.
+
+**The problem.** The brain describes one repo. Real systems are many services that call each other. When an agent changes an API, it can't see which clients use it, and when it adds a call to another service, it can't check that the other side accepts it.
+
+**The idea.** Next to its brain, each service describes only its edges, in `brain/ecosystem/`:
+
+- **Sockets**: the ways in. Endpoints, topics or queues other services call, with their contract, auth and rate limits.
+- **Plugs**: the ways out. What this service calls, publishes to or reads from, and which fields it really uses.
+- **Ops**: DevOps, config, security and rate limits.
+
+This map stays out of everyday context. It is loaded only when the work crosses a service boundary. Each socket and plug has a **signature**, such as `http POST /orders`. When two services' maps are loaded together, each plug is matched to the socket with the same signature, and every plug-to-socket **connection** gets a verdict.
+
+```mermaid
+flowchart LR
+    subgraph web["checkout-web"]
+        P1(["plug: place-order<br/>http POST /orders"])
+    end
+    subgraph orders["orders-api"]
+        S1[["socket: orders-create<br/>http POST /orders"]]
+        P2(["plug: charge-payment"])
+    end
+    subgraph pay["payments-service"]
+        S2[["socket: charge"]]
+    end
+    P1 -->|"fits"| S1
+    S1 -->|"handler calls"| P2
+    P2 -->|"drift: sends a field<br/>the socket doesn't accept"| S2
+```
+
+Verdicts are **fits**, **drift** (fields or types disagree), **version-gap** (the plug expects a contract version the socket doesn't offer) and **auth-mismatch**. Plugs with no socket are **dangling**, and sockets nobody calls are **open**. The alpha also reports links between connections, such as a rate limit two clients share, or a chain of calls whose timeouts and retries multiply.
+
+What v0.4.0 adds, in short:
+
+- An open file format, `neurolane-eco/v1`, that any tool can read.
+- A `brain-eco` skill that maps a service's edges. It first asks you which sources to use (the code, connectors such as GitHub or Slack, a local scan).
+- `eco join` to combine services, `eco connection` and `lane open --connection` to work on one plug-to-socket connection in its own lane, and `eco dependents` to find who calls a service.
+- For many services: a shared registry that stores links to each repo rather than copies (`eco publish`), notices only for the clients a change reaches (`eco changes`), and `eco cascade` to see how far a change travels across tiers.
+- Neurons that own a socket or plug show an `edges:` line when they fire, so a code change that alters an edge is flagged for review.
 
 ## Install a release
 
 Pick a version from [Releases](https://github.com/ankur-dm/neurolane/releases) and pin it. From the root of the repo you want to map:
 
 ```sh
-V=v0.1.0
+V=v0.4.0
 curl -fsSL https://github.com/ankur-dm/neurolane/releases/download/$V/neurolane-$V.tar.gz \
   | tar -xz --strip-components=1 neurolane-$V/brain
 node brain/neurolane.mjs init --vision "One or two sentences about the product"
@@ -35,14 +266,14 @@ On Windows, download `neurolane-$V.zip` instead and copy its `brain/` folder int
 | `copilot` | GitHub Copilot | `AGENTS.md` | `.github/skills/` | none |
 | `all` | every target above | | | |
 
-The protocol is written as a block between `<!-- neurolane:begin -->` and `<!-- neurolane:end -->` markers, so `install` never touches the rest of your file and can update the block later. Skills use the [Agent Skills](https://agentskills.io) `SKILL.md` format. For an agent that reads none of these files, put `brain/setup/protocol.md` in its system prompt.
+Skills use the [Agent Skills](https://agentskills.io) `SKILL.md` format. For an agent that reads none of these files, put `brain/setup/protocol.md` in its system prompt.
 
 ### Upgrade
 
 Upgrades replace only the CLI, engine, skills and hooks. Your neurons, lanes, synapses and `schema.yaml` stay as they are.
 
 ```sh
-V=v0.2.0
+V=v0.4.0
 rm -rf brain/engine brain/setup brain/git-hooks
 curl -fsSL https://github.com/ankur-dm/neurolane/releases/download/$V/neurolane-$V.tar.gz \
   | tar -xz --strip-components=1 neurolane-$V/brain
@@ -54,11 +285,26 @@ Read [`CHANGELOG.md`](CHANGELOG.md) before a minor upgrade while neurolane is on
 
 ## Using it
 
-Restart your agent, then ask it to run the `brain-map` skill (`/brain-map` in Claude Code) to grow the graph. `node brain/neurolane.mjs help` lists every command, and `node brain/neurolane.mjs view` writes a browsable map you can open in a browser.
+Restart your agent, then ask it to run the `brain-map` skill (`/brain-map` in Claude Code) to grow the graph. After that, just work as usual: the agent reads fired neurons, opens a lane for each change and keeps the brain up to date.
+
+Commands you will use most (all run as `node brain/neurolane.mjs <command>`):
+
+| Command | What it does |
+| --- | --- |
+| `overview` | The vision and top branches, summaries only. |
+| `search <words>` | Find neurons. |
+| `pack <id> --budget 4000` | The smallest useful context for a job. |
+| `impact <id>` | What a change to this neuron would reach. |
+| `lane open --ask "..."` | Check an ask and open a lane for this branch. |
+| `lane peers` | Other sessions' related open lanes. |
+| `layout --write` | Record this repo's folders and naming. |
+| `eco overview` | This service's plugs and sockets (alpha). |
+| `check` | Validate the graph and list loose ends. |
+| `view` | Write `brain/viewer.html`, a map you can open in a browser. |
 
 To describe how this service connects to others (its clients, the services it calls, rate limits, config, security and deploy), run the `brain-eco` skill. It keeps that map in `brain/ecosystem/`, out of everyday context, and `node brain/neurolane.mjs eco join --with ../other-service` combines two services' maps so an agent sees one system. Across many services, each one publishes its card to a shared registry folder (`eco publish`), hears only about changes that reach its own plugs (`eco changes`), and can see how far a change would travel (`eco cascade`). This is an alpha: see [the spec](brain/setup/ecosystem/SPEC.md).
 
-In your deploy pipeline, after a successful production deploy, run:
+`help` lists every command. In your deploy pipeline, after a successful production deploy, run:
 
 ```sh
 node brain/neurolane.mjs lane promote --merged
@@ -69,10 +315,10 @@ Then commit the `brain/` changes.
 ## Docs
 
 - [`brain/setup/protocol.md`](brain/setup/protocol.md): the protocol every agent session follows. `install` copies it into `CLAUDE.md`, `AGENTS.md` or `GEMINI.md`.
+- [`brain/README.md`](brain/README.md): file layout, neuron fields, and the details of ignition, lanes and parallel sessions.
 - [`brain/setup/ecosystem/SPEC.md`](brain/setup/ecosystem/SPEC.md): the open `neurolane-eco/v1` format for sockets, plugs and ops (alpha).
 - [`CHANGELOG.md`](CHANGELOG.md): what changed in each release.
 - [`RELEASING.md`](RELEASING.md): what a version number promises, and how to cut a release.
-- [`brain/README.md`](brain/README.md): file layout, neuron fields, how ignition and lanes work.
 - Tests: `npm test` (Node 18 or later, no install step).
 
 ## License
