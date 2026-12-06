@@ -19,6 +19,7 @@ All notable changes to neurolane are recorded here. The format follows [Keep a C
 ### Fixed
 
 - From a first trial on a three-app system: client path params (`${id}`, `$id`, `#{id}`, `{{id}}`) and full URLs now normalise; `--fields` keeps `enum(A,B)` and `map<K,V>` whole; folder paths in `--paths` cover their files; plug-only services get a real fingerprint; `eco connections` shows reasons, dangling, open and external entries; shared-limit notes say whether a limit is keyed per user or per IP; `edges:` counts known clients and says so; `eco check` warns about plugs that still hold template text or lack a base.
+- From a second trial run: `eco check` says whether a contract change is compatible (bump minor) or breaking (bump major, with the reason); invalid field types such as `enum(A,B` are refused by `eco add`/`update` and reported by `eco check`; IP-keyed shared limits are worded correctly; chains warn when no side sets a timeout; `eco connections` lists every interdependency.
 - `lane status` prints "Temporary synapses: none" with its space again.
 
 ## [0.3.0] - 2026-12-06

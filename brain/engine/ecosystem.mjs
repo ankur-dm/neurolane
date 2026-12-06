@@ -418,6 +418,7 @@ export function addEco(brain, direction, id, f, lane) {
   if (!SIG_KINDS.includes(sigKind(sig))) throw new UserError(`Unknown signature kind "${sigKind(sig)}". Known: ${SIG_KINDS.join(', ')}.`);
   const item = applyFlags({ format: ECO_FORMAT, id, direction, signature: sig, contract: direction === 'socket' ? { version: '1.0.0' } : undefined,
     known_clients: direction === 'socket' ? [] : undefined, paths: [] }, f);
+  if (badTypes(item).length) throw new UserError(`Invalid field type: ${badTypes(item).join('; ')}`);
   if (lane) Object.assign(item, { lifecycle: 'provisional', lane: lane.name, added: today() });
   const clean = Object.fromEntries(Object.entries(item).filter(([, v]) => v !== undefined));
   writeYaml(path.join(ecoDir(brain), `${direction}s`, `${id}.yaml`), clean);
@@ -479,6 +480,7 @@ export function updateEco(brain, id, f, lane) {
   const after = applyFlags(structuredClone(before), f);
   if (JSON.stringify(after) === JSON.stringify(before)) throw new UserError('Nothing to update. Pass fields such as --sig, --fields, --returns, --version, --paths.');
   if (after.signature && !SIG_KINDS.includes(sigKind(after.signature))) throw new UserError(`Unknown signature kind "${sigKind(after.signature)}".`);
+  if (badTypes(after).length) throw new UserError(`Invalid field type: ${badTypes(after).join('; ')}`);
   backup(lane, key, file);
   writeYaml(file, after);
   if (lane) brain.saveLane(lane);
@@ -547,6 +549,7 @@ export function checkEco(brain, files) {
       if (/[$`'"]|\$\{|%2F/.test(sig)) warnings.push(`${where}: signature "${sig}" still holds code (quotes, $ or template text) and will never match a socket.`);
       if (sigKind(it.signature) === 'http' && !card.plug_base && !it.base && !it.target && !isExternal(it)) warnings.push(`${where}: no target and no base; if the client prefixes a baseURL (e.g. /api), set plug_base in service.yaml.`);
     }
+    for (const b of badTypes(it)) errors.push(`${where}: field type "${b}" is not valid (string, int, number, bool, object, any, enum(A,B), list<T>, map<K,V>, with ! or ?).`);
     if (!asList(it.paths).length) warnings.push(`${where}: no paths; edits to its code will not mention it.`);
     else if (files) for (const g of asList(it.paths)) if (!files.some((f) => pathMatch(g, f))) warnings.push(`${where}: path ${g} matches no file.`);
   }
@@ -556,11 +559,33 @@ export function checkEco(brain, files) {
     const old = JSON.parse(fs.readFileSync(cardFile, 'utf8'));
     for (const s of card.sockets) {
       const prev = (old.sockets || []).find((x) => x.id === s.id);
-      if (prev && shapeOf(prev) !== shapeOf(s) && prev.contract?.version === s.contract?.version) warnings.push(`sockets/${s.id}: contract changed but contract.version is still ${s.contract?.version}. Bump it.`);
+      if (prev && shapeOf(prev) !== shapeOf(s) && prev.contract?.version === s.contract?.version) warnings.push(`sockets/${s.id}: contract changed but contract.version is still ${s.contract?.version}. ${bumpHint(prev, s)}`);
     }
     if (old.fingerprint !== fingerprint(card)) warnings.push('card.json is stale: run neurolane eco export.');
   } else if (card.sockets.length) warnings.push('No card.json yet: run neurolane eco export so peers can read this service.');
   return { errors, warnings };
+}
+
+// Breaking (major): a request field becomes required or appears required, a response field
+// goes away, a type changes, an any_of group tightens. Otherwise compatible (minor).
+export function bumpHint(prev, next) {
+  const pr = fields(prev.contract?.request), nr = fields(next.contract?.request);
+  const ps = fields(prev.contract?.response), ns = fields(next.contract?.response);
+  const why = [];
+  for (const [k, f] of Object.entries(nr)) if (f.required && !(pr[k]?.required)) why.push(`${k} is newly required`);
+  for (const [k, f] of Object.entries(pr)) if (nr[k] && nr[k].type !== f.type && !compatible(f.type, nr[k].type)) why.push(`${k} changed type`);
+  for (const k of Object.keys(ps)) if (!ns[k]) why.push(`response lost ${k}`);
+  for (const k of Object.keys(pr)) if (!nr[k]) why.push(`request no longer accepts ${k}`);
+  const groups = (c) => (c?.any_of || []).map((g) => asList(g).sort().join(','));
+  const pg = new Set(groups(prev.contract));
+  for (const g of groups(next.contract)) if (!pg.has(g) && g.split(',').every((k) => !pr[k]?.required)) why.push(`any_of ${g} is new`);
+  return why.length ? `Breaking (${why.join('; ')}): bump the major version.` : 'Compatible change: bump the minor version.';
+}
+
+const TYPE = /^(string|int|number|bool|object|any|enum\([^()]*\)|list<[^<>]+(<[^<>]+>)?>|map<[^<>]+,[^<>]+>)[!?]?$/i;
+export function badTypes(it) {
+  const maps = [it.contract?.request, it.contract?.response, it.sends, it.reads].filter(Boolean);
+  return maps.flatMap((m) => Object.entries(m).filter(([, t]) => !TYPE.test(String(t).trim())).map(([k, t]) => `${k}: ${t}`));
 }
 
 // ---------- hooks and lanes ----------
@@ -643,9 +668,9 @@ export function interdeps(cards, j) {
     if (froms.length < 2) continue;
     const [service, l] = key.split('|');
     const def = ps[0].to.ops?.limits?.limits?.[l];
-    const keyBy = String(def?.key || def?.per || def?.rate || '').toLowerCase();
+    const keyBy = JSON.stringify(def || {}).toLowerCase();
     const how = /user|account|token|tenant/.test(keyBy) ? 'keyed per user, so one user\'s sessions across these clients share a bucket'
-      : /ip\b|address/.test(key) ? 'keyed per IP, so these clients share a bucket wherever they sit behind one address (offices, NAT, a proxy)'
+      : /\bip\b|address/.test(keyBy) ? 'keyed per IP, so these clients share a bucket wherever they sit behind one address (offices, NAT, a proxy)'
         : 'one client\'s burst can throttle the others';
     out.push({ kind: 'shared-limit', conns: ps.map((p) => p.id), text: `${service} limit ${l}${def?.rate ? ` (${def.rate})` : ''} is used by ${froms.join(', ')}: ${how}` });
   }
@@ -667,6 +692,8 @@ export function interdeps(cards, j) {
           const tin = Number(inn.plug.timeout_ms) || 0, budget = budgetOf(pl);
           if (tin && budget && tin <= budget) notes.push(`caller timeout ${tin}ms is not above ${pl.id}'s budget ${budget}ms (timeout x tries)`);
           if (tin && !pl.timeout_ms) notes.push(`${pl.id} has no timeout_ms, so the caller's ${tin}ms is the only guard`);
+          if (!tin && !pl.timeout_ms) notes.push(`neither ${svc(inn.from)}/${inn.plug.id} nor ${pl.id} sets a timeout: nothing bounds how long the caller waits`);
+          else if (!tin) notes.push(`${svc(inn.from)}/${inn.plug.id} sets no timeout, so a slow ${pl.id} holds the caller open`);
           const rin = Number(inn.plug.retries?.max) || 0, rout = Number(pl.retries?.max) || 0;
           if (rin && rout) notes.push(`retries multiply: up to ${(rin + 1) * (rout + 1)} calls downstream per request`);
           if (s.sla?.p99_ms && budget > s.sla.p99_ms) notes.push(`${pl.id}'s budget ${budget}ms exceeds ${s.id}'s p99 target ${s.sla.p99_ms}ms`);
@@ -688,7 +715,7 @@ export function interdeps(cards, j) {
 export function formatInterdeps(list, { max = 12 } = {}) {
   if (!list.length) return '';
   const lines = ['Interdependencies:', ...list.slice(0, max).map((d) => `  ${d.kind}: ${d.text}`)];
-  if (list.length > max) lines.push(`  +${list.length - max} more (eco connections --all)`);
+  if (list.length > max) lines.push(`  +${list.length - max} more (eco connections lists them all)`);
   return lines.join('\n');
 }
 

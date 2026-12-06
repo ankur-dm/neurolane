@@ -474,3 +474,18 @@ test('eco: update and remove change only what is given, and lane drop restores t
   s.neurolane('eco', 'update', 'charge-payment', '--paths', 'src/payments');
   assert.doesNotMatch(s.neurolane('eco', 'check'), /matches no file/);
 });
+
+test('eco: second-trial fixes (bump hints, type checks, IP limits, unguarded chains)', () => {
+  const prev = { contract: { version: '1.0.0', request: { amount: 'number!', originalAmount: 'number!' }, response: { id: 'string!' } } };
+  assert.match(eco.bumpHint(prev, { contract: { ...prev.contract, any_of: [['amount', 'originalAmount']] } }), /Compatible change: bump the minor/);
+  assert.match(eco.bumpHint(prev, { contract: { ...prev.contract, request: { ...prev.contract.request, note: 'string!' } } }), /Breaking \(note is newly required\)/);
+  assert.match(eco.bumpHint(prev, { contract: { ...prev.contract, response: {} } }), /response lost id/);
+  assert.deepEqual(eco.badTypes({ sends: { t: 'enum(A,B', ok: 'enum(A,B)!', l: 'list<string>', m: 'map<string,int>?' } }), ['t: enum(A,B']);
+  const be = { service: 'be', ops: { limits: { limits: { auth: { rate: '10/min', key: 'IP' } } } }, sockets: [{ id: 'login', direction: 'socket', signature: 'http POST /login', limits: ['auth'], calls: ['db'] }],
+    plugs: [{ id: 'db', direction: 'plug', signature: 'db mongodb main' }] };
+  const web = { service: 'web', ops: {}, sockets: [], plugs: [{ id: 'login', direction: 'plug', signature: 'http POST /login' }] };
+  const app = { service: 'app', ops: {}, sockets: [], plugs: [{ id: 'login', direction: 'plug', signature: 'http POST /login' }] };
+  const deps = eco.interdeps([be, web, app], eco.join([be, web, app]));
+  assert.match(deps.find((d) => d.kind === 'shared-limit').text, /keyed per IP/);
+  assert.match(deps.find((d) => d.kind === 'chain').text, /nothing bounds how long the caller waits/);
+});

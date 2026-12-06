@@ -271,7 +271,7 @@ function eco(brain, [sub, ...args], f) {
     }
     case 'connections': {
       const { cards, j } = everything(args);
-      const deps = formatInterdeps(interdeps(cards, j), { max: f.all ? 999 : 12 });
+      const deps = formatInterdeps(interdeps(cards, j), { max: 999 });
       return `${formatConnections(j, lanesByConnection(brain))}${deps ? `\n${deps}` : ''}`;
     }
     case 'connection': {
