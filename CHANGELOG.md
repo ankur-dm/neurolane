@@ -4,6 +4,32 @@ All notable changes to neurolane are recorded here. The format follows [Keep a C
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-06
+
+### Added
+
+- Ecosystem (alpha): `brain/ecosystem/` describes a service's edges in the open `neurolane-eco/v1` format ([spec](brain/setup/ecosystem/SPEC.md)): sockets (inbound), plugs (outbound) and ops files for DevOps, config, security and rate limits. It is never loaded by ignition.
+- `eco` commands: `init`, `add socket|plug`, `overview`, `show`, `check`, `export` (writes `card.json` with a fingerprint), `peer add`, `join`, `connections`, `connection`, `impact`, `ok`, `discover --local`.
+- `eco join` pairs plugs to sockets across services by normalised signature and judges each connection (fits, drift, version-gap, auth-mismatch), lists dangling plugs and open sockets, and reports interdependencies: shared contract, shared rate limit, call chains (timeouts, retry multiplication, SLA), fan-out, shared auth and config.
+- `lane open --connection "<id>"` scopes a lane to one plug-to-socket connection; parallel lanes on the same connection or socket are reported to each other.
+- Fired neurons that own a socket or plug end with an `edges:` line; lanes that change them list those edges for review in `lane status` and `check` until edited or confirmed with `eco ok`. Edits to an edge's code and asks about clients, limits or config get a one-line `[eco]` pointer.
+- The `brain-eco` skill maps a service's ecosystem, asking the user first which discovery sources to use (code, connectors such as GitHub or Slack, a local scan).
+- `eco update <id>` and `eco remove <id>` change or delete one entry; inside a lane, `lane drop` restores the old file.
+- `plug_base` / `socket_base` in `service.yaml` (and `--base` per entry) for clients whose baseURL ends in a prefix such as `/api`; `external` plugs (`saas`, `db`, `cache`, `file` by default) are listed apart instead of as dangling; optional reads (`field?`) and `contract.any_of` groups; `--retries 3:exponential:429`.
+- Ecosystem registry for many services: `eco publish` (one card per service, an index by signature that copies no contract, in-flight cards from open lanes, unchanged fingerprints skipped), notices to the clients whose connection changed and `eco changes` (plus a one-line prompt pointer), `eco neighbourhood --hops k` and `--registry R [--hops k]` on `join`, `connections`, `impact`, `cascade` and `observed`.
+- `eco cascade <socket>`: how far a change travels upstream across tiers and indirect service-to-service chains, with decay, `passthrough`, diamonds (routes), cycles and hub summaries; `--kind latency` follows synchronous hops only.
+- `eco observed <traffic file>`: declared connections checked against gateway or OTel traffic.
+- One owner per fact: plugs list only the fields they use or inherit the provider's contract; `eco contract <plug>` shows it and `eco check` flags plugs that copy a whole contract. `tier` and `registry` in `service.yaml`, `--passthrough` on entries.
+- Peers as links: `eco peer add <name> <git url[#ref]>` stores only the link and a pinned commit; the peer's `brain/ecosystem/` is fetched sparse and shallow into a cache keyed by commit (works offline), `eco peers [update]` shows status and moves pins, and `eco peer map` builds an inferred map in the cache for a repo with none. The registry stores a link and commit per service instead of its card when the map is pushed.
+- `eco dependents [socket] [--observed traffic]`: who calls this service, from the registry, peers and traffic, with `known_clients` checked and search terms for unregistered callers.
+- YAML reader: inline maps (`{a: b}`), nested inline lists and trailing `# comments`.
+
+### Fixed
+
+- From a first trial on a three-app system: client path params (`${id}`, `$id`, `#{id}`, `{{id}}`) and full URLs now normalise; `--fields` keeps `enum(A,B)` and `map<K,V>` whole; folder paths in `--paths` cover their files; plug-only services get a real fingerprint; `eco connections` shows reasons, dangling, open and external entries; shared-limit notes say whether a limit is keyed per user or per IP; `edges:` counts known clients and says so; `eco check` warns about plugs that still hold template text or lack a base.
+- From a second trial run: `eco check` says whether a contract change is compatible (bump minor) or breaking (bump major, with the reason); invalid field types such as `enum(A,B` are refused by `eco add`/`update` and reported by `eco check`; IP-keyed shared limits are worded correctly; chains warn when no side sets a timeout; `eco connections` lists every interdependency.
+- `lane status` prints "Temporary synapses: none" with its space again.
+
 ## [0.3.0] - 2026-12-06
 
 ### Added
@@ -40,7 +66,8 @@ First tagged release.
 - `version` (also `--version`) prints the installed release.
 - Versioned releases: `scripts/release/bump.mjs` and `scripts/release/build.mjs`, and a GitHub Actions workflow that publishes `.tar.gz` and `.zip` archives with `SHA256SUMS` as soon as a new version lands on main (or a `vX.Y.Z` tag is pushed).
 
-[Unreleased]: https://github.com/ankur-dm/neurolane/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/ankur-dm/neurolane/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/ankur-dm/neurolane/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/ankur-dm/neurolane/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/ankur-dm/neurolane/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/ankur-dm/neurolane/releases/tag/v0.1.0

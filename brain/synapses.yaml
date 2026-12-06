@@ -45,3 +45,18 @@ synapses:
     type: about
     weight: 0.9
     note: "protocol: check peers before changing, fit to them"
+  - from: impl-be.ecosystem
+    to: impl-be.cli
+    type: depends_on
+    weight: 0.8
+    note: eco verb, ignite edges line, lane status/check review and lane open --connection live in the CLI engine
+  - from: concept.any-agent
+    to: impl-be.ecosystem
+    type: about
+    weight: 0.9
+    note: open format and card.json let any agent or tool read a service's edges
+  - from: concept.parallel-lanes
+    to: impl-be.ecosystem
+    type: about
+    weight: 0.9
+    note: "lanes scoped to a connection; peers.mjs relates lanes on the same connection or socket"

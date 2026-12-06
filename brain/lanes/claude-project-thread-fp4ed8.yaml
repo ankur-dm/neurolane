@@ -1,0 +1,38 @@
+name: claude-project-thread-fp4ed8
+branch: claude/project-thread-fp4ed8
+status: promoted
+opened: 2026-12-06
+ask: Add a separate brain/ecosystem area describing a service's sockets (inbound integrations), plugs (outbound integrations), devops, config, rate limits and security, in an open signature-matched format so agents can join two services' brains into one system (eco CLI)
+validation:
+  fired:
+    - id: impl-be.cli
+      charge: 1
+      why: "matched \"cli\""
+    - id: concept.any-agent
+      charge: 0.68
+      why: "about (reverse) from impl-be.cli: install targets and the gate command make the CLI platform-neutral"
+    - id: concept.extend-first
+      charge: 0.68
+      why: "about (reverse) from impl-be.cli: ignite/impact/pack print each neuron's code locations"
+    - id: impl-infra.release
+      charge: 0.6
+      why: "depends_on (reverse) from impl-be.cli: packages the CLI and stamps its VERSION"
+    - id: impl-be.skills
+      charge: 0.6
+      why: "depends_on (reverse) from impl-be.cli: every skill shells out to the CLI"
+nodes: [impl-be.ecosystem]
+links:
+  - "impl-be.ecosystem|depends_on|impl-be.cli"
+  - "concept.any-agent|about|impl-be.ecosystem"
+  - "concept.parallel-lanes|about|impl-be.ecosystem"
+removals: []
+files: []
+updates: [impl-be.cli, impl-be.skills, vision]
+asks:
+  - "Also: optional discovery that asks the user which sources (connectors, local scan) to use; each plug-to-socket connection isolated as its own lane with interdependencies reported; neuron changes linked to the edges they affect"
+  - "Fix the ecosystem alpha's gaps found in the Dheemoney trial: client path params, base paths, enum fields, optional reads, external plugs, eco update/remove"
+  - "Scale the ecosystem to thousands of services: a registry of published cards indexed by signature, neighbourhood loading, change notices to subscribers, decayed cascade over layered trees, indirect chains, diamonds and cycles, hub summaries, observed-vs-declared check"
+  - "One owner per fact across repos: plugs reference provider contracts by signature and version instead of copying them; registry stores one card per service and an index"
+  - Store peers and registry entries as git links resolved on demand (no copies), infer maps for repos without a brain, and answer who depends on a service (eco dependents)
+merged: 2026-12-06
+promoted: 2026-12-06

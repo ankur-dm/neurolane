@@ -1,0 +1,10 @@
+format: neurolane-eco/v1
+id: charge
+direction: socket
+signature: grpc /payments.v1.Payments/Charge
+contract:
+  version: 1.5.0
+  request: {order_id: string!, amount_minor: int!, currency: string!, idempotency_key: string!}
+  response: {charge_id: string!, status: string!}
+auth: mtls
+known_clients: [orders-api]

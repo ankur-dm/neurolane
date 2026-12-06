@@ -1,0 +1,18 @@
+format: neurolane-eco/v1
+id: orders-create
+direction: socket            # socket = inbound, plug = outbound
+signature: http POST /v1/orders
+summary: Creates an order from a cart; the checkout web app and partner API call it.
+contract:
+  version: 2.3.0
+  request: {cart_id: string!, currency: string, coupon: string}
+  response: {order_id: string!, status: "enum(pending,paid)"}
+  errors: [409 duplicate-cart, 422 invalid-cart]
+auth: oauth-user
+limits: [public-api]
+config: [ORDERS_MAX_ITEMS]
+known_clients: [checkout-web, partner-gateway]
+calls: [charge-payment, order-created-event]   # what its handler calls
+sla: {p99_ms: 300, availability: 99.9}
+paths: [src/routes/orders.ts]
+owner: team-orders

@@ -1,0 +1,6 @@
+format: neurolane-eco/v1
+id: order-created-event
+direction: plug
+signature: event kafka orders.created
+sends: {order_id: string!, total_minor: int!}
+paths: [src/events/publish.ts]

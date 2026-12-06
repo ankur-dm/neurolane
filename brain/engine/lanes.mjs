@@ -5,6 +5,7 @@
 import { today, UserError } from './store.mjs';
 import { ignite } from './ignite.mjs';
 import { uncoveredNewFiles } from './layout.mjs';
+import { promoteEco, dropEco, reviewNeeded, formatReview } from './ecosystem.mjs';
 
 export function currentLane(brain) {
   const lane = brain.loadLane(brain.laneName());
@@ -97,6 +98,7 @@ export function promoteLane(brain, name) {
   }
   for (const s of brain.loadSynapses()) if (s.lane === lane.name) { delete s.lane; delete s.provisional; }
   brain.saveSynapses();
+  promoteEco(brain, lane.name);
   lane.status = 'promoted';
   lane.promoted = today();
   brain.saveLane(lane);
@@ -118,6 +120,7 @@ export function dropLane(brain, name) {
   const keep = syn.filter((s) => s.lane !== lane.name);
   syn.length = 0; syn.push(...keep);
   brain.saveSynapses();
+  dropEco(brain, lane);
   for (const r of lane.removals) {
     const n = brain.get(r.id);
     if (!n) continue;
@@ -142,9 +145,12 @@ export function laneStatus(brain, name) {
   if (lane.validation?.fired?.length) out.push(`Validated against: ${lane.validation.fired.map((f) => `${f.id} (${f.charge})`).join(', ')}`);
   out.push(`Provisional neurons: ${lane.nodes.join(', ') || 'none'}`);
   if (lane.updates?.length) out.push(`Updated neurons: ${lane.updates.join(', ')}`);
-  out.push(`Temporary synapses:${lane.links.join(', ') || 'none'}`);
+  out.push(`Temporary synapses: ${lane.links.join(', ') || 'none'}`);
   out.push(`Marked for removal: ${lane.removals.map((r) => r.id).join(', ') || 'none'}`);
   if (lane.files?.length) out.push(`Code files touched: ${lane.files.join(', ')}`);
+  if (lane.connections?.length) out.push(`Connections in scope: ${lane.connections.join(' | ')}`);
+  if (lane.edges?.length) out.push(`Ecosystem entries changed or reviewed: ${lane.edges.join(', ')}`);
+  if (lane.status === 'open') { try { const r = formatReview(reviewNeeded(brain, lane)); if (r) out.push(r); } catch { /* optional */ } }
   if (lane.created?.length) {
     const loose = new Set(uncoveredNewFiles(brain, lane));
     out.push(`New files: ${lane.created.map((f) => (loose.has(f) ? `${f} (no neuron covers it: extend an existing file or add it to a neuron's --paths)` : f)).join(', ')}`);

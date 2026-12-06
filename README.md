@@ -17,7 +17,7 @@ Every change also goes through the brain first, in a **change lane** tied to the
   - [v0.1.0: versioned releases for any agent](#v010-versioned-releases-for-any-agent)
   - [v0.2.0: extend existing files, follow the repo layout](#v020-extend-existing-files-follow-the-repo-layout)
   - [v0.3.0: parallel sessions see each other](#v030-parallel-sessions-see-each-other)
-  - [Coming next: plugs and sockets between services (alpha)](#coming-next-plugs-and-sockets-between-services-alpha)
+  - [v0.4.0: plugs and sockets between services (alpha)](#v040-plugs-and-sockets-between-services-alpha)
 - [Install a release](#install-a-release)
 - [Using it](#using-it)
 - [Docs](#docs)
@@ -115,7 +115,7 @@ stateDiagram-v2
 | **v0.1.0** | Pinnable releases, and one install command for any AI agent. |
 | **v0.2.0** | Agents extend the files that already own a behaviour, and new files follow the repo's layout. |
 | **v0.3.0** | Agents working in parallel see each other's related changes, and fit to them. |
-| **Next (alpha)** | Plugs and sockets: how services connect, so agents can see several services as one system. |
+| **v0.4.0** | Plugs and sockets (alpha): how services connect, so agents can see several services as one system. |
 
 See [`CHANGELOG.md`](CHANGELOG.md) for the full list.
 
@@ -198,9 +198,9 @@ flowchart LR
     P -->|"BUILT ON: keep its contract stable"| S1
 ```
 
-### Coming next: plugs and sockets between services (alpha)
+### v0.4.0: plugs and sockets between services (alpha)
 
-> This feature is in [pull request 7](https://github.com/ankur-dm/neurolane/pull/7) and is still changing. It is not in a release yet, and the commands below may change before it ships.
+> Released in [v0.4.0](https://github.com/ankur-dm/neurolane/releases/tag/v0.4.0) as an alpha. The format and the `eco` commands may still change in a minor release; the changelog will say how to migrate.
 
 **The problem.** The brain describes one repo. Real systems are many services that call each other. When an agent changes an API, it can't see which clients use it, and when it adds a call to another service, it can't check that the other side accepts it.
 
@@ -231,7 +231,7 @@ flowchart LR
 
 Verdicts are **fits**, **drift** (fields or types disagree), **version-gap** (the plug expects a contract version the socket doesn't offer) and **auth-mismatch**. Plugs with no socket are **dangling**, and sockets nobody calls are **open**. The alpha also reports links between connections, such as a rate limit two clients share, or a chain of calls whose timeouts and retries multiply.
 
-What the alpha adds, in short:
+What v0.4.0 adds, in short:
 
 - An open file format, `neurolane-eco/v1`, that any tool can read.
 - A `brain-eco` skill that maps a service's edges. It first asks you which sources to use (the code, connectors such as GitHub or Slack, a local scan).
@@ -244,7 +244,7 @@ What the alpha adds, in short:
 Pick a version from [Releases](https://github.com/ankur-dm/neurolane/releases) and pin it. From the root of the repo you want to map:
 
 ```sh
-V=v0.3.0
+V=v0.4.0
 curl -fsSL https://github.com/ankur-dm/neurolane/releases/download/$V/neurolane-$V.tar.gz \
   | tar -xz --strip-components=1 neurolane-$V/brain
 node brain/neurolane.mjs init --vision "One or two sentences about the product"
@@ -273,7 +273,7 @@ Skills use the [Agent Skills](https://agentskills.io) `SKILL.md` format. For an 
 Upgrades replace only the CLI, engine, skills and hooks. Your neurons, lanes, synapses and `schema.yaml` stay as they are.
 
 ```sh
-V=v0.3.0
+V=v0.4.0
 rm -rf brain/engine brain/setup brain/git-hooks
 curl -fsSL https://github.com/ankur-dm/neurolane/releases/download/$V/neurolane-$V.tar.gz \
   | tar -xz --strip-components=1 neurolane-$V/brain
@@ -298,8 +298,11 @@ Commands you will use most (all run as `node brain/neurolane.mjs <command>`):
 | `lane open --ask "..."` | Check an ask and open a lane for this branch. |
 | `lane peers` | Other sessions' related open lanes. |
 | `layout --write` | Record this repo's folders and naming. |
+| `eco overview` | This service's plugs and sockets (alpha). |
 | `check` | Validate the graph and list loose ends. |
 | `view` | Write `brain/viewer.html`, a map you can open in a browser. |
+
+To describe how this service connects to others (its clients, the services it calls, rate limits, config, security and deploy), run the `brain-eco` skill. It keeps that map in `brain/ecosystem/`, out of everyday context, and `node brain/neurolane.mjs eco join --with ../other-service` combines two services' maps so an agent sees one system. Across many services, each one publishes its card to a shared registry folder (`eco publish`), hears only about changes that reach its own plugs (`eco changes`), and can see how far a change would travel (`eco cascade`). This is an alpha: see [the spec](brain/setup/ecosystem/SPEC.md).
 
 `help` lists every command. In your deploy pipeline, after a successful production deploy, run:
 
@@ -313,6 +316,7 @@ Then commit the `brain/` changes.
 
 - [`brain/setup/protocol.md`](brain/setup/protocol.md): the protocol every agent session follows. `install` copies it into `CLAUDE.md`, `AGENTS.md` or `GEMINI.md`.
 - [`brain/README.md`](brain/README.md): file layout, neuron fields, and the details of ignition, lanes and parallel sessions.
+- [`brain/setup/ecosystem/SPEC.md`](brain/setup/ecosystem/SPEC.md): the open `neurolane-eco/v1` format for sockets, plugs and ops (alpha).
 - [`CHANGELOG.md`](CHANGELOG.md): what changed in each release.
 - [`RELEASING.md`](RELEASING.md): what a version number promises, and how to cut a release.
 - Tests: `npm test` (Node 18 or later, no install step).

@@ -15,6 +15,7 @@ brain/
   synapses.yaml      typed, weighted influence links with notes
   lanes/<branch>.yaml  change lanes (provisional work tied to a branch)
   _archive/          retired neurons (ids are never reused)
+  ecosystem/         this service's sockets, plugs and ops (optional; `eco` commands)
   index.json, receptors.json   generated indexes (rebuilt automatically)
   .state/            short-term activation memory (not committed)
   engine/            implementation
@@ -54,6 +55,17 @@ Several agent sessions can change one system at once, for example one building a
 - **Where lanes come from:** the open lane on every other local or pushed branch (read with git and cached by commit, so `git fetch` brings in other machines' work), plus a registry in the git common dir (`.git/neurolane/lanes/`) that every lane save writes to. The registry shows other worktrees on the same clone before they commit.
 - **How they're judged:** CONFLICTS when one lane retires a neuron the other relies on or both add the same id; OVERLAPS when both change the same neuron or file; BUILDS ON when your ask or files match a neuron they're adding, or their new links touch your neurons; BUILT ON for the reverse. Merely firing the same neurons is too weak to report, so unrelated lanes cost no context. Tune it with `lanes.peer_threshold` in `schema.yaml` (default 0.5).
 - **Where they show:** `lane open`, `lane peers [--text ...] [--all]`, the prompt hook (only news it hasn't shown yet) and the post-edit hook (when you edit a file another lane edits). It advises; it never blocks.
+
+## Ecosystem: plugs and sockets (alpha)
+
+`brain/ecosystem/` describes a service's edges in an open format (`neurolane-eco/v1`, see `setup/ecosystem/SPEC.md`): sockets (inbound: who calls, with what), plugs (outbound), and ops files for DevOps, config, security and rate limits. It is kept out of ignition so it costs no context, but the two are linked: a neuron whose `--paths` overlap an edge's `paths`, or that lists `refs: [eco:socket/<id>]`, names its edges when it fires, and a lane that changes it lists those edges for review (`eco ok <id>` or an edit clears them).
+
+- **Matching:** each socket and plug has a signature such as `http POST /v1/orders`. `eco join` loads peers (`eco peer add <name> <path>`, `--with <path>`, or another service's `card.json` from `eco export`), pairs plugs to sockets by normalised signature and judges each connection: fits, drift (fields), version-gap (`expects` vs `contract.version`) or auth-mismatch. Unpaired plugs are dangling, unused sockets open.
+- **Connections:** each pairing has an id (`client/plug -> service/socket`). `eco connection "<id>"` shows one alone, `lane open --connection "<id>"` scopes a lane to it, and parallel lanes on the same connection or socket see each other. Interdependencies are reported: shared contract, shared rate limit, call chains (timeouts, retry multiplication, SLA), fan-out, shared auth or config.
+- **Lanes:** sockets and plugs added inside a lane are provisional: `lane promote` keeps them, `lane drop` deletes them.
+- **Many services:** a shared registry folder holds one published card per service and an index by signature, with no copied contracts. `eco publish` (in flight from an open lane), `eco changes` (notices for your plugs, plus lanes elsewhere that would change them), `eco neighbourhood --hops k`, `eco cascade <socket>` (tiers, indirect chains, diamonds, cycles) and `eco observed <traffic>` (declared vs seen). A plug keeps only the fields it uses, or none to inherit; `eco contract <plug>` reads the provider's.
+- **Links, not copies:** a peer is a git link pinned to a commit (`eco peer add <name> <url>`, `eco peers update`); its `brain/ecosystem/` is fetched on demand into a cache keyed by commit. Repos without one get an inferred map in the cache (`eco peer map`). The registry stores links and signatures only. `eco dependents` finds who calls a socket.
+- **Discovery:** optional and asked first. The `brain-eco` skill offers code, connectors (GitHub, Slack, Teams, other MCPs) and `eco discover --local <folders>` and records the choice under `discovery:` in `service.yaml`.
 
 ## Repo layout and new files
 

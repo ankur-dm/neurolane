@@ -1,0 +1,7 @@
+format: neurolane-eco/v1
+auth:
+  oauth-user: {kind: oauth, issuer: auth.example.com, scopes: [orders:write]}
+  mtls-internal: {kind: mtls, ca: internal-ca}
+secrets: [PAYMENTS_CLIENT_CERT, KAFKA_PASSWORD]
+network: private subnets; only the ingress is public
+data_classes: [pii-light]
