@@ -4,6 +4,8 @@ All notable changes to neurolane are recorded here. The format follows [Keep a C
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-06
+
 ### Added
 
 - Parallel lanes: sessions now see other sessions' open lanes that relate to their change, from other worktrees (a registry in the git common dir) and other local or pushed branches. Each is labelled CONFLICTS, OVERLAPS, BUILDS ON or BUILT ON with the evidence; unrelated lanes are left out. Shown by `lane open`, the new `lane peers [--text] [--files] [--all]`, the prompt hook (only news) and the post-edit hook (shared files). Advisory, never blocks. `lanes.peer_threshold` tunes it.
@@ -38,6 +40,7 @@ First tagged release.
 - `version` (also `--version`) prints the installed release.
 - Versioned releases: `scripts/release/bump.mjs` and `scripts/release/build.mjs`, and a GitHub Actions workflow that publishes `.tar.gz` and `.zip` archives with `SHA256SUMS` as soon as a new version lands on main (or a `vX.Y.Z` tag is pushed).
 
-[Unreleased]: https://github.com/ankur-dm/neurolane/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/ankur-dm/neurolane/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/ankur-dm/neurolane/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/ankur-dm/neurolane/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/ankur-dm/neurolane/releases/tag/v0.1.0
