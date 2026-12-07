@@ -91,6 +91,12 @@ export function applySetup(dir, sc) {
         if (!text.includes(from)) throw new Error(`setup for ${sc.id}: "${from.slice(0, 60)}" not found in ${e.file}`);
         text = text.replace(from, to);
       }
+      // A pattern, for code an earlier chain step wrote in its own words ($1, $& work).
+      for (const [pattern, to] of e.regex || []) {
+        const re = new RegExp(pattern, 'm');
+        if (!re.test(text)) throw new Error(`setup for ${sc.id}: /${pattern.slice(0, 60)}/ not found in ${e.file}`);
+        text = text.replace(re, to);
+      }
       fs.writeFileSync(file, text);
     }
     const rel = path.relative(dir, file);
@@ -208,6 +214,12 @@ export async function runAgents({ versions, scenarios, reps, target, neurolaneRe
     for (const [i, step] of sc.steps.entries()) {
       log(`agent ${version} ${sc.id} #${rep} step ${i + 1}/${sc.steps.length}`);
       const tf = f.transcript.replace(/\.jsonl$/, `.step${i + 1}.jsonl`);
+      // A later step's setup plants its bug in the code the earlier steps wrote.
+      // If the earlier steps left no code to plant in, the chain fails that step's setup check.
+      if (i > 0 && step.setup) {
+        try { applySetup(dir, { id: sc.id, setup: step.setup, _base: sc._base }); stepChecks[`s${i + 1}:setup`] = true; }
+        catch (e) { log(`  ${e.message}`); stepChecks[`s${i + 1}:setup`] = false; }
+      }
       const res = await runAgent(dir, step.ask, tf, opt);
       timedOut ||= Boolean(res.timedOut);
       const text = fs.readFileSync(tf, 'utf8');

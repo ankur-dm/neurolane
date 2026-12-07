@@ -210,11 +210,11 @@ test('chain: steps share one workspace, step checks run in between, changes scor
   const { work, target, agentCmd } = fakeRepo();
   const sc = { id: 'ch', kind: 'chain', ask: 'x', _base: work, steps: [
     { ask: 'write src/a.txt as one', expect: { checks: { a: 'grep -q one src/a.txt' } } },
-    { ask: 'write src/b.txt as two', expect: { checks: { b: 'test -f src/a.txt && grep -q two src/b.txt && git status --porcelain | grep -vq b.txt || true' } } },
+    { ask: 'write src/b.txt as two', setup: [{ file: 'src/a.txt', regex: [['^(o)ne$', '$1ne-planted']] }], expect: { checks: { b: 'grep -q one-planted src/a.txt && grep -q two src/b.txt' } } },
   ], expect: { files: ['src/calc.js', 'src/*.txt'], checks: { both: 'test -f src/a.txt && test -f src/b.txt' } } };
   const out = path.join(work, 'out');
   const [row] = await runAgents({ versions: [NONE], scenarios: [sc], reps: 1, target, neurolaneRepo: ROOT, out, work: path.join(work, 'w'), opt: { agentCmd, timeoutMin: 1 }, log: () => {} });
-  assert.deepEqual(Object.keys(row.checkResults).sort(), ['both', 's1:a', 's2:b']);
+  assert.deepEqual(Object.keys(row.checkResults).sort(), ['both', 's1:a', 's2:b', 's2:setup']);
   assert.equal(row.success, true);
   assert.equal(row.created, 2, 'both steps\' new files count against the chain\'s start');
   assert.equal(row.costUsd, 0.5, 'cost adds up over the steps\' sessions');
