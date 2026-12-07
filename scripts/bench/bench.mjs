@@ -42,6 +42,7 @@ export function loadScenarios(file, only) {
     if (ids.has(s.id)) throw new Error(`Duplicate scenario id ${s.id}`);
     ids.add(s.id);
     s.kind ||= 'feature';
+    s._base = path.dirname(path.resolve(file)); // hidden_tests sources are relative to the scenarios file
   }
   const keep = only ? new Set(String(only).split(',')) : null;
   return { doc: Array.isArray(doc) ? {} : doc, scenarios: keep ? list.filter((s) => keep.has(s.id) || keep.has(s.parallel_with)) : list };

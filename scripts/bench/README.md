@@ -76,6 +76,12 @@ A JSON file. Keep scenarios for a private repo next to that repo, not in this on
 }
 ```
 
+Harder scenarios can plant a starting state and grade with tests the agent never sees:
+
+- `setup`: `[{ "file": "path", "replace": [["old text", "new text"]] }]` is applied before the run and folded into the owning repo's HEAD commit (submodules too), so the agent's diff starts clean. Use it to plant a bug. Not supported on `parallel_with` pairs.
+- `expect.hidden_tests`: `[{ "path": "where it goes in the repo", "source": "file next to the scenarios file" }]` are copied in after the agent finishes, before the checks run.
+- `expect.checks`: `{ "correct": "...", "follows-rules": "..." }` runs several named checks. The run succeeds only if all pass, and the report shows each check's pass rate per version.
+
 `kind` is free text used to group the report (feature, bugfix, refactor, question, parallel, cross-service...). Answer patterns are plain text, or `/regex/flags`. For hallucination probes, ask about something that doesn't exist and require the answer to say so.
 
 Agent runs vary. Use 3 or more repeats before trusting a difference, and check each metric's standard deviation (`sd`) in `summary.json`.

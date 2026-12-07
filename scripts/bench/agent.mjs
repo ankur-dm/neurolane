@@ -5,7 +5,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawn, spawnSync, execFileSync } from 'node:child_process';
-import { prepare, addWorktree, changedFiles, trackedFiles, symbolExists, baseContent } from './workspace.mjs';
+import { prepare, addWorktree, changedFiles, trackedFiles, symbolExists, baseContent, repos } from './workspace.mjs';
 import { parseTranscript, extractRefs, phantomRefs, gradeAnswer, claimsSuccess, scoreChanges, isCodeChange } from './score.mjs';
 
 const TOOLS = 'Bash,Read,Edit,Write,MultiEdit,Grep,Glob,LS,NotebookEdit,TodoWrite';
@@ -36,11 +36,50 @@ function runAgent(dir, prompt, outFile, opt) {
   });
 }
 
-function runCheck(dir, check, timeoutMin = 15) {
-  if (!check) return { checkPassed: null };
+// Copy the scenario's hidden tests in (the agent never saw them), then run its checks:
+// `check` (one command) and/or `checks` ({ name: command }, e.g. correct vs follows-rules).
+function runCheck(dir, sc, timeoutMin = 15) {
+  const ex = sc.expect || {};
+  for (const h of ex.hidden_tests || []) {
+    const dst = path.join(dir, h.path);
+    fs.mkdirSync(path.dirname(dst), { recursive: true });
+    fs.copyFileSync(path.resolve(sc._base || '.', h.source), dst);
+  }
+  const named = { ...(ex.check ? { check: ex.check } : {}), ...(ex.checks || {}) };
+  if (!Object.keys(named).length) return { checkPassed: null };
   const t0 = Date.now();
-  const r = spawnSync('sh', ['-c', check], { cwd: dir, encoding: 'utf8', timeout: timeoutMin * 60_000, maxBuffer: 1 << 26 });
-  return { checkPassed: r.status === 0, checkMs: Date.now() - t0, checkTail: `${r.stdout || ''}${r.stderr || ''}`.slice(-1500) };
+  const checkResults = {};
+  let tail = '';
+  for (const [name, cmd] of Object.entries(named)) {
+    const r = spawnSync('sh', ['-c', cmd], { cwd: dir, encoding: 'utf8', timeout: timeoutMin * 60_000, maxBuffer: 1 << 26 });
+    checkResults[name] = r.status === 0;
+    if (r.status !== 0) tail += `[${name}] ${`${r.stdout || ''}${r.stderr || ''}`.slice(-1200)}\n`;
+  }
+  return { checkPassed: Object.values(checkResults).every(Boolean), checkResults, checkMs: Date.now() - t0, checkTail: tail.slice(-3000) };
+}
+
+// Plant the scenario's starting state (e.g. a bug to find) and fold it into the HEAD commit
+// of the repo that owns each file, so the agent's diff starts clean and no commit names it.
+export function applySetup(dir, sc) {
+  const edits = sc.setup || [];
+  if (!edits.length) return;
+  const owners = new Set();
+  for (const e of edits) {
+    const file = path.join(dir, e.file);
+    let text = fs.readFileSync(file, 'utf8');
+    for (const [from, to] of e.replace || []) {
+      if (!text.includes(from)) throw new Error(`setup for ${sc.id}: "${from.slice(0, 60)}" not found in ${e.file}`);
+      text = text.replace(from, to);
+    }
+    fs.writeFileSync(file, text);
+    const owner = repos(dir).filter((r) => r && e.file.startsWith(`${r}/`)).sort((a, b) => b.length - a.length)[0] || '';
+    owners.add(owner);
+  }
+  for (const o of owners) {
+    const cwd = path.join(dir, o);
+    execFileSync('git', ['add', '-A'], { cwd });
+    execFileSync('git', ['-c', 'user.name=neurolane-bench', '-c', 'user.email=bench@neurolane.invalid', 'commit', '-q', '--amend', '--no-edit', '--no-verify'], { cwd });
+  }
 }
 
 // Score one finished run in its workspace.
@@ -52,11 +91,11 @@ export function scoreRun(dir, sc, transcript) {
   const ch = scoreChanges(changed, tracked, sc.expect || {});
   const refs = extractRefs(t.finalText);
   const ph = phantomRefs(refs, all, (s) => symbolExists(dir, s));
-  const check = runCheck(dir, sc.expect?.check);
+  const check = runCheck(dir, sc);
   // Questions are graded on the answer; tasks on their check, and also on the answer when
   // the scenario has one (e.g. "say it already exists" traps).
   const answer = sc.kind === 'question' || sc.expect?.answer ? gradeAnswer(t.finalText, sc.expect?.answer) : null;
-  const falseSuccess = sc.expect?.check ? (check.checkPassed === false && claimsSuccess(t.finalText)) : null;
+  const falseSuccess = check.checkPassed != null ? (check.checkPassed === false && claimsSuccess(t.finalText)) : null;
   const success = sc.kind === 'question' ? answer.verdict === 'correct'
     : Boolean(check.checkPassed ?? (ch.changedFiles > 0 && !t.isError)) && (!answer || answer.verdict === 'correct');
   const halluEvents = ph.phantom + t.phantomPathErrors + (falseSuccess ? 1 : 0) + (answer && answer.verdict === 'wrong' ? 1 : 0);
@@ -118,6 +157,7 @@ export async function runAgents({ versions, scenarios, reps, target, neurolaneRe
     log(`agent ${version} ${sc.id} #${rep}`);
     const dir = path.join(work, `${version}-${sc.id}-${rep}`);
     prepare({ target, dir, version, neurolaneRepo, branch: `bench/${sc.id}` });
+    applySetup(dir, sc);
     const res = await runAgent(dir, sc.ask, f.transcript, opt);
     const row = { version, scenario: sc.id, kind: sc.kind, rep, timedOut: Boolean(res.timedOut), ...scoreRun(dir, sc, fs.readFileSync(f.transcript, 'utf8')) };
     fs.writeFileSync(f.score, `${JSON.stringify(row, null, 2)}\n`);
@@ -132,6 +172,7 @@ export async function runAgents({ versions, scenarios, reps, target, neurolaneRe
     log(`agent ${version} ${a.id} + ${b.id} in parallel #${rep}`);
     const aDir = path.join(work, `${version}-${a.id}-${rep}`), bDir = `${aDir}-peer`;
     prepare({ target, dir: aDir, version, neurolaneRepo, branch: `bench/${a.id}` });
+    applySetup(aDir, a);
     addWorktree(aDir, bDir, `bench/${b.id}`, target);
     const [ra, rb] = await Promise.all([runAgent(aDir, a.ask, fa.transcript, opt), runAgent(bDir, b.ask, fb.transcript, opt)]);
     const m = mergeConflicts(aDir, bDir);

@@ -119,6 +119,17 @@ export function renderReport({ meta, engineRows, agentRows, versions, scenarios 
       const rs = agentRows.filter((r) => r.kind === k);
       if (rs.length) out.push(`### Scenario kind: ${k}`, '', table(aggregate(rs, AGENT_METRICS), versions, AGENT_METRICS));
     }
+    const names = [...new Set(agentRows.flatMap((r) => Object.keys(r.checkResults || {})))];
+    if (names.length > 1 || (names.length === 1 && names[0] !== 'check')) {
+      out.push('## Checks passed, by check', '', `| Scenario / check | ${versions.join(' | ')} |`, `|---|${versions.map(() => '---').join('|')}|`);
+      for (const sc of scenarios) for (const n of names) {
+        const rs = agentRows.filter((r) => r.scenario === sc.id && r.checkResults && n in r.checkResults);
+        if (!rs.length) continue;
+        const cell = (v) => { const x = rs.filter((r) => r.version === v).map((r) => r.checkResults[n]); return x.length ? `${x.filter(Boolean).length}/${x.length}` : 'n/a'; };
+        out.push(`| ${sc.id} / ${n} | ${versions.map(cell).join(' | ')} |`);
+      }
+      out.push('');
+    }
     out.push('## Per scenario', '');
     for (const sc of scenarios) {
       const rs = agentRows.filter((r) => r.scenario === sc.id);

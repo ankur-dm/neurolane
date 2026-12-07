@@ -9,6 +9,7 @@ import { execFileSync } from 'node:child_process';
 import { parseTranscript, extractRefs, phantomRefs, gradeAnswer, scoreChanges, parseFired, scoreIgnition, fileRecall, claimsSuccess, globToRegex } from './score.mjs';
 import { prepare, changedFiles, NONE } from './workspace.mjs';
 import { runEngine } from './engine.mjs';
+import { applySetup } from './agent.mjs';
 import { aggregate, table, AGENT_METRICS, renderReport } from './report.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -127,6 +128,10 @@ test('prepare installs a version or strips neurolane, and the engine tier scores
   fs.appendFileSync(path.join(ws.dir, 'package.json'), ' ');
   assert.deepEqual(changedFiles(ws.dir), [{ path: 'package.json', status: 'M' }], 'first porcelain line keeps its path');
   execFileSync('git', ['checkout', '-q', '--', 'package.json'], { cwd: ws.dir });
+  applySetup(ws.dir, { id: 'plant', setup: [{ file: 'package.json', replace: [['"neurolane"', '"planted"']] }] });
+  assert.match(fs.readFileSync(path.join(ws.dir, 'package.json'), 'utf8'), /"planted"/);
+  assert.deepEqual(changedFiles(ws.dir), [], 'a planted starting state is part of HEAD, not the agent diff');
+  assert.throws(() => applySetup(ws.dir, { id: 'x', setup: [{ file: 'package.json', replace: [['nope-not-here', 'y']] }] }), /not found/);
   const rows = runEngine({ ws, scenarios: [{ id: 's', kind: 'feature', ask: 'add a flag to the lane peers command', expect: { neurons: ['concept.parallel-lanes'], files: ['brain/engine/peers.mjs'] } }], target, work });
   assert.equal(rows.length, 1);
   assert.ok(rows[0].contextTokens > 0);
