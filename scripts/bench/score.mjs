@@ -1,6 +1,7 @@
 // Scoring for benchmark runs. Pure functions over an agent transcript (Claude Code
 // stream-json), the files it changed and the scenario's ground truth, so they test
 // without an agent. Zero dependencies.
+import path from 'node:path';
 
 // --- globs -------------------------------------------------------------------
 export function globToRegex(g) {
@@ -36,7 +37,7 @@ export function parseTranscript(jsonl) {
   }
   const t = {
     tools: {}, toolCalls: 0, exploreCalls: 0, exploreBeforeFirstEdit: null, brainCalls: 0,
-    filesRead: new Set(), written: [], toolErrors: 0, phantomPathErrors: 0, peakContext: 0, assistantTurns: 0,
+    filesRead: new Set(), readOrder: [], written: [], toolErrors: 0, phantomPathErrors: 0, peakContext: 0, assistantTurns: 0,
     usage: { input: 0, cacheCreate: 0, cacheRead: 0, output: 0 }, cost: null, turns: null,
     durationMs: null, isError: false, finalText: '', hookContextTokens: 0, model: null,
   };
@@ -72,7 +73,9 @@ export function parseTranscript(jsonl) {
         if (isBrain) t.brainCalls++;
         const isRead = READ_TOOLS.has(c.name) || (cmd && !isBrain && SHELL_READ.test(cmd) && !SHELL_WRITE.test(cmd));
         if (isRead) { t.exploreCalls++; if (!edited) explore++; }
-        if (c.name === 'Read' && inp.file_path) t.filesRead.add(inp.file_path);
+        if (c.name === 'Read' && inp.file_path) { if (!t.filesRead.has(inp.file_path)) t.readOrder.push(inp.file_path); t.filesRead.add(inp.file_path); }
+        const catted = cmd && !isBrain && /^\s*(cat|head|tail|sed\s+-n)\b/.test(cmd) ? cmd.match(/[\w./@-]+\.[A-Za-z0-9]{1,6}\b/g) || [] : [];
+        for (const p of catted) if (!t.readOrder.includes(p)) t.readOrder.push(p);
         // What the agent wrote, so a re-score can tell its own new code from invented code.
         if (EDIT_TOOLS.has(c.name) || cmd) t.written.push(String(inp.content || ''), String(inp.new_string || ''), cmd, ...(inp.edits || []).map((x) => String(x.new_string || '')), String(inp.file_path || ''));
         if ((EDIT_TOOLS.has(c.name) || SHELL_WRITE.test(cmd)) && !edited) { edited = true; t.exploreBeforeFirstEdit = explore; }
@@ -110,6 +113,20 @@ export function parseTranscript(jsonl) {
   t.contextTokens = t.usage.input + t.usage.cacheCreate + t.usage.cacheRead;
   delete t.lastText;
   return t;
+}
+
+// Of the files a scenario expects to be touched, the share the agent opened among its first
+// n distinct reads: how directly it found the right code (CodeScaleBench-style retrieval).
+export function firstReadsRecall(readOrder = [], dir = '', expected = [], n = 10) {
+  if (!expected?.length) return null;
+  const base = dir ? path.basename(dir) : '';
+  const rel = (p) => {
+    const i = base ? p.indexOf(`/${base}/`) : -1;
+    return i >= 0 ? p.slice(i + base.length + 2) : p.replace(/^\.\//, '');
+  };
+  const first = readOrder.slice(0, n).map(rel);
+  const hit = expected.filter((g) => first.some((f) => matchesAny(f, [g]) || globToRegex(g).test(f)));
+  return hit.length / expected.length;
 }
 
 // --- references the agent made in its answer -------------------------------------

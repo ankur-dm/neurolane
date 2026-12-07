@@ -7,7 +7,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { NONE, addWorktree, git } from './workspace.mjs';
+import { NONE, FLAT, addWorktree, git } from './workspace.mjs';
 import { approxTokens, parseFired, scoreIgnition, fileRecall } from './score.mjs';
 
 const unsupported = (r) => r.status !== 0 && /unknown (command|subcommand)|usage:|Unknown/i.test(`${r.stderr}${r.stdout}`);
@@ -93,6 +93,8 @@ export function runEngine({ ws, scenarios, target, work }) {
   const rows = [];
   for (const sc of scenarios) {
     if (ws.version === NONE) { rows.push({ version: NONE, scenario: sc.id, kind: sc.kind, contextTokens: 0, neuronsFired: 0 }); continue; }
+    // flat-docs loads the same document every prompt: its context is the whole CLAUDE.md.
+    if (ws.version === FLAT) { rows.push({ version: FLAT, scenario: sc.id, kind: sc.kind, contextTokens: approxTokens(fs.readFileSync(path.join(ws.dir, 'CLAUDE.md'), 'utf8')), neuronsFired: 0 }); continue; }
     reset(ws.dir);
     const row = { version: ws.version, scenario: sc.id, kind: sc.kind, ...promptHook(ws.dir, sc) };
     reset(ws.dir);

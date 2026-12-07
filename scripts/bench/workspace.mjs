@@ -6,8 +6,16 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
+import { parseFrontmatter } from '../../brain/engine/yaml.mjs';
 
 export const NONE = 'none';
+// Same knowledge as the brain, without neurolane: every neuron's summary, current state and
+// code paths written into one always-loaded CLAUDE.md. Separates content from delivery.
+export const FLAT = 'flat-docs';
+// A neurolane version with its Claude hooks removed (CLI and protocol only): "v0.4.1+nohooks".
+export const NOHOOKS = '+nohooks';
+export const isRef = (v) => v !== NONE && v !== FLAT;
+export const refOf = (v) => v.replace(NOHOOKS, '');
 const ENGINE_PARTS = ['brain/neurolane.mjs', 'brain/engine', 'brain/setup', 'brain/git-hooks', 'brain/README.md'];
 const BEGIN = '<!-- neurolane:begin';
 const END = '<!-- neurolane:end -->';
@@ -108,16 +116,32 @@ function stripInstructions(dir) {
 
 // A clean copy of target at dir with `version` installed, committed on branch `branch`
 // so the agent's own changes are exactly the working-tree diff.
-export function prepare({ target, dir, version, neurolaneRepo, branch = 'bench/run' }) {
+// overlay: a folder whose files are copied over the workspace before install (extra or
+// edited neurons, an ecosystem) for every arm that gets the brain's knowledge.
+export function prepare({ target, dir, version, neurolaneRepo, branch = 'bench/run', overlay }) {
   fs.rmSync(dir, { recursive: true, force: true });
   fs.mkdirSync(path.dirname(dir), { recursive: true });
   git(path.dirname(dir), ['clone', '-q', '--shared', path.resolve(target), dir]);
   git(dir, ['checkout', '-q', '-B', branch]);
   populateSubmodules(target, dir);
+  if (overlay && version !== NONE) copyTree(overlay, dir);
   let installed = NONE;
   if (version === NONE) stripNeurolane(dir);
-  else installed = installVersion(dir, neurolaneRepo, version);
+  else if (version === FLAT) { installed = flattenBrain(dir); }
+  else {
+    installed = installVersion(dir, neurolaneRepo, refOf(version));
+    if (version.endsWith(NOHOOKS)) { removeHooks(dir); installed += NOHOOKS; }
+  }
+  // Arms without neurolane get none anywhere: a submodule's own brain goes too.
+  if (version === NONE || version === FLAT) for (const r of repos(dir).filter(Boolean)) if (fs.existsSync(path.join(dir, r, 'brain', 'neurolane.mjs'))) stripNeurolane(path.join(dir, r));
   ignoreState(dir);
+  // Commit in each submodule first (overlay files or a stripped brain), then the top repo.
+  for (const r of repos(dir).filter(Boolean)) {
+    const cwd = path.join(dir, r);
+    if (!tryGit(cwd, ['status', '--porcelain'])) continue;
+    git(cwd, [...ID, 'add', '-A']);
+    git(cwd, [...ID, 'commit', '-q', '--no-verify', '-m', `bench: neurolane ${version}`]);
+  }
   git(dir, [...ID, 'add', '-A']);
   git(dir, [...ID, 'commit', '-q', '--allow-empty', '--no-verify', '-m', `bench: neurolane ${version}`]);
   return { dir, version, installed, branch };
@@ -130,6 +154,100 @@ export function addWorktree(base, dir, branch, target) {
   git(base, ['worktree', 'add', '-q', '-b', branch, dir]);
   populateSubmodules(target, dir);
   return { dir, branch };
+}
+
+function copyTree(from, to) {
+  for (const e of fs.readdirSync(from, { withFileTypes: true })) {
+    const a = path.join(from, e.name), b = path.join(to, e.name);
+    if (e.isDirectory()) { fs.mkdirSync(b, { recursive: true }); copyTree(a, b); } else fs.copyFileSync(a, b);
+  }
+}
+
+function removeHooks(dir) {
+  const settings = path.join(dir, '.claude', 'settings.json');
+  if (!fs.existsSync(settings)) return;
+  const cur = JSON.parse(fs.readFileSync(settings, 'utf8'));
+  delete cur.hooks;
+  fs.writeFileSync(settings, `${JSON.stringify(cur, null, 2)}\n`);
+}
+
+// The brain's knowledge as one flat document: live neurons, grouped by kind.
+export function flatDoc(brainDir) {
+  const nodes = path.join(brainDir, 'nodes');
+  const rows = [];
+  for (const f of fs.readdirSync(nodes).filter((x) => x.endsWith('.md')).sort()) {
+    let data;
+    try { ({ data } = parseFrontmatter(fs.readFileSync(path.join(nodes, f), 'utf8'))); } catch { continue; }
+    if (!data?.id || ['obsolete', 'archived'].includes(data.lifecycle)) continue;
+    rows.push(data);
+  }
+  const kinds = [...new Set(rows.map((r) => r.kind || 'other'))];
+  const out = ['# Project knowledge', '', 'What this system is made of, the rules it follows and where each part lives. Read the entries that relate to your task before searching the code.', ''];
+  for (const k of kinds) {
+    out.push(`## ${k}`, '');
+    for (const r of rows.filter((x) => (x.kind || 'other') === k)) {
+      const paths = [...(r.receptors?.paths || []), ...(r.refs || []).filter((x) => typeof x === 'string')];
+      out.push(`### ${r.id}: ${r.title || ''}`.trim(), '', String(r.summary || '').trim());
+      if (r.on_fire) out.push('', `Now: ${String(r.on_fire).trim()}`);
+      if (paths.length) out.push('', `Code: ${paths.join(', ')}`);
+      out.push('');
+    }
+  }
+  return { text: out.join('\n'), neurons: rows.length };
+}
+
+// FLAT arm: write the flat document into CLAUDE.md, then remove neurolane itself.
+function flattenBrain(dir) {
+  const brain = path.join(dir, 'brain');
+  if (!fs.existsSync(path.join(brain, 'nodes'))) throw new Error(`${dir} has no brain/nodes to flatten for ${FLAT}`);
+  const { text, neurons } = flatDoc(brain);
+  stripNeurolane(dir);
+  const p = path.join(dir, 'CLAUDE.md');
+  const cur = fs.existsSync(p) ? fs.readFileSync(p, 'utf8').trim() : '';
+  fs.writeFileSync(p, `${cur ? `${cur}\n\n` : ''}${text}\n`);
+  return `${FLAT} (${neurons} neurons)`;
+}
+
+// The agent's changes in every repo of a workspace as patches (repo path -> patch text),
+// to replay one session's work on top of another's. Skips neurolane's own state.
+export function diffPatches(dir) {
+  const out = {};
+  for (const r of repos(dir)) {
+    const cwd = path.join(dir, r);
+    git(cwd, ['add', '-A', '--', '.', ':(exclude)brain', ':(exclude).claude', ':(exclude)CLAUDE.md']);
+    const p = tryGit(cwd, ['diff', '--cached', '--binary', 'HEAD', '--', '.', ':(exclude)brain', ':(exclude).claude', ':(exclude)CLAUDE.md']);
+    git(cwd, ['reset', '-q']);
+    if (p) out[r] = `${p}\n`;
+  }
+  return out;
+}
+
+// Apply patches from diffPatches; false when any repo's patch doesn't apply (a textual conflict).
+export function applyPatches(dir, patches) {
+  let ok = true;
+  for (const [r, p] of Object.entries(patches)) {
+    const res = spawnSync('git', ['apply', '--3way', '--whitespace=nowarn', '-'], { cwd: path.join(dir, r), input: p, encoding: 'utf8' });
+    if (res.status !== 0) ok = false;
+  }
+  for (const r of repos(dir)) tryGit(path.join(dir, r), ['reset', '-q']);
+  return ok;
+}
+
+// Commit everything in every repo (between chain steps), so each step starts clean.
+export function commitAll(dir, message) {
+  for (const r of [...repos(dir)].reverse()) {
+    const cwd = path.join(dir, r);
+    git(cwd, [...ID, 'add', '-A']);
+    tryGit(cwd, [...ID, 'commit', '-q', '--allow-empty', '--no-verify', '-m', message]);
+  }
+}
+
+// HEAD of every repo in a workspace, and a soft reset back to it: after a chain of
+// committed steps the working-tree diff is again everything the agents changed.
+export const heads = (dir) => Object.fromEntries(repos(dir).map((r) => [r, git(path.join(dir, r), ['rev-parse', 'HEAD'])]));
+export function softReset(dir, base) {
+  for (const [r, sha] of Object.entries(base)) if (fs.existsSync(path.join(dir, r, '.git'))) git(path.join(dir, r), ['reset', '-q', '--soft', sha]);
+  for (const r of repos(dir)) tryGit(path.join(dir, r), ['reset', '-q']);
 }
 
 function ignoreState(dir) {

@@ -39,6 +39,7 @@ export const AGENT_METRICS = [
   ['exploreCalls', 'Exploration calls (read/search)', 'num', 'down'],
   ['exploreBeforeFirstEdit', 'Exploration before first edit', 'num', 'down'],
   ['filesRead', 'Files read', 'num', 'down'],
+  ['firstReadsRecall', 'Expected files among the first 10 reads', 'pct', 'up'],
   ['created', 'New files', 'num', null],
   ['sprawl', 'Duplicate/copy files (sprawl)', 'num', 'down'],
   ['inScopeRate', 'Changes in the expected files', 'pct', 'up'],
@@ -46,6 +47,8 @@ export const AGENT_METRICS = [
   ['brainUpdated', 'Brain updated with the code', 'bool', 'up'],
   ['mergeConflicts', 'Merge conflicts (parallel)', 'num', 'down'],
   ['duplicateNewFiles', 'Same new file in both sessions', 'num', 'down'],
+  ['mergedPassed', 'Merged branches pass (parallel)', 'bool', 'up'],
+  ['semanticConflict', 'Each branch passes, merged fails', 'bool', 'down'],
   ['brainCalls', 'neurolane commands run', 'num', null],
   ['toolsAvailable', 'Tools available at start (should match)', 'num', null],
 ];
@@ -98,6 +101,29 @@ function headline(agg, versions) {
     .map(([k, kind, better, label]) => `- ${label}: ${fmt(agg[b][k], kind)} with ${b}, ${fmt(agg[l][k], kind)} with ${l}${delta(agg[l][k], agg[b][k], kind, better)}`);
 }
 
+// Per scenario, against the baseline (first version): rescued = the baseline mostly fails and
+// this version mostly passes; harmed = the reverse. Cost per success = total cost / passes.
+export function rescueHarm(agentRows, versions) {
+  const [base, ...rest] = versions;
+  const ids = [...new Set(agentRows.map((r) => r.scenario))];
+  const rateOf = (v, id) => rate(agentRows.filter((r) => r.version === v && r.scenario === id).map((r) => r.success));
+  const out = {};
+  for (const v of versions) {
+    const rs = agentRows.filter((r) => r.version === v);
+    const wins = rs.filter((r) => r.success).length;
+    const cost = rs.reduce((a, r) => a + (r.costUsd || 0), 0);
+    out[v] = { costPerSuccess: wins ? cost / wins : null, rescued: [], harmed: [] };
+    if (v === base) continue;
+    for (const id of ids) {
+      const b = rateOf(base, id), x = rateOf(v, id);
+      if (b == null || x == null) continue;
+      if (b < 0.5 && x >= 0.5) out[v].rescued.push(id);
+      if (b >= 0.5 && x < 0.5) out[v].harmed.push(id);
+    }
+  }
+  return { base, rest, out };
+}
+
 export function renderReport({ meta, engineRows, agentRows, versions, scenarios }) {
   const out = [`# neurolane benchmark: ${meta.target}`, '', `Run ${meta.started} on ${meta.host}. Versions: ${versions.join(', ')}. ${scenarios.length} scenarios${agentRows.length ? `, ${meta.reps} repeat(s) per agent run, agent ${meta.agent}` : ''}.`, '', 'The first version is the baseline: arrows show better (▲) or worse (▼) than it. n/a means the version lacks the feature or the scenario has no ground truth for it.', ''];
   const aAgg = aggregate(agentRows, AGENT_METRICS);
@@ -114,6 +140,10 @@ export function renderReport({ meta, engineRows, agentRows, versions, scenarios 
   }
   if (agentRows.length) {
     out.push('## Agent tier (all scenarios)', '', table(aAgg, versions, AGENT_METRICS));
+    const rh = rescueHarm(agentRows, versions.filter((v) => aAgg[v]));
+    out.push('## Rescued and harmed scenarios', '', `Against ${rh.base}: rescued = ${rh.base} passes under half its runs and this version at least half; harmed = the reverse.`, '',
+      '| Version | Cost per passing run | Rescued | Harmed |', '|---|---|---|---|',
+      ...Object.entries(rh.out).map(([v, o]) => `| ${v} | ${fmt(o.costPerSuccess, 'usd')} | ${v === rh.base ? '(baseline)' : `${o.rescued.length}${o.rescued.length ? `: ${o.rescued.join(', ')}` : ''}`} | ${v === rh.base ? '' : `${o.harmed.length}${o.harmed.length ? `: ${o.harmed.join(', ')}` : ''}`} |`), '');
     const kinds = [...new Set(scenarios.map((s) => s.kind))];
     for (const k of kinds) {
       const rs = agentRows.filter((r) => r.kind === k);

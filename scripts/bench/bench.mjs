@@ -4,6 +4,9 @@
 //   node scripts/bench/bench.mjs engine --target <repo> --scenarios <file.json> [--versions none,v0.1.0,v0.4.1]
 //   node scripts/bench/bench.mjs agent  --target <repo> --scenarios <file.json> [--versions ...] [--reps 3]
 //        [--only id,id] [--model M] [--max-turns 80] [--timeout-min 30] [--agent-cmd "..."] [--keep]
+//        [--overlay <dir>]   (or "brain_overlay" in the scenarios file: files copied over the brain)
+//   Versions: neurolane tags or refs, "none", "flat-docs" (the brain's facts in one CLAUDE.md, no
+//   neurolane) and "<ref>+nohooks" (CLI and protocol, no Claude hooks).
 //   node scripts/bench/bench.mjs rescore --target <repo> --scenarios <file.json> --out <dir>   (after a scoring fix)
 //   node scripts/bench/bench.mjs report --out <dir>
 //
@@ -13,7 +16,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { prepare, NONE, git } from './workspace.mjs';
+import { prepare, NONE, FLAT, isRef, refOf, git } from './workspace.mjs';
 import { runEngine } from './engine.mjs';
 import { runAgents, rescoreRuns } from './agent.mjs';
 import { renderReport, toCsv, aggregate, ENGINE_METRICS, AGENT_METRICS } from './report.mjs';
@@ -38,6 +41,7 @@ export function loadScenarios(file, only) {
   if (!Array.isArray(list) || !list.length) throw new Error(`${file} has no scenarios`);
   const ids = new Set();
   for (const s of list) {
+    if (!s.ask && Array.isArray(s.steps) && s.steps.length) s.ask = s.steps[0].ask; // a chain is probed by its first step
     if (!s.id || !s.ask) throw new Error(`Every scenario needs an id and an ask: ${JSON.stringify(s).slice(0, 120)}`);
     if (ids.has(s.id)) throw new Error(`Duplicate scenario id ${s.id}`);
     ids.add(s.id);
@@ -56,12 +60,15 @@ function setup(flags) {
       : fail('--target <repo> is required (or "target" in the scenarios file, relative to it)');
   if (!fs.existsSync(path.join(target, '.git'))) fail(`${target} is not a git repo`);
   const versions = String(flags.versions || (doc.versions || DEFAULT_VERSIONS).join(',')).split(',').map((s) => s.trim()).filter(Boolean);
-  for (const v of versions) if (v !== NONE) { try { git(ROOT, ['rev-parse', '--verify', '-q', `${v}^{commit}`]); } catch { fail(`Unknown neurolane ref ${v}. Run git fetch --tags in ${ROOT}.`); } }
+  for (const v of versions) if (isRef(v)) { try { git(ROOT, ['rev-parse', '--verify', '-q', `${refOf(v)}^{commit}`]); } catch { fail(`Unknown neurolane ref ${v}. Run git fetch --tags in ${ROOT}.`); } }
+  const ov = flags.overlay || (doc.brain_overlay ? path.resolve(path.dirname(path.resolve(scenFile)), doc.brain_overlay) : null);
+  const overlay = ov ? path.resolve(ov) : null;
+  if (overlay && !fs.existsSync(overlay)) fail(`Brain overlay ${overlay} not found`);
   const out = path.resolve(flags.out || path.join('bench-results', path.basename(target)));
   const work = path.resolve(flags.work || path.join(os.tmpdir(), `neurolane-bench-${path.basename(target)}`));
   fs.mkdirSync(out, { recursive: true });
   fs.mkdirSync(work, { recursive: true });
-  return { target, scenarios, versions, out, work, doc };
+  return { target, scenarios, versions, out, work, doc, overlay };
 }
 
 // Every scored agent run so far (runs/<version>/<scenario>/<rep>.json), so partial and
@@ -101,7 +108,7 @@ async function main() {
   if (cmd === 'report') { console.log(report(path.resolve(flags.out || fail('--out <dir> is required')))); return; }
   if (cmd !== 'engine' && cmd !== 'agent' && cmd !== 'rescore') fail(`Unknown command ${cmd}. Use engine, agent, rescore or report.`);
 
-  const { target, scenarios, versions, out, work, doc } = setup(flags);
+  const { target, scenarios, versions, out, work, doc, overlay } = setup(flags);
   if (cmd === 'rescore') {
     log(`rescored ${rescoreRuns({ out, scenarios, target })} runs`);
     writeAll(out, 'agent', collectRuns(out));
@@ -111,13 +118,13 @@ async function main() {
   const metaFile = path.join(out, 'meta.json');
   const prev = fs.existsSync(metaFile) ? JSON.parse(fs.readFileSync(metaFile, 'utf8')) : {};
   const meta = { ...prev, target: path.basename(target), host: os.hostname(), started: new Date().toISOString(), versions: [...new Set([...(prev.versions || []), ...versions])],
-    scenarios: [...(prev.scenarios || []).filter((p) => !scenarios.some((s) => s.id === p.id)), ...scenarios.map(({ id, kind, ask }) => ({ id, kind, ask }))], installed: prev.installed || {} };
+    scenarios: [...(prev.scenarios || []).filter((p) => !scenarios.some((s) => s.id === p.id)), ...scenarios.map(({ id, kind, ask }) => ({ id, kind, ask }))], installed: prev.installed || {}, overlay: overlay ? path.basename(overlay) : null };
 
   if (cmd === 'engine') {
     const rows = [];
     for (const v of versions) {
       log(`engine ${v}`);
-      const ws = prepare({ target, dir: path.join(work, `engine-${v}`), version: v, neurolaneRepo: ROOT, branch: 'bench/engine' });
+      const ws = prepare({ target, dir: path.join(work, `engine-${v}`), version: v, neurolaneRepo: ROOT, branch: 'bench/engine', overlay });
       meta.installed[v] = ws.installed;
       rows.push(...runEngine({ ws, scenarios, target, work }));
       if (!flags.keep) fs.rmSync(ws.dir, { recursive: true, force: true });
@@ -134,7 +141,7 @@ async function main() {
     const reps = Number(flags.reps || doc.agent?.reps || 3);
     meta.reps = reps;
     meta.agent = opt.agentCmd ? opt.agentCmd.split(' ')[0] : `claude${opt.model ? ` (${opt.model})` : ''}`;
-    await runAgents({ versions, scenarios, reps, target, neurolaneRepo: ROOT, out, work, opt, log });
+    await runAgents({ versions, scenarios, reps, target, neurolaneRepo: ROOT, out, work, opt, log, overlay });
     writeAll(out, 'agent', collectRuns(out));
   }
   fs.writeFileSync(metaFile, `${JSON.stringify(meta, null, 2)}\n`);
