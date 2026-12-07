@@ -266,3 +266,18 @@ test('first reads recall and rescue/harm', () => {
   assert.equal(rh.out.v1.costPerSuccess, 4);
   assert.equal(rh.out.none.costPerSuccess, 2);
 });
+
+test('rescore recomputes firstReadsRecall from the transcript', async () => {
+  const { rescoreRuns } = await import('./agent.mjs');
+  const out = tmp();
+  const { target } = fakeRepo();
+  const d = path.join(out, 'runs', 'none', 's');
+  fs.mkdirSync(d, { recursive: true });
+  fs.writeFileSync(path.join(d, '1.json'), JSON.stringify({ version: 'none', scenario: 's', rep: 1, checkPassed: true, firstReadsRecall: 0 }));
+  fs.writeFileSync(path.join(d, '1.jsonl'), [
+    ev({ type: 'assistant', message: { id: 'a1', usage: { input_tokens: 10 }, content: [{ type: 'tool_use', id: 't', name: 'Read', input: { file_path: '/tmp/w/none-s-1/src/calc.js' } }] } }),
+    ev({ type: 'result', result: 'done', total_cost_usd: 0.1, num_turns: 1 }),
+  ].join('\n'));
+  rescoreRuns({ out, scenarios: [{ id: 's', kind: 'feature', ask: 'x', expect: { files: ['src/calc.js'] } }], target });
+  assert.equal(JSON.parse(fs.readFileSync(path.join(d, '1.json'), 'utf8')).firstReadsRecall, 1);
+});

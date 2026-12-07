@@ -298,6 +298,8 @@ export function rescoreRuns({ out, scenarios, target }) {
         toolCalls: t.toolCalls, exploreCalls: t.exploreCalls, exploreBeforeFirstEdit: t.exploreBeforeFirstEdit, filesRead: t.filesRead,
         brainCalls: t.brainCalls, toolErrors: t.toolErrors, agentError: t.isError, tools: t.tools,
         toolsAvailable: t.toolsAvailable ?? null, resultEvents: t.results || 0, rescored: true,
+        // The workspace was named <version>-<scenario>-<rep>; only its basename is needed.
+        firstReadsRecall: firstReadsRecall(t.readOrder, `${v}-${id}-${f.replace(/\.json$/, '')}`, sc.expect?.files),
       });
       fs.writeFileSync(path.join(dir, f), `${JSON.stringify(old, null, 2)}\n`);
       n++;
