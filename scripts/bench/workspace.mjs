@@ -118,12 +118,23 @@ function stripInstructions(dir) {
 // so the agent's own changes are exactly the working-tree diff.
 // overlay: a folder whose files are copied over the workspace before install (extra or
 // edited neurons, an ecosystem) for every arm that gets the brain's knowledge.
+// Keep only the commit under test: a clone also brings the target's other and newer branches,
+// where an agent can read decisions and fixes made after the snapshot.
+export function onlyThisCommit(repo) {
+  const cur = tryGit(repo, ['symbolic-ref', '-q', 'HEAD']);
+  for (const r of (tryGit(repo, ['remote']) || '').split('\n').filter(Boolean)) git(repo, ['remote', 'remove', r]);
+  for (const ref of git(repo, ['for-each-ref', '--format=%(refname)']).split('\n').filter((x) => x && x !== cur)) git(repo, ['update-ref', '-d', ref]);
+  git(repo, ['reflog', 'expire', '--expire=now', '--all']);
+  for (const f of ['FETCH_HEAD', 'ORIG_HEAD']) fs.rmSync(path.join(repo, '.git', f), { force: true });
+}
+
 export function prepare({ target, dir, version, neurolaneRepo, branch = 'bench/run', overlay }) {
   fs.rmSync(dir, { recursive: true, force: true });
   fs.mkdirSync(path.dirname(dir), { recursive: true });
   git(path.dirname(dir), ['clone', '-q', '--shared', path.resolve(target), dir]);
   git(dir, ['checkout', '-q', '-B', branch]);
   populateSubmodules(target, dir);
+  for (const r of repos(dir)) onlyThisCommit(path.join(dir, r));
   if (overlay && version !== NONE) copyTree(overlay, dir);
   let installed = NONE;
   if (version === NONE) stripNeurolane(dir);

@@ -304,3 +304,18 @@ test('notes shown as one line count as fired, with their code', async () => {
   const { parseFired } = await import('./score.mjs');
   assert.deepEqual(parseFired('- be.a (impl-be) 1.00 matched "x"\n    A\n    code: src/a/**\n- be.b (impl-be): Does b. [src/b.js, src/c/**]\n- concept.r (concept): A rule.'), { ids: ['be.a', 'be.b', 'concept.r'], code: ['src/a/**', 'src/b.js', 'src/c/**'] });
 });
+
+test('a workspace holds only the snapshot: no newer branches, tags, remotes or reflog', async () => {
+  const { prepare } = await import('./workspace.mjs');
+  const { work, target } = fakeRepo();
+  const g = (cwd, ...a) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', ...a], { cwd, encoding: 'utf8' }).trim();
+  const snap = g(target, 'rev-parse', 'HEAD'), home = g(target, 'branch', '--show-current');
+  g(target, 'checkout', '-qb', 'later'); fs.writeFileSync(path.join(target, 'DECISION.md'), 'decided later'); g(target, 'add', '-A'); g(target, 'commit', '-qm', 'later decision'); g(target, 'tag', 'v9'); g(target, 'checkout', '-q', home);
+  const dir = path.join(work, 'snap');
+  prepare({ target, dir, version: NONE, neurolaneRepo: ROOT, branch: 'bench/x' });
+  assert.deepEqual(g(dir, 'for-each-ref', '--format=%(refname)').split('\n'), ['refs/heads/bench/x']);
+  assert.equal(g(dir, 'remote'), '');
+  assert.doesNotMatch(g(dir, 'log', '--all', '--format=%s'), /later decision/);
+  assert.equal(g(dir, 'merge-base', 'HEAD', snap), snap);
+  fs.rmSync(work, { recursive: true, force: true });
+});
