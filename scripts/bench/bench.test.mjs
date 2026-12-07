@@ -253,6 +253,9 @@ test('patches replay one workspace\'s work in another', () => {
 test('first reads recall and rescue/harm', () => {
   assert.equal(firstReadsRecall(['/tmp/w/none-s-1/src/a.js', '/tmp/w/none-s-1/docs/x.md'], '/private/tmp/w/none-s-1', ['src/a.js', 'src/b.js']), 0.5);
   assert.equal(firstReadsRecall([], '', []), null);
+  assert.equal(firstReadsRecall(['controller/FdController.java', 'src/main/java/x/model/Fd.java'], '/w/none-s-1', ['be/src/main/java/x/controller/FdController.java', 'be/src/main/java/x/model/Fd.java', 'be/src/test/**']), 2 / 3, 'relative reads after cd match the end of an expected path');
+  const t = parseTranscript([JSON.stringify({ type: 'assistant', message: { id: 'r', usage: {}, content: [{ type: 'tool_use', id: 'b', name: 'Bash', input: { command: 'cd be; ls; cat src/a/B.java | head -80; grep -n x c.java; sed -n 1,20p src/a/C.java' } }] } })].join('\n'));
+  assert.deepEqual(t.readOrder, ['src/a/B.java', 'src/a/C.java']);
   const rows = [
     { version: 'none', scenario: 'a', success: false, costUsd: 1 }, { version: 'none', scenario: 'b', success: true, costUsd: 1 },
     { version: 'v1', scenario: 'a', success: true, costUsd: 1 }, { version: 'v1', scenario: 'b', success: false, costUsd: 3 },

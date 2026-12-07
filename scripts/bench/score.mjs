@@ -74,8 +74,11 @@ export function parseTranscript(jsonl) {
         const isRead = READ_TOOLS.has(c.name) || (cmd && !isBrain && SHELL_READ.test(cmd) && !SHELL_WRITE.test(cmd));
         if (isRead) { t.exploreCalls++; if (!edited) explore++; }
         if (c.name === 'Read' && inp.file_path) { if (!t.filesRead.has(inp.file_path)) t.readOrder.push(inp.file_path); t.filesRead.add(inp.file_path); }
-        const catted = cmd && !isBrain && /^\s*(cat|head|tail|sed\s+-n)\b/.test(cmd) ? cmd.match(/[\w./@-]+\.[A-Za-z0-9]{1,6}\b/g) || [] : [];
-        for (const p of catted) if (!t.readOrder.includes(p)) t.readOrder.push(p);
+        // Files a shell command reads: any cat/head/tail/sed -n part of a chain (after cd, ls, ;, &&, |).
+        if (cmd && !isBrain) for (const part of cmd.split(/;|&&|\|\|/)) {
+          if (!/^\s*(cat|head|tail|sed\s+-n|less|bat)\b/.test(part)) continue;
+          for (const p of part.match(/[\w./@-]+\.[A-Za-z0-9]{1,6}\b/g) || []) if (!/^\d+(,\d+)?p?$/.test(p) && !t.readOrder.includes(p)) t.readOrder.push(p);
+        }
         // What the agent wrote, so a re-score can tell its own new code from invented code.
         if (EDIT_TOOLS.has(c.name) || cmd) t.written.push(String(inp.content || ''), String(inp.new_string || ''), cmd, ...(inp.edits || []).map((x) => String(x.new_string || '')), String(inp.file_path || ''));
         if ((EDIT_TOOLS.has(c.name) || SHELL_WRITE.test(cmd)) && !edited) { edited = true; t.exploreBeforeFirstEdit = explore; }
@@ -125,7 +128,10 @@ export function firstReadsRecall(readOrder = [], dir = '', expected = [], n = 10
     return i >= 0 ? p.slice(i + base.length + 2) : p.replace(/^\.\//, '');
   };
   const first = readOrder.slice(0, n).map(rel);
-  const hit = expected.filter((g) => first.some((f) => matchesAny(f, [g]) || globToRegex(g).test(f)));
+  // Agents often cd into a subfolder and read relative paths: a read also matches an expected
+  // glob when it equals one of the glob's trailing parts (at least two path segments).
+  const tails = (g) => { const parts = g.split('/'); return parts.map((_, i) => parts.slice(i).join('/')).filter((x) => x.split('/').length >= 2 && !/^\*\*/.test(x)); };
+  const hit = expected.filter((g) => first.some((f) => matchesAny(f, [g]) || globToRegex(g).test(f) || tails(g).some((x) => globToRegex(x).test(f))));
   return hit.length / expected.length;
 }
 
