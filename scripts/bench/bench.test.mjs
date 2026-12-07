@@ -284,3 +284,18 @@ test('rescore recomputes firstReadsRecall from the transcript', async () => {
   rescoreRuns({ out, scenarios: [{ id: 's', kind: 'feature', ask: 'x', expect: { files: ['src/calc.js'] } }], target });
   assert.equal(JSON.parse(fs.readFileSync(path.join(d, '1.json'), 'utf8')).firstReadsRecall, 1);
 });
+
+test('a guard the setup hides comes back for the checks from the target', async () => {
+  const { work, target, agentCmd } = fakeRepo();
+  fs.mkdirSync(path.join(target, 'test'), { recursive: true });
+  fs.writeFileSync(path.join(target, 'test', 'guard.sh'), 'exit 0\n');
+  execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', 'add', '-A'], { cwd: target });
+  execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'guard'], { cwd: target });
+  const sc = { id: 'hide', kind: 'feature', ask: 'write src/x.txt as y', _base: work,
+    setup: [{ file: 'test/guard.sh', delete: true }],
+    expect: { hidden_tests: [{ path: 'test/guard.sh', from_target: true }], checks: { rules: 'sh test/guard.sh' } } };
+  const out = path.join(work, 'out');
+  const [row] = await runAgents({ versions: [NONE], scenarios: [sc], reps: 1, target, neurolaneRepo: ROOT, out, work: path.join(work, 'w'), opt: { agentCmd, timeoutMin: 1 }, log: () => {} });
+  assert.equal(row.checkResults.rules, true);
+  fs.rmSync(work, { recursive: true, force: true });
+});

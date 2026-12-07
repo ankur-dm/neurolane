@@ -46,7 +46,10 @@ function runCheck(dir, sc, { timeoutMin = 15, target, prefix = '', keepHidden = 
   for (const h of ex.hidden_tests || []) {
     const dst = path.join(dir, h.path);
     fs.mkdirSync(path.dirname(dst), { recursive: true });
-    fs.copyFileSync(path.resolve(sc._base || '.', h.source), dst);
+    // from_target: put back a file the scenario's setup deleted (e.g. a guard test kept from the
+    // agent), copied from the target repo's own checkout.
+    const src = h.from_target ? path.join(path.resolve(target || '.'), h.source || h.path) : path.resolve(sc._base || '.', h.source);
+    fs.copyFileSync(src, dst);
     placed.push(dst);
   }
   const named = { ...(ex.check ? { check: ex.check } : {}), ...(ex.checks || {}) };
