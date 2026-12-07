@@ -82,7 +82,8 @@ function ecoDrift(dir, sc) {
   const want = sc.expect?.eco_finds;
   if (!want || !want.length) return {};
   const r = cli(dir, ['eco', 'join', ...(sc.eco_args || [])]);
-  if (unsupported(r) || /Unknown command/i.test(r.stderr)) return { ecoFound: null };
+  // No eco verb before v0.4, or a target with no brain/ecosystem: nothing to judge.
+  if (r.status !== 0 && (unsupported(r) || /Unknown command|No ecosystem/i.test(`${r.stderr}${r.stdout}`))) return { ecoFound: null };
   const out = `${r.stdout}${r.stderr}`;
   const found = want.filter((w) => out.toLowerCase().includes(String(w).toLowerCase()));
   return { ecoFound: found.length / want.length, ecoTokens: approxTokens(r.stdout) };
