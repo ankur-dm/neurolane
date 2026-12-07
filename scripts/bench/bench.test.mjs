@@ -218,6 +218,9 @@ test('chain: steps share one workspace, step checks run in between, changes scor
   assert.equal(row.success, true);
   assert.equal(row.created, 2, 'both steps\' new files count against the chain\'s start');
   assert.equal(row.costUsd, 0.5, 'cost adds up over the steps\' sessions');
+  const { rescoreRuns } = await import('./agent.mjs');
+  rescoreRuns({ out, scenarios: [sc], target });
+  assert.equal(JSON.parse(fs.readFileSync(path.join(out, 'runs', NONE, 'ch', '1.json'), 'utf8')).costUsd, 0.5, 'rescore keeps a chain\'s summed cost');
   assert.equal(row.firstReadsRecall, 0.5);
   assert.ok(fs.existsSync(path.join(out, 'runs', NONE, 'ch', '1.step2.jsonl')));
   fs.rmSync(work, { recursive: true, force: true });

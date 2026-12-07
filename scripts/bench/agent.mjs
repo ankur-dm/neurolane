@@ -306,7 +306,8 @@ export function rescoreRuns({ out, scenarios, target }) {
         refsTotal: ph.total, refsPhantom: ph.phantom, phantomRate: ph.total ? ph.phantom / ph.total : 0, phantomRefs: [...ph.phantomPaths, ...ph.phantomSymbols].slice(0, 12),
         phantomPathErrors: t.phantomPathErrors, hallucinationEvents: ph.phantom + t.phantomPathErrors + (falseSuccess ? 1 : 0) + (answer && answer.verdict === 'wrong' ? 1 : 0),
         tokensIn: t.contextTokens, tokensOut: t.usage.output, cacheRead: t.usage.cacheRead, peakContext: t.peakContext,
-        costUsd: t.cost, turns: t.turns ?? t.assistantTurns, durationMs: t.durationMs,
+        // A chain's transcript holds one session per step: keep the cost and time it summed.
+        costUsd: old.steps ? old.costUsd : t.cost, turns: t.turns ?? t.assistantTurns, durationMs: old.steps ? old.durationMs : t.durationMs,
         toolCalls: t.toolCalls, exploreCalls: t.exploreCalls, exploreBeforeFirstEdit: t.exploreBeforeFirstEdit, filesRead: t.filesRead,
         brainCalls: t.brainCalls, toolErrors: t.toolErrors, agentError: t.isError, tools: t.tools,
         toolsAvailable: t.toolsAvailable ?? null, resultEvents: t.results || 0, rescored: true,
