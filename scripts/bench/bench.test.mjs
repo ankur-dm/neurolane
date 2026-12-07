@@ -299,3 +299,8 @@ test('a guard the setup hides comes back for the checks from the target', async 
   assert.equal(row.checkResults.rules, true);
   fs.rmSync(work, { recursive: true, force: true });
 });
+
+test('notes shown as one line count as fired, with their code', async () => {
+  const { parseFired } = await import('./score.mjs');
+  assert.deepEqual(parseFired('- be.a (impl-be) 1.00 matched "x"\n    A\n    code: src/a/**\n- be.b (impl-be): Does b. [src/b.js, src/c/**]\n- concept.r (concept): A rule.'), { ids: ['be.a', 'be.b', 'concept.r'], code: ['src/a/**', 'src/b.js', 'src/c/**'] });
+});

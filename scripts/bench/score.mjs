@@ -226,8 +226,11 @@ export function scoreChanges(changed, tracked, expect = {}) {
 export function parseFired(context) {
   const ids = [], code = [];
   for (const line of String(context).split('\n')) {
-    const m = line.match(/^- ([\w.-]+) \(([\w-]+)\) [\d.]+/);
+    // In full: "- id (kind) 0.90 why", its code on a later line. In one line: "- id (kind): summary [paths]".
+    const m = line.match(/^- ([\w.-]+) \(([\w-]+)\)(?: [\d.]+|:)/);
     if (m) ids.push(m[1]);
+    const short = m && line.match(/^- \S+ \([\w-]+\): .*\[([^\]]+)\]$/);
+    if (short) code.push(...short[1].split(/,\s*/));
     const c = line.match(/^\s+code: (.+)$/);
     if (c) for (const p of c[1].split(/,\s*/)) if (!/^\+\d+ more$/.test(p.trim())) code.push(p.trim());
   }
