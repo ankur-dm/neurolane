@@ -60,7 +60,7 @@ export function contentScores(idx, text) {
   return out;
 }
 
-export function matchSeeds(brain, idx, { text = '', files = [], signal }) {
+export function matchSeeds(brain, idx, { text = '', files = [], code = '', signal }) {
   const seeds = new Map();
   const total = Object.keys(idx.nodes).length || 1;
   // charge (0..1) drives threshold and spreading as before; score adds up every match,
@@ -106,6 +106,16 @@ export function matchSeeds(brain, idx, { text = '', files = [], signal }) {
       }
     }
   }
+  // Code being written fires the rules that name what it uses: "let users keep a watchlist" never
+  // says "collection", but the @Document the agent writes does. Rules only: every note's symbols
+  // would fire on almost any edit.
+  if (code) {
+    for (const [sym, list] of Object.entries(idx.receptors.symbols)) {
+      const rules = list.filter(([id]) => idx.nodes[id]?.kind === 'concept');
+      if (!rules.length || !new RegExp(`(^|[^A-Za-z0-9_])${escapeRe(sym)}([^A-Za-z0-9_]|$)`).test(code)) continue;
+      for (const [id, w] of rules) bump(id, w, `the new code uses ${sym}`, w * idf(total, list.length));
+    }
+  }
   for (const f of files) {
     const rel = path.isAbsolute(f) ? path.relative(brain.root, f) : f;
     for (const [glob, id, w] of idx.receptors.paths) if (globMatch(glob, rel)) bump(id, w, `file ${rel} matches ${glob}`, w * idf(total, 1));
@@ -113,11 +123,11 @@ export function matchSeeds(brain, idx, { text = '', files = [], signal }) {
   return seeds;
 }
 
-export function ignite(brain, { text = '', files = [], signal, remember = true, idx } = {}) {
+export function ignite(brain, { text = '', files = [], code = '', signal, remember = true, idx } = {}) {
   idx ||= loadIndex(brain);
   const cfg = brain.schema.ignition;
   signal ||= files.length && !text ? 'code-change' : 'product-change';
-  const seeds = matchSeeds(brain, idx, { text, files, signal });
+  const seeds = matchSeeds(brain, idx, { text, files, code, signal });
   const fresh = seeds.size ? spread(brain, idx, seeds, { signal }) : new Map();
 
   const st = remember ? brain.loadState() : { turn: 0, nodes: {} };

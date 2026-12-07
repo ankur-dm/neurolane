@@ -765,3 +765,22 @@ test('ignition: different words with one stem count for less, and a note\'s own 
   assert.ok(a.indexOf('be.releases') >= 0 && (a.indexOf('be.growth') < 0 || a.indexOf('be.releases') < a.indexOf('be.growth')));
   assert.ok(order('the accountant wants the quarterly ledger').includes('be.exports'), 'no listed term matches, its text does');
 });
+
+test('a rule fires on what the new code uses, after an edit and at the finish check', () => {
+  const s = sandbox(); seed(s);
+  s.neurolane('add', 'concept.no-fab', '--kind', 'concept', '--parent', 'vision', '--title', 'No floating buttons', '--summary', 'Create from the header, never a floating button', '--symbols', 'FloatingActionButton');
+  s.git('add', '-A'); s.git('commit', '-qm', 'init');
+  const ask = { prompt: 'people scroll too far to reach it' };
+  assert.doesNotMatch(s.hook('prompt', ask).stdout, /concept\.no-fab/, 'the request does not mention it');
+  const file = path.join(s.dir, 'lib/list.dart');
+  const post = (code) => s.hook('post-edit', { tool_input: { file_path: file, new_string: code } }).stdout;
+  assert.doesNotMatch(post('Text("x")'), /concept\.no-fab/);
+  assert.match(post('FloatingActionButton(onPressed: add)'), /concept\.no-fab/);
+
+  const t = sandbox(); seed(t);
+  t.neurolane('add', 'concept.no-fab', '--kind', 'concept', '--parent', 'vision', '--title', 'No floating buttons', '--summary', 'Create from the header, never a floating button', '--symbols', 'FloatingActionButton');
+  t.git('add', '-A'); t.git('commit', '-qm', 'init');
+  t.hook('prompt', ask);
+  fs.mkdirSync(path.join(t.dir, 'lib')); fs.writeFileSync(path.join(t.dir, 'lib/list.dart'), 'FloatingActionButton(onPressed: add)'); // a shell edit
+  assert.match(JSON.parse(t.hook('stop', {}).stdout).reason, /concept\.no-fab/);
+});

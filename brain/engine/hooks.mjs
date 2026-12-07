@@ -3,7 +3,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { globMatch, isLive } from './store.mjs';
-import { ignite, formatIgnition, askIntents } from './ignite.mjs';
+import { ignite, matchSeeds, formatIgnition, askIntents } from './ignite.mjs';
+import { loadIndex } from './graph.mjs';
 import { currentLane, openLane } from './lanes.mjs';
 import { newFileAdvice } from './layout.mjs';
 import { relatedPeers, formatPeers, unseen } from './peers.mjs';
@@ -54,9 +55,24 @@ export function changedSince(brain, since) {
     // brain.git trims, so the first entry can have lost a leading space.
     for (const e of (st || '').split('\0').filter(Boolean)) {
       const rel = path.posix.join(dir, e.replace(/^\s?[ MADRCUT?!]{1,2} /, ''));
-      let m; try { m = fs.statSync(path.join(brain.root, rel)).mtimeMs; } catch { continue; }
-      if (m >= since && !isExempt(brain, rel)) out.push(rel);
+      let st1; try { st1 = fs.statSync(path.join(brain.root, rel)); } catch { continue; }
+      if (st1.isFile() && st1.mtimeMs >= since && !isExempt(brain, rel)) out.push(rel); // a nested repo shows up as a folder
     }
+  }
+  return out;
+}
+
+// The lines added to these files since the last commit (a new file: all of it), capped.
+function addedCode(brain, files, max = 400_000) {
+  let out = '';
+  for (const rel of files) {
+    if (out.length > max) break;
+    const dir = path.dirname(path.join(brain.root, rel)), base = path.basename(rel);
+    if (!fs.existsSync(path.join(dir, base))) continue;
+    const tracked = brain.git(['-C', dir, 'ls-files', '--', base]);
+    if (tracked) out += (brain.git(['-C', dir, 'diff', 'HEAD', '-U0', '--', base]) || '').split('\n').filter((l) => l.startsWith('+') && !l.startsWith('+++')).map((l) => l.slice(1)).join('\n');
+    else out += fs.readFileSync(path.join(dir, base), 'utf8').slice(0, 100_000);
+    out += '\n';
   }
   return out;
 }
@@ -160,7 +176,9 @@ export async function onPostEdit(brain) {
   if (first) { lane.files.push(rel); brain.saveLane(lane); }
   // Warn once, right after the edit that created a file no neuron covers.
   const advice = first && (lane.created || []).includes(rel) ? newFileAdvice(brain, rel) : '';
-  const res = ignite(brain, { files: [rel], signal: 'code-change' });
+  const ti = input.tool_input || {};
+  const code = [ti.new_string, ti.content, ti.new_source, ...(ti.edits || []).map((e) => e.new_string)].filter(Boolean).join('\n');
+  const res = ignite(brain, { files: [rel], code, signal: 'code-change' });
   const peers = peerNotice(brain, { lane, files: [rel] });
   emit('PostToolUse', [advice, formatIgnition(res), peers, safe(() => ecoNudge(brain, rel))].filter(Boolean).join('\n\n'));
 }
@@ -169,6 +187,11 @@ export async function onPostEdit(brain) {
 // through the graph, and those pinned to the kind of ask it was opened for (a bug fix...).
 export function finishRules(brain, lane) {
   const rules = new Map();
+  // Rules the new code itself calls for come first: the surest sign that they apply.
+  if (lane.files?.length) {
+    const seeds = matchSeeds(brain, loadIndex(brain), { code: addedCode(brain, lane.files) });
+    for (const [id] of [...seeds].sort((a, b) => b[1].score - a[1].score).slice(0, 4)) rules.set(id, brain.get(id));
+  }
   if (lane.files?.length) {
     const res = ignite(brain, { files: lane.files, signal: 'code-change', remember: false });
     for (const f of res.fired) if (f.n.kind === 'concept') rules.set(f.id, f.n);
@@ -184,7 +207,8 @@ export function finishRules(brain, lane) {
     const res = ignite(brain, { text: asks, remember: false });
     for (const f of res.fired) if (f.n.kind === 'concept') rules.set(f.id, f.n);
   }
-  return [...rules.values()];
+  const pinned = (n) => (n.pin_on || []).some((x) => intents.includes(x));
+  return [...rules.values()].sort((a, b) => pinned(b) - pinned(a)).slice(0, 6);
 }
 
 // Stop: before the agent says it is done, hand it the project rules that apply to what it
