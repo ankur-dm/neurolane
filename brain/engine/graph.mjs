@@ -12,6 +12,18 @@ export function stem(w) {
 }
 export const tokens = (s) => String(s).toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
 export const stemmedLine = (s) => ` ${tokens(s).map(stem).join(' ')} `;
+// Plurals and verb endings only. stem() also joins different words ("project" and "projection",
+// "screens" and "screener"), so a match that holds only there counts for less (see ignite).
+export function lightStem(w) {
+  if (w.length <= 3) return w;
+  if (w.endsWith('ies') && w.length > 4) return `${w.slice(0, -3)}y`;
+  for (const s of ['ing', 'ed', 'es', 's']) {
+    if (!w.endsWith(s) || w.length - s.length < 3 || w.endsWith('ss')) continue;
+    return w.slice(0, -s.length).replace(/([bdgklmnprt])\1$/, '$1').replace(/e$/, '');
+  }
+  return w.replace(/e$/, '');
+}
+export const lightLine = (s) => ` ${tokens(s).map(lightStem).join(' ')} `;
 
 // "validation:0.9" -> { term: 'validation', weight: 0.9 }
 export function parseWeighted(raw, dflt = 1) {

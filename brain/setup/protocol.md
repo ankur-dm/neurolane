@@ -15,6 +15,8 @@ All commands below run with `node brain/neurolane.mjs <command>` from the repo r
 
 This applies to every change request, whether or not anyone invoked the brain commands.
 
+**Small changes stay small.** A fix, or a change inside code an existing neuron already covers, needs none of the steps below beyond the edit itself: where hooks are installed the lane opens by itself from the request (without hooks, run `lane open` once). Run `update <id>` only if what a neuron says is no longer true. Don't run `lane status`, `impact` or `check` for it. Before you finish, follow the project rules the finish check (or the fired `concept` neurons) lists. The full steps are for new capabilities, changed contracts, and anything that replaces or conflicts with a neuron.
+
 1. **Validate the ask.** Run `ignite --text "<the ask>" --dry` and `impact <id>` on the neurons it hits. Check feasibility, conflicts, bottlenecks and migration notes. Raise anything blocking with the user before you continue.
 2. **Open the lane.** Run `lane open --ask "<the ask>"`. Only one lane is open per branch, and later asks are appended to it.
    - Other sessions may be changing the same system in parallel. `lane open` (and the prompt hook, or `lane peers` where there are no hooks) lists only their open lanes that relate to your change: CONFLICTS, OVERLAPS, BUILDS ON (they add something you can use) or BUILT ON (they need what you add). Unrelated lanes are left out.

@@ -703,3 +703,65 @@ test('stop hook: before finishing, the agent gets the rules for what it changed,
   assert.equal(s.hook('stop', {}).stdout, '', 'asked once per set of changed files');
   assert.equal(s.hook('stop', { stop_hook_active: true }).stdout, '');
 });
+
+test('hooks treat a project opened through a symlink as the same project', () => {
+  const s = sandbox(); seed(s);
+  const link = `${s.dir}-link`;
+  fs.symlinkSync(fs.realpathSync(s.dir), link);
+  const hook = (name, file) => spawnSync('node', [path.join(link, 'brain/neurolane.mjs'), 'hook', name, '--brain', path.join(link, 'brain')], { cwd: link, input: JSON.stringify({ tool_input: { file_path: file } }), encoding: 'utf8' });
+  const file = path.join(fs.realpathSync(s.dir), 'src/server/validators/signup.ts');
+  assert.equal(hook('pre-edit', file).status, 2, 'no request and no lane: still blocked');
+  s.neurolane('lane', 'open', '--ask', 'stricter signup');
+  assert.match(hook('post-edit', file).stdout, /be\.signup-validator/);
+  fs.rmSync(link);
+});
+
+test('the first edit opens a lane from the request; auto_open: false keeps the block', () => {
+  const s = sandbox(); seed(s);
+  const edit = { tool_input: { file_path: path.join(s.dir, 'src/server/validators/signup.ts') } };
+  s.hook('prompt', { prompt: 'make signup validation stricter' });
+  assert.equal(s.hook('pre-edit', { tool_input: { file_path: path.join(s.dir, 'brain/nodes/x.md') } }).status, 0);
+  assert.throws(() => s.neurolane('lane', 'remove', 'be.signup-validator', '--reason', 'x'), 'a brain edit opens no lane');
+  assert.equal(s.hook('pre-edit', edit).status, 0);
+  assert.match(s.neurolane('lane', 'status'), /make signup validation stricter/);
+
+  const t = sandbox(); seed(t);
+  const schema = path.join(t.dir, 'brain/schema.yaml');
+  fs.writeFileSync(schema, fs.readFileSync(schema, 'utf8').replace('auto_open: true', 'auto_open: false'));
+  t.hook('prompt', { prompt: 'make signup validation stricter' });
+  assert.equal(t.hook('pre-edit', { tool_input: { file_path: path.join(t.dir, 'src/server/validators/signup.ts') } }).status, 2);
+});
+
+test('stop hook sees shell edits, in the repo and in a submodule, but not older changes', () => {
+  const s = sandbox(); seed(s);
+  s.neurolane('add', 'concept.fix-has-test', '--kind', 'concept', '--parent', 'vision', '--title', 'Fixed bugs have tests', '--summary', 'Log every fixed bug and name it in a test');
+  const f = path.join(s.dir, 'brain', 'nodes', 'concept.fix-has-test.md');
+  fs.writeFileSync(f, fs.readFileSync(f, 'utf8').replace(/^kind: concept$/m, 'kind: concept\npin_on: [bugfix]'));
+  s.neurolane('build');
+  const sub = path.join(s.dir, 'api');
+  fs.mkdirSync(sub); spawnSync('git', ['init', '-q'], { cwd: sub });
+  fs.writeFileSync(path.join(s.dir, '.gitmodules'), '[submodule "api"]\n\tpath = api\n\turl = ./api\n');
+  const old = path.join(s.dir, 'old.ts');
+  fs.writeFileSync(old, 'x'); fs.utimesSync(old, new Date(2020, 1, 1), new Date(2020, 1, 1));
+  s.hook('prompt', { prompt: 'Fix bug GH-7: signup rejects plus signs' });
+  assert.equal(s.hook('stop', {}).stdout, '', 'nothing changed since the request');
+  fs.writeFileSync(path.join(sub, 'a.ts'), 'changed by a script');
+  const out = JSON.parse(s.hook('stop', {}).stdout);
+  assert.match(out.reason, /concept\.fix-has-test/);
+  const lane = s.neurolane('lane', 'status');
+  assert.match(lane, /api\/a\.ts/);
+  assert.doesNotMatch(lane, /old\.ts/);
+  assert.equal(s.hook('stop', {}).stdout, '', 'asked once');
+});
+
+test('ignition: different words with one stem count for less, and a note\'s own text counts', () => {
+  const s = sandbox(); seed(s);
+  const add = (id, title, summary, terms) => s.neurolane('add', id, '--kind', 'impl-be', '--parent', 'story.signup', '--title', title, '--summary', summary, '--terms', terms);
+  add('be.growth', 'Growth maths', 'Future value of savings', 'projection');
+  add('be.releases', 'Release notes', 'How a project ships its releases', 'project');
+  add('be.exports', 'Exports', 'Writes the quarterly ledger to a spreadsheet for the accountant', 'csv');
+  const order = (text) => [...s.neurolane('ignite', '--text', text, '--dry').matchAll(/^- (\S+) /gm)].map((m) => m[1]);
+  const a = order('how does this project release');
+  assert.ok(a.indexOf('be.releases') >= 0 && (a.indexOf('be.growth') < 0 || a.indexOf('be.releases') < a.indexOf('be.growth')));
+  assert.ok(order('the accountant wants the quarterly ledger').includes('be.exports'), 'no listed term matches, its text does');
+});

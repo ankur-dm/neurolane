@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { globMatch, isLive } from './store.mjs';
 import { ignite, formatIgnition, askIntents } from './ignite.mjs';
-import { currentLane } from './lanes.mjs';
+import { currentLane, openLane } from './lanes.mjs';
 import { newFileAdvice } from './layout.mjs';
 import { relatedPeers, formatPeers, unseen } from './peers.mjs';
 
@@ -27,10 +27,50 @@ const emit = (event, context) => {
   process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: event, additionalContext: context } }));
 };
 
+// The real location, also for a file that doesn't exist yet. A project opened through a symlink
+// (macOS /var is /private/var) must not make every file look like it is outside the project.
+function realPath(p) {
+  const rest = [];
+  for (let dir = path.resolve(p); ; dir = path.dirname(dir)) {
+    try { return path.join(fs.realpathSync(dir), ...rest); } catch { /* not there yet: try its folder */ }
+    if (dir === path.dirname(dir)) return path.resolve(p);
+    rest.unshift(path.basename(dir));
+  }
+}
+
 function relPath(brain, p) {
   if (!p) return null;
   const abs = path.isAbsolute(p) ? p : path.resolve(brain.root, p);
-  return path.relative(brain.root, abs).replace(/\\/g, '/');
+  return path.relative(realPath(brain.root), realPath(abs)).replace(/\\/g, '/');
+}
+
+// Code files changed since a moment, from git: the root repo and its submodules. Sees shell
+// edits (sed, scripts) that never go through the Edit and Write hooks.
+export function changedSince(brain, since) {
+  const subs = (brain.git(['config', '-f', '.gitmodules', '--get-regexp', '^submodule\\..*\\.path$']) || '').split('\n').map((l) => l.split(/\s+/).slice(1).join(' ')).filter((d) => d && fs.existsSync(path.join(brain.root, d, '.git')));
+  const out = [];
+  for (const dir of ['', ...subs]) {
+    const st = brain.git(['-C', path.join(brain.root, dir), '-c', 'core.quotePath=false', 'status', '--porcelain', '-z', '-uall', '--no-renames', '--ignore-submodules=all']);
+    // brain.git trims, so the first entry can have lost a leading space.
+    for (const e of (st || '').split('\0').filter(Boolean)) {
+      const rel = path.posix.join(dir, e.replace(/^\s?[ MADRCUT?!]{1,2} /, ''));
+      let m; try { m = fs.statSync(path.join(brain.root, rel)).mtimeMs; } catch { continue; }
+      if (m >= since && !isExempt(brain, rel)) out.push(rel);
+    }
+  }
+  return out;
+}
+
+// The request this session is working on, kept by the prompt hook.
+function lastAsk(brain) { const st = brain.loadState(); return st.ask ? { ask: st.ask, at: st.asked_at || 0 } : null; }
+
+// The open lane, or one opened from the request itself, so a small change needs no extra step.
+function laneFor(brain) {
+  const lane = currentLane(brain);
+  if (lane || brain.schema.lanes.auto_open === false || !brain.schema.lanes.required_for_code_edits) return lane;
+  const a = lastAsk(brain);
+  if (!a) return null;
+  return openLane(brain, { ask: a.ask }).lane;
 }
 
 // The ecosystem is optional: a broken file there must never break a hook.
@@ -44,6 +84,12 @@ export async function onPrompt(brain) {
   if (!brain.exists()) return;
   const prompt = input.prompt || '';
   const res = ignite(brain, { text: prompt });
+  if (prompt.trim()) {
+    const st = brain.loadState();
+    st.ask = prompt.trim().replace(/\s+/g, ' ').slice(0, 400);
+    st.asked_at = Date.now();
+    brain.saveState(st);
+  }
   const parts = [];
   const fired = formatIgnition(res);
   if (fired) parts.push(fired);
@@ -54,7 +100,9 @@ export async function onPrompt(brain) {
   const upstream = safe(() => (hasEco(brain) ? changesPointer(brain) : ''));
   if (upstream) parts.push(upstream);
   if (brain.schema.lanes.required_for_code_edits && !currentLane(brain)) {
-    parts.push(`[brain] No change lane is open on branch ${brain.branch()}. If this request changes code: validate it against the neurons above, then run \`node brain/neurolane.mjs lane open --ask "<the ask>"\`, add provisional neurons/links for what changes, and mark replaced neurons with \`lane remove <id>\`. Code edits are blocked until the lane exists.`);
+    parts.push(brain.schema.lanes.auto_open === false
+      ? `[brain] No change lane is open on branch ${brain.branch()}. If this request changes code: validate it against the neurons above, then run \`node brain/neurolane.mjs lane open --ask "<the ask>"\`, add provisional neurons/links for what changes, and mark replaced neurons with \`lane remove <id>\`. Code edits are blocked until the lane exists.`
+      : `[brain] No change lane is open on branch ${brain.branch()}: one opens by itself from this request on your first edit. Small change (a fix, or code a neuron above already covers): just make it, and \`update\` a neuron only if what it says is no longer true. New capability, or one that replaces or conflicts with a neuron: add, link or \`lane remove\` neurons as the protocol says.`);
   }
   emit('UserPromptSubmit', parts.join('\n\n'));
 }
@@ -86,7 +134,12 @@ export function gate(brain, file, { advise = false } = {}) {
 // PreToolUse (Edit/Write/MultiEdit/NotebookEdit): block code edits until a lane is open.
 export async function onPreEdit(brain) {
   const input = await readStdin();
-  return gate(brain, input.tool_input?.file_path || input.tool_input?.notebook_path);
+  const file = input.tool_input?.file_path || input.tool_input?.notebook_path;
+  if (brain.exists() && process.env.NEUROLANE_GATE !== 'off') {
+    const rel = relPath(brain, file);
+    if (rel && !isExempt(brain, rel)) laneFor(brain);
+  }
+  return gate(brain, file);
 }
 
 // PostToolUse: fire neurons that own the edited file and record it in the lane.
@@ -139,15 +192,20 @@ export function finishRules(brain, lane) {
 export async function onStop(brain) {
   const input = await readStdin();
   if (!brain.exists() || input.stop_hook_active) return;
-  const lane = currentLane(brain);
-  if (!lane || !lane.files?.length) return;
+  const ask = lastAsk(brain);
+  const changed = ask ? changedSince(brain, ask.at) : [];
+  const lane = changed.length ? laneFor(brain) : currentLane(brain);
+  if (!lane) return;
+  lane.files = [...new Set([...(lane.files || []), ...changed])];
+  if (!lane.files.length) return;
   const key = [...lane.files].sort().join('|');
   if (lane.finish_checked === key) return;
   const rules = finishRules(brain, lane);
   lane.finish_checked = key;
   brain.saveLane(lane);
   if (!rules.length) return;
-  const list = rules.map((n) => `- ${n.id}: ${n.summary || n.title}${n.on_fire ? `\n    now: ${n.on_fire}` : ''}`).join('\n');
+  // A rule pinned to this kind of ask comes in full; the others as their one-line summary.
+  const list = rules.map((n) => `- ${n.id}: ${n.summary || n.title}${n.on_fire && n.pin_on?.length ? `\n    now: ${n.on_fire}` : ''}`).join('\n');
   process.stdout.write(JSON.stringify({
     decision: 'block',
     reason: `[brain] Before you finish, check your change against the project rules that apply to it (${lane.files.length} changed file(s)):\n${list}\nRun any check they name. Fix what doesn't comply; if everything does, say so in one line and finish.`,

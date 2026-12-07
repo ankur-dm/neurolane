@@ -47,6 +47,8 @@ export const DEFAULT_SCHEMA = {
     tree_up_weight: 0.3,
     memory_decay: 0.5,
     refractory_turns: 2,
+    full_notes: 2, // the best notes come in full, the rest (up to top_k) as one line each
+    content_weight: 1.5, // how much a neuron's own text counts when ranking, next to its listed terms
     concept_slots: 2, // rule (concept) neurons get their own slots outside top_k
     concept_budget: 600, // and their own token budget
     // Kinds of ask; a neuron with pin_on: [<name>] always fires for a matching ask.
@@ -56,6 +58,7 @@ export const DEFAULT_SCHEMA = {
   },
   lanes: {
     required_for_code_edits: true,
+    auto_open: true, // the first edit opens a lane from the request; false blocks until `lane open`
     exempt_paths: ['brain/**', '.claude/**', '.agents/**', '.gemini/**', '.github/skills/**', '**/*.md', '.gitignore'],
     stale_after_days: 30,
     peer_threshold: 0.5, // how related another session's lane must be before it is shown

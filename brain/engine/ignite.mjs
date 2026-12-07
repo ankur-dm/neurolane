@@ -3,7 +3,7 @@
 import path from 'node:path';
 import { hasEco, loadOwn, edgeLine } from './ecosystem.mjs';
 import { isLive, globMatch, approxTokens } from './store.mjs';
-import { loadIndex, spread, stemmedLine, codeLine } from './graph.mjs';
+import { loadIndex, spread, stemmedLine, lightLine, lightStem, tokens, codeLine, codeOf } from './graph.mjs';
 
 const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
@@ -17,6 +17,46 @@ export function askIntents(cfg, text) {
   for (const [name, re] of Object.entries(cfg?.intents || {})) {
     try { if (new RegExp(re, 'i').test(text)) out.push(name); } catch { /* a bad pattern never breaks ignition */ }
   }
+  return out;
+}
+
+// Words too common in any ask to say what it is about.
+const STOP = new Set('a an and any are as at be been but by can could did do does each every for from get give had has have he her him his how i if in into is it its just like make may me more most must my need new no not now of on one only or other our out over per put say she should so some than that the their them then there these they this those to up us use used was way we were what when where which while who why will with would you your'.split(' ').map(lightStem));
+
+// What each live neuron's own text says (title, summary, on_fire, terms), as light stems.
+function contentIndex(idx) {
+  if (idx.content) return idx.content;
+  const docs = new Map(), df = new Map();
+  let len = 0;
+  for (const n of Object.values(idx.nodes)) {
+    if (!isLive(n)) continue;
+    const tf = new Map();
+    const words = tokens(`${n.title} ${n.title} ${n.summary} ${n.on_fire} ${(n.receptors?.terms || []).join(' ')}`.replace(/([a-z])([A-Z])/g, '$1 $2')).map(lightStem);
+    for (const w of words) tf.set(w, (tf.get(w) || 0) + 1);
+    for (const w of tf.keys()) df.set(w, (df.get(w) || 0) + 1);
+    docs.set(n.id, { tf, len: words.length });
+    len += words.length;
+  }
+  const c = { docs, df, n: docs.size || 1, avg: len / (docs.size || 1) };
+  Object.defineProperty(idx, 'content', { value: c, enumerable: false }); // never written to index.json
+  return c;
+}
+
+// BM25 over the neurons' text: finds the note that talks about what was asked even when the
+// ask doesn't use one of its listed terms. Scores are relative to the best note (0..1).
+export function contentScores(idx, text) {
+  const c = contentIndex(idx), q = new Map(), out = new Map();
+  for (const w of tokens(text.replace(/([a-z])([A-Z])/g, '$1 $2')).map(lightStem)) if (w.length > 2 && !STOP.has(w) && !/^\d+$/.test(w)) q.set(w, (q.get(w) || 0) + 1);
+  for (const [id, d] of c.docs) {
+    let s = 0;
+    for (const [w, qf] of q) {
+      const tf = d.tf.get(w);
+      if (tf) s += Math.log(1 + (c.n - c.df.get(w) + 0.5) / (c.df.get(w) + 0.5)) * (1 + Math.log(qf)) * (tf * 2.2) / (tf + 1.2 * (0.25 + 0.75 * d.len / c.avg));
+    }
+    if (s) out.set(id, s);
+  }
+  const max = Math.max(0, ...out.values());
+  for (const [id, s] of out) out.set(id, s / max);
   return out;
 }
 
@@ -39,23 +79,30 @@ export function matchSeeds(brain, idx, { text = '', files = [], signal }) {
     }
   };
   if (text) {
-    const line = stemmedLine(text);
+    const line = stemmedLine(text), light = lightLine(text), content = contentIndex(idx);
     for (const [key, list] of Object.entries(idx.receptors.terms)) {
       if (!line.includes(` ${key} `)) continue;
-      const rare = idf(total, list.length);
-      for (const [id, w, orig] of list) bump(id, w, `matched "${orig || key}"`, w * rare);
+      for (const [id, w, orig] of list) {
+        // Rarity is how many neurons talk about the term, not how many list it as a trigger.
+        const key1 = lightLine(orig || key), words = key1.trim().split(' ');
+        const rare = idf(total, Math.min(...words.map((x) => content.df.get(x) || 1)));
+        const exact = light.includes(key1);
+        bump(id, exact ? w : w * 0.4, `matched "${orig || key}"`, (exact ? w : w * 0.2) * rare);
+      }
     }
     for (const [sym, list] of Object.entries(idx.receptors.symbols)) {
       if (!new RegExp(`(^|[^A-Za-z0-9_])${escapeRe(sym)}([^A-Za-z0-9_]|$)`).test(text)) continue;
       const rare = idf(total, list.length);
       for (const [id, w] of list) bump(id, w, `mentions symbol ${sym}`, w * rare);
     }
+    // The notes whose text fits the ask best fire even when no listed term matched.
+    for (const [id, s] of [...contentScores(idx, text)].sort((x, y) => y[1] - x[1]).slice(0, 5)) if (!seeds.has(id) && s >= 0.6) bump(id, 0.5, 'its text fits the ask', 0);
     // A neuron pinned to an ask's intent (e.g. the bug-fix rule on every bug ask) always fires.
     const intents = askIntents(brain.schema.ignition, text);
     if (intents.length) {
       for (const [id, n] of Object.entries(idx.nodes)) {
         const hit = (n.pin_on || []).find((x) => intents.includes(x));
-        if (hit) bump(id, 1, `pinned to ${hit} asks`, idf(total, 1));
+        if (hit) { bump(id, 1, `pinned to ${hit} asks`, idf(total, 1)); if (seeds.has(id)) seeds.get(id).pinned = true; }
       }
     }
   }
@@ -90,8 +137,14 @@ export function ignite(brain, { text = '', files = [], signal, remember = true, 
   }
   // Order: charge plus the seed's relative match score, so a rare, specific match outranks
   // a common word that also reached full charge (ties used to fall back to index order).
-  const maxScore = Math.max(0, ...[...seeds.values()].map((s) => s.score || 0)) || 1;
-  for (const c of cands) c.rank = c.charge + (seeds.get(c.id)?.score || 0) / maxScore;
+  // What the neuron's own text says about the ask counts as much as its listed triggers.
+  const own = [...seeds.values()].filter((s) => !s.pinned).map((s) => s.score || 0);
+  const maxScore = Math.max(0, ...own) || 1;
+  const about = text ? contentScores(idx, text) : new Map();
+  for (const c of cands) {
+    const s = seeds.get(c.id);
+    c.rank = c.charge + Math.min(1, (s?.score || 0) / maxScore) + (cfg.content_weight ?? 1.5) * (about.get(c.id) || 0) + (s?.pinned ? 10 : 0);
+  }
   cands.sort((a, b) => b.rank - a.rank || b.charge - a.charge || (b.seed - a.seed));
 
   const fired = [];
@@ -123,8 +176,10 @@ export function ignite(brain, { text = '', files = [], signal, remember = true, 
   for (const c of cands) {
     if (rest >= cfg.top_k) break;
     if (picked.has(c.id)) continue;
-    const t = take(c);
+    let t = take(c);
     if (!t) continue;
+    // The best few notes come in full, the rest as one line the agent can open.
+    if (rest >= (cfg.full_notes ?? 2)) t = fmtShort(c);
     // A note that doesn't fit is skipped, not the end: a shorter one may still fit.
     if (used + approxTokens(t) > cfg.token_budget) continue;
     used += approxTokens(t);
@@ -147,6 +202,13 @@ function fmt(c, card) {
   const code = codeLine(n, '\n    ');
   const edges = card ? edgeLine(card, n) : '';
   return `- ${n.id} (${n.kind}) ${c.charge.toFixed(2)} ${c.why}\n    ${n.summary || n.title}${n.on_fire ? `\n    now: ${n.on_fire}` : ''}${code}${edges}${flight}${dep}`;
+}
+
+// One line: what it is and where its code starts.
+function fmtShort(c) {
+  const n = c.n, sum = String(n.summary || n.title).split(/(?<=[.;])\s/)[0];
+  const code = codeOf(n, 2).filter((x) => !/^\+\d+ more$/.test(x));
+  return `- ${n.id} (${n.kind}): ${sum.length > 170 ? `${sum.slice(0, 167)}...` : sum}${code.length ? ` [${code.join(', ')}]` : ''}`;
 }
 
 export function formatIgnition(res, { header = true } = {}) {

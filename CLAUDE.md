@@ -14,6 +14,8 @@ All commands below run with `node brain/neurolane.mjs <command>`. Run `help` to 
 
 This applies to every change request, whether or not anyone invoked the brain commands.
 
+**Small changes stay small.** A fix, or a change inside code an existing neuron already covers, needs none of the steps below beyond the edit itself: where hooks are installed the lane opens by itself from the request (without hooks, run `lane open` once). Run `update <id>` only if what a neuron says is no longer true. Don't run `lane status`, `impact` or `check` for it. Before you finish, follow the project rules the finish check (or the fired `concept` neurons) lists. The full steps are for new capabilities, changed contracts, and anything that replaces or conflicts with a neuron.
+
 1. **Validate the ask.** Run `ignite --text "<the ask>" --dry` and `impact <id>` on the neurons it hits. Check feasibility, conflicts, bottlenecks and migration notes. Raise anything blocking with the user before you continue.
 2. **Open the lane.** Run `lane open --ask "<the ask>"`. Only one lane is open per branch, and later asks are appended to it.
    - Other sessions may be changing the same system in parallel. `lane open` (and the prompt hook, or `lane peers` where there are no hooks) lists only their open lanes that relate to your change: CONFLICTS, OVERLAPS, BUILDS ON (they add something you can use) or BUILT ON (they need what you add). Unrelated lanes are left out.
@@ -27,7 +29,7 @@ This applies to every change request, whether or not anyone invoked the brain co
    - Edit or append to the files listed under the owning neuron's `code:`. Add the new function, route, component or test next to the ones like it.
    - Create a new file only when none of those files is a natural home (a new module, page or migration). Before you do, read the repo layout (`read facet.layout`; `layout --write` creates it) and list the sibling files in the target folder (`git ls-files <dir>`), then match their location, naming, exports and test placement. Never start a parallel folder or a `new_`/`v2` copy of an existing file.
    - When you create a file that no neuron covers, neurolane warns you (post-edit hook, or `gate <path>` output) with the owners, siblings and lookalike files it found. Act on it: move the code into the existing file, or add the new file to the owning neuron's `--paths`.
-   - A pre-edit hook blocks code edits until the branch has an open lane. Edit code with the Edit/Write tools, not shell redirects, so the gate and post-edit ignition see each edit.
+   - The first edit opens a lane from the request if the branch has none (`lanes.auto_open: false` in `brain/schema.yaml` blocks the edit instead). Prefer the Edit/Write tools over shell edits, so post-edit ignition sees each edit; the finish check finds both.
 5. **Before you finish:** review the files you created and fold any that duplicate an existing file's job back into it. Check that every touched file is covered by some neuron's `--paths` or `refs`, refresh the `on_fire` notes so they describe the new state, and run `check`.
 
 Lifecycle after the branch:
