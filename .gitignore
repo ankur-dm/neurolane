@@ -7,6 +7,9 @@ brain/receptors.json
 # release builds (scripts/release/build.mjs)
 dist/
 
+# benchmark results (scripts/bench/bench.mjs)
+bench-results/
+
 # tooling
 node_modules/
 .DS_Store

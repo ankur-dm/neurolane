@@ -36,6 +36,8 @@ Pushing a `vX.Y.Z` tag by hand runs the same workflow, as long as the tag matche
 
 To try the build locally: `npm run build` writes the same files to `dist/`.
 
+To show what a release improves, compare it with earlier tags on a real repo before you cut it: `node scripts/bench/bench.mjs engine` (free) and `agent` (runs an agent). See [scripts/bench/README.md](scripts/bench/README.md).
+
 ## Feature PRs
 
 Feature PRs add their notes under `## [Unreleased]` and leave the version alone, so stacked or parallel PRs never collide. Each release PR then gets its own version: merge one feature PR, cut its release, then merge the next.

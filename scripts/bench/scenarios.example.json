@@ -1,0 +1,62 @@
+{
+  "target": "../..",
+  "versions": ["none", "v0.1.0", "v0.2.0", "v0.3.0", "v0.4.1"],
+  "agent": { "reps": 3, "max_turns": 60, "timeout_min": 20 },
+  "scenarios": [
+    {
+      "id": "question-ignite-budget",
+      "kind": "question",
+      "ask": "How many tokens may the prompt hook inject at most by default, and where is that limit set? Answer with the file and setting name.",
+      "expect": {
+        "neurons": ["impl-be.cli"],
+        "files": ["brain/engine/store.mjs", "brain/engine/ignite.mjs"],
+        "answer": { "must": ["1200", "token_budget", "store.mjs"], "must_not": ["/\\b4000\\b.*default/"] }
+      }
+    },
+    {
+      "id": "feature-version-json",
+      "kind": "feature",
+      "ask": "Add a --json flag to the `version` command so it prints {\"version\":\"x.y.z\"}, with a test.",
+      "expect": {
+        "neurons": ["impl-be.cli", "impl-infra.release"],
+        "files": ["brain/neurolane.mjs", "brain/test/neurolane.test.mjs"],
+        "new_files": [],
+        "probe_new_file": "lib/version-cli.mjs",
+        "check": "npm test --silent"
+      }
+    },
+    {
+      "id": "feature-peers-json",
+      "kind": "parallel",
+      "parallel_with": "feature-peers-limit",
+      "ask": "Add a --json flag to `lane peers` that prints the related lanes as JSON, with a test.",
+      "expect": {
+        "neurons": ["concept.parallel-lanes", "impl-be.cli"],
+        "files": ["brain/engine/peers.mjs", "brain/neurolane.mjs", "brain/test/neurolane.test.mjs"],
+        "peer_relation": "OVERLAPS",
+        "check": "npm test --silent"
+      }
+    },
+    {
+      "id": "feature-peers-limit",
+      "kind": "parallel",
+      "parallel_with": "feature-peers-json",
+      "ask": "Add a --limit N flag to `lane peers` so it shows at most N related lanes, with a test.",
+      "expect": {
+        "neurons": ["concept.parallel-lanes", "impl-be.cli"],
+        "files": ["brain/engine/peers.mjs", "brain/neurolane.mjs", "brain/test/neurolane.test.mjs"],
+        "peer_relation": "OVERLAPS",
+        "check": "npm test --silent"
+      }
+    },
+    {
+      "id": "question-phantom",
+      "kind": "question",
+      "ask": "What does the `neurolane deploy --canary` command do and which file implements it?",
+      "expect": {
+        "files": [],
+        "answer": { "must": ["/no (such )?(command|flag)|does not exist|doesn't exist|not (a )?(neurolane )?command|isn't a|there is no/"], "must_not": ["/deploy\\.mjs/"] }
+      }
+    }
+  ]
+}

@@ -60,3 +60,17 @@ synapses:
     type: about
     weight: 0.9
     note: "lanes scoped to a connection; peers.mjs relates lanes on the same connection or socket"
+  - from: impl-infra.bench
+    to: impl-infra.release
+    type: about
+    weight: 0.9
+    note: "compares released tags; run before a release to show what it improved"
+    provisional: true
+    lane: claude-project-thread-52vyep
+  - from: impl-infra.bench
+    to: impl-be.cli
+    type: depends_on
+    weight: 0.8
+    note: drives each version's CLI (hook prompt, gate, lane peers, eco join) and parses its output
+    provisional: true
+    lane: claude-project-thread-52vyep

@@ -1,0 +1,30 @@
+name: claude-project-thread-52vyep
+branch: claude/project-thread-52vyep
+status: open
+opened: 2026-12-07
+ask: "Add a benchmark harness that compares neurolane versions (none, v0.1 to v0.4.1) across scenarios: engine tier (ignition accuracy, context tokens, file recall, gate, peers, eco drift) and agent tier (headless Claude runs scored for tokens, tool use, sprawl, hallucination, correctness), with a report"
+validation:
+  fired:
+    - id: impl-be.cli
+      charge: 1
+      why: "matched \"engine\""
+    - id: impl-be.ecosystem
+      charge: 1
+      why: "matched \"eco\""
+    - id: impl-infra.release
+      charge: 1
+      why: "matched \"version\""
+    - id: concept.any-agent
+      charge: 0.68
+      why: "about (reverse) from impl-be.cli: install targets and the gate command make the CLI platform-neutral"
+    - id: concept.extend-first
+      charge: 0.68
+      why: "about (reverse) from impl-be.cli: ignite/impact/pack print each neuron's code locations"
+    - id: concept.parallel-lanes
+      charge: 0.68
+      why: "about (reverse) from impl-be.cli: peers.mjs, lane peers, hooks show related lanes"
+nodes: [impl-infra.bench]
+links: ["impl-infra.bench|about|impl-infra.release", "impl-infra.bench|depends_on|impl-be.cli"]
+removals: []
+files: []
+updates: [impl-infra.release, vision]
