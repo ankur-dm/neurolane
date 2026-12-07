@@ -4,6 +4,7 @@
 //   node scripts/bench/bench.mjs engine --target <repo> --scenarios <file.json> [--versions none,v0.1.0,v0.4.1]
 //   node scripts/bench/bench.mjs agent  --target <repo> --scenarios <file.json> [--versions ...] [--reps 3]
 //        [--only id,id] [--model M] [--max-turns 80] [--timeout-min 30] [--agent-cmd "..."] [--keep]
+//   node scripts/bench/bench.mjs rescore --target <repo> --scenarios <file.json> --out <dir>   (after a scoring fix)
 //   node scripts/bench/bench.mjs report --out <dir>
 //
 // Results go to --out (default bench-results/<target name>): runs are resumable, a run whose
@@ -14,7 +15,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { prepare, NONE, git } from './workspace.mjs';
 import { runEngine } from './engine.mjs';
-import { runAgents } from './agent.mjs';
+import { runAgents, rescoreRuns } from './agent.mjs';
 import { renderReport, toCsv, aggregate, ENGINE_METRICS, AGENT_METRICS } from './report.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -95,11 +96,17 @@ function report(out, extra = {}) {
 async function main() {
   const { pos, flags } = parseArgs(process.argv.slice(2));
   const cmd = pos[0];
-  if (!cmd || cmd === 'help' || flags.help) { console.log(fs.readFileSync(fileURLToPath(import.meta.url), 'utf8').split('\n').slice(1, 12).map((l) => l.replace(/^\/\/ ?/, '')).join('\n')); return; }
+  if (!cmd || cmd === 'help' || flags.help) { console.log(fs.readFileSync(fileURLToPath(import.meta.url), 'utf8').split('\n').slice(1).filter((l, i, a) => a.slice(0, i + 1).every((x) => x.startsWith('//'))).map((l) => l.replace(/^\/\/ ?/, '')).join('\n')); return; }
   if (cmd === 'report') { console.log(report(path.resolve(flags.out || fail('--out <dir> is required')))); return; }
-  if (cmd !== 'engine' && cmd !== 'agent') fail(`Unknown command ${cmd}. Use engine, agent or report.`);
+  if (cmd !== 'engine' && cmd !== 'agent' && cmd !== 'rescore') fail(`Unknown command ${cmd}. Use engine, agent, rescore or report.`);
 
   const { target, scenarios, versions, out, work, doc } = setup(flags);
+  if (cmd === 'rescore') {
+    log(`rescored ${rescoreRuns({ out, scenarios, target })} runs`);
+    writeAll(out, 'agent', collectRuns(out));
+    console.log(report(out));
+    return;
+  }
   const metaFile = path.join(out, 'meta.json');
   const prev = fs.existsSync(metaFile) ? JSON.parse(fs.readFileSync(metaFile, 'utf8')) : {};
   const meta = { ...prev, target: path.basename(target), host: os.hostname(), started: new Date().toISOString(), versions: [...new Set([...(prev.versions || []), ...versions])],

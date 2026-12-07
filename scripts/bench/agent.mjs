@@ -16,7 +16,9 @@ export function agentArgv(prompt, opt) {
     return { cmd: parts[0], args: parts.slice(1).map((a) => a.replace('{prompt}', prompt)) };
   }
   const args = ['-p', prompt, '--output-format', 'stream-json', '--verbose', '--no-session-persistence',
-    '--setting-sources', 'project,local', '--permission-mode', 'acceptEdits', '--allowedTools', TOOLS];
+    '--setting-sources', 'project,local', '--permission-mode', 'acceptEdits', '--allowedTools', TOOLS,
+    // No MCP servers or claude.ai connectors: every run starts with the same tools.
+    '--strict-mcp-config', '--mcp-config', '{"mcpServers":{}}'];
   if (opt.model) args.push('--model', opt.model);
   if (opt.maxTurns) args.push('--max-turns', String(opt.maxTurns));
   return { cmd: 'claude', args };
@@ -27,7 +29,7 @@ function runAgent(dir, prompt, outFile, opt) {
   return new Promise((resolve) => {
     const out = fs.openSync(outFile, 'w');
     const err = fs.openSync(`${outFile}.stderr`, 'w');
-    const child = spawn(cmd, args, { cwd: dir, stdio: ['ignore', out, err], env: { ...process.env, CLAUDE_PROJECT_DIR: dir } });
+    const child = spawn(cmd, args, { cwd: dir, stdio: ['ignore', out, err], env: { ...process.env, CLAUDE_PROJECT_DIR: dir, ENABLE_CLAUDEAI_MCP_SERVERS: 'false' } });
     const timer = setTimeout(() => child.kill('SIGTERM'), (opt.timeoutMin || 30) * 60_000);
     child.on('close', (code, signal) => { clearTimeout(timer); fs.closeSync(out); fs.closeSync(err); resolve({ code, timedOut: signal === 'SIGTERM' }); });
     child.on('error', (e) => { clearTimeout(timer); fs.writeSync(err, String(e)); resolve({ code: -1, error: String(e) }); });
@@ -66,6 +68,7 @@ export function scoreRun(dir, sc, transcript) {
     costUsd: t.cost, turns: t.turns ?? t.assistantTurns, durationMs: t.durationMs,
     toolCalls: t.toolCalls, exploreCalls: t.exploreCalls, exploreBeforeFirstEdit: t.exploreBeforeFirstEdit, filesRead: t.filesRead,
     brainCalls: t.brainCalls, toolErrors: t.toolErrors, agentError: t.isError, tools: t.tools,
+    toolsAvailable: t.toolsAvailable ?? null, resultEvents: t.results || 0,
     ...ch,
   };
 }
@@ -141,4 +144,41 @@ export async function runAgents({ versions, scenarios, reps, target, neurolaneRe
     if (!opt.keep) fs.rmSync(bDir, { recursive: true, force: true });
     return rows;
   }
+}
+
+// Re-score saved transcripts after a scoring fix, without rerunning the agent. Workspaces
+// are gone, so references are checked against the target's HEAD (a file the agent created
+// counts as phantom) and change-based fields (scope, sprawl, conflicts) keep their old values.
+export function rescoreRuns({ out, scenarios, target }) {
+  const files = trackedFiles(target);
+  const byId = new Map(scenarios.map((s) => [s.id, s]));
+  let n = 0;
+  const runs = path.join(out, 'runs');
+  for (const v of fs.existsSync(runs) ? fs.readdirSync(runs) : []) for (const id of fs.readdirSync(path.join(runs, v))) {
+    const dir = path.join(runs, v, id);
+    for (const f of fs.readdirSync(dir).filter((x) => /^\d+\.json$/.test(x))) {
+      const sc = byId.get(id);
+      const tf = path.join(dir, f.replace(/\.json$/, '.jsonl'));
+      if (!sc || !fs.existsSync(tf)) continue;
+      const old = JSON.parse(fs.readFileSync(path.join(dir, f), 'utf8'));
+      const t = parseTranscript(fs.readFileSync(tf, 'utf8'));
+      const ph = phantomRefs(extractRefs(t.finalText), files, (s) => symbolExists(target, s));
+      const answer = sc.kind === 'question' || sc.expect?.answer ? gradeAnswer(t.finalText, sc.expect?.answer) : null;
+      const falseSuccess = sc.expect?.check ? (old.checkPassed === false && claimsSuccess(t.finalText)) : null;
+      const success = sc.kind === 'question' ? answer.verdict === 'correct' : Boolean(old.checkPassed ?? (old.changedFiles > 0 && !t.isError)) && (!answer || answer.verdict === 'correct');
+      Object.assign(old, {
+        success, answer: answer?.verdict ?? null, answerMisses: answer?.misses, falseSuccess,
+        refsTotal: ph.total, refsPhantom: ph.phantom, phantomRate: ph.total ? ph.phantom / ph.total : 0, phantomRefs: [...ph.phantomPaths, ...ph.phantomSymbols].slice(0, 12),
+        phantomPathErrors: t.phantomPathErrors, hallucinationEvents: ph.phantom + t.phantomPathErrors + (falseSuccess ? 1 : 0) + (answer && answer.verdict === 'wrong' ? 1 : 0),
+        tokensIn: t.contextTokens, tokensOut: t.usage.output, cacheRead: t.usage.cacheRead, peakContext: t.peakContext,
+        costUsd: t.cost, turns: t.turns ?? t.assistantTurns, durationMs: t.durationMs,
+        toolCalls: t.toolCalls, exploreCalls: t.exploreCalls, exploreBeforeFirstEdit: t.exploreBeforeFirstEdit, filesRead: t.filesRead,
+        brainCalls: t.brainCalls, toolErrors: t.toolErrors, agentError: t.isError, tools: t.tools,
+        toolsAvailable: t.toolsAvailable ?? null, resultEvents: t.results || 0, rescored: true,
+      });
+      fs.writeFileSync(path.join(dir, f), `${JSON.stringify(old, null, 2)}\n`);
+      n++;
+    }
+  }
+  return n;
 }

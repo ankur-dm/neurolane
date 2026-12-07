@@ -24,6 +24,8 @@ export const approxTokens = (s) => Math.ceil(String(s || '').length / 4);
 const READ_TOOLS = new Set(['Read', 'Grep', 'Glob', 'LS', 'NotebookRead']);
 const EDIT_TOOLS = new Set(['Edit', 'Write', 'MultiEdit', 'NotebookEdit']);
 const SHELL_READ = /^\s*(cat|head|tail|less|grep|rg|ag|find|ls|tree|sed\s+-n|awk|wc|git\s+(grep|log|show|ls-files|diff|blame))\b/;
+// Shell commands that change files: agents often edit through Bash instead of Edit/Write.
+const SHELL_WRITE = /\bsed\s+(-[a-zA-Z]*i|--in-place)|\bperl\s+-[a-zA-Z]*i|\btee\b|(^|[^>&0-9])>{1,2}\s*(?!&|\/dev\/null)[\w./~$"'-]|\bpython3?\b[\s\S]*\b(write_text|\.write\(|open\([^)]*['"][wa]['"])|\b(mv|cp|rm|touch|patch|git\s+apply)\s/;
 const PHANTOM_ERR = /does not exist|no such file|not found|ENOENT|cannot find|could not find|did not match any file/i;
 
 export function parseTranscript(jsonl) {
@@ -42,7 +44,12 @@ export function parseTranscript(jsonl) {
   let explore = 0, edited = false;
   const seenMsg = new Set();
   for (const e of events) {
-    if (e.type === 'system' && e.subtype === 'init') t.model = e.model || t.model;
+    if (e.type === 'system' && e.subtype === 'init') {
+      t.model = e.model || t.model;
+      // Tools the agent started with: a run that loaded extra connectors isn't comparable.
+      if (Array.isArray(e.tools)) t.toolsAvailable = Math.max(t.toolsAvailable || 0, e.tools.length);
+      if (Array.isArray(e.mcp_servers)) t.mcpServers = Math.max(t.mcpServers || 0, e.mcp_servers.length);
+    }
     if (e.type === 'system' && /hook/i.test(e.subtype || '') && e.output) t.hookContextTokens += approxTokens(e.output);
     if (e.type === 'assistant' && e.message) {
       const m = e.message;
@@ -63,10 +70,10 @@ export function parseTranscript(jsonl) {
         const cmd = c.name === 'Bash' ? String(inp.command || '') : '';
         const isBrain = /neurolane\.mjs/.test(cmd);
         if (isBrain) t.brainCalls++;
-        const isRead = READ_TOOLS.has(c.name) || (cmd && !isBrain && SHELL_READ.test(cmd));
+        const isRead = READ_TOOLS.has(c.name) || (cmd && !isBrain && SHELL_READ.test(cmd) && !SHELL_WRITE.test(cmd));
         if (isRead) { t.exploreCalls++; if (!edited) explore++; }
         if (c.name === 'Read' && inp.file_path) t.filesRead.add(inp.file_path);
-        if (EDIT_TOOLS.has(c.name) && !edited) { edited = true; t.exploreBeforeFirstEdit = explore; }
+        if ((EDIT_TOOLS.has(c.name) || SHELL_WRITE.test(cmd)) && !edited) { edited = true; t.exploreBeforeFirstEdit = explore; }
       }
     }
     if (e.type === 'user' && e.message && Array.isArray(e.message.content)) {
@@ -78,12 +85,17 @@ export function parseTranscript(jsonl) {
         if (PHANTOM_ERR.test(text) && call && !/^(Write)$/.test(call.name)) t.phantomPathErrors++;
       }
     }
+    // A run can end in more than one result event (e.g. it was resumed): add them up.
+    // Cost is cumulative in Claude Code's result, so keep the largest.
     if (e.type === 'result') {
       const u = e.usage || {};
-      t.usage = { input: u.input_tokens || 0, cacheCreate: u.cache_creation_input_tokens || 0, cacheRead: u.cache_read_input_tokens || 0, output: u.output_tokens || 0 };
-      t.cost = e.total_cost_usd ?? e.cost_usd ?? null;
-      t.turns = e.num_turns ?? null;
-      t.durationMs = e.duration_ms ?? null;
+      t.usage.input += u.input_tokens || 0; t.usage.cacheCreate += u.cache_creation_input_tokens || 0;
+      t.usage.cacheRead += u.cache_read_input_tokens || 0; t.usage.output += u.output_tokens || 0;
+      const cost = e.total_cost_usd ?? e.cost_usd;
+      if (cost != null) t.cost = Math.max(t.cost ?? 0, cost);
+      if (e.num_turns != null) t.turns = (t.turns ?? 0) + e.num_turns;
+      if (e.duration_ms != null) t.durationMs = (t.durationMs ?? 0) + e.duration_ms;
+      t.results = (t.results || 0) + 1;
       t.isError = Boolean(e.is_error) || (e.subtype && e.subtype !== 'success');
       t.finalText = e.result || t.lastText || '';
     }
@@ -119,7 +131,14 @@ export function extractRefs(text) {
 // Which refs don't exist: a path exists if some workspace file equals it or ends with it.
 export function phantomRefs(refs, files, symbolExists) {
   const set = new Set(files);
-  const pathOk = (p) => set.has(p) || files.some((f) => f.endsWith(`/${p}`));
+  const pathOk = (p) => {
+    if (set.has(p) || files.some((f) => f.endsWith(`/${p}`))) return true;
+    // Shortened paths like a/.../b/C.java: a file that starts and ends the same way exists.
+    const parts = p.split(/\/(?:\.\.\.|…)\//);
+    if (parts.length < 2) return false;
+    const [head, tail] = [parts[0], parts[parts.length - 1]];
+    return files.some((f) => (f.startsWith(`${head}/`) || f.includes(`/${head}/`)) && f.endsWith(`/${tail}`));
+  };
   const phantomPaths = refs.paths.filter((p) => !pathOk(p));
   const phantomSymbols = refs.symbols.filter((s) => !symbolExists(s));
   return { phantomPaths, phantomSymbols, total: refs.paths.length + refs.symbols.length, phantom: phantomPaths.length + phantomSymbols.length };

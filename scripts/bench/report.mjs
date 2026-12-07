@@ -47,6 +47,7 @@ export const AGENT_METRICS = [
   ['mergeConflicts', 'Merge conflicts (parallel)', 'num', 'down'],
   ['duplicateNewFiles', 'Same new file in both sessions', 'num', 'down'],
   ['brainCalls', 'neurolane commands run', 'num', null],
+  ['toolsAvailable', 'Tools available at start (should match)', 'num', null],
 ];
 
 export function aggregate(rows, metrics, by = (r) => r.version) {
@@ -105,6 +106,11 @@ export function renderReport({ meta, engineRows, agentRows, versions, scenarios 
   if (engineRows.length) {
     // "none" injects nothing by definition, so the engine baseline is the first real version.
     out.push('## Engine tier (what each version hands the agent, no agent run)', '', table(aggregate(engineRows, ENGINE_METRICS), versions.filter((v) => v !== 'none'), ENGINE_METRICS));
+  }
+  const toolCounts = [...new Set(agentRows.map((r) => r.toolsAvailable).filter((n) => n != null))];
+  if (toolCounts.length > 1) {
+    const odd = agentRows.filter((r) => r.toolsAvailable !== Math.min(...toolCounts)).map((r) => `${r.version}/${r.scenario}#${r.rep} (${r.toolsAvailable})`);
+    out.push(`> **Uneven runs:** agents started with different tool counts (${toolCounts.join(', ')}), e.g. extra connectors loaded. Rerun these for a fair comparison: ${odd.slice(0, 10).join(', ')}.`, '');
   }
   if (agentRows.length) {
     out.push('## Agent tier (all scenarios)', '', table(aAgg, versions, AGENT_METRICS));

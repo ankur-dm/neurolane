@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { execFileSync } from 'node:child_process';
 import { parseTranscript, extractRefs, phantomRefs, gradeAnswer, scoreChanges, parseFired, scoreIgnition, fileRecall, claimsSuccess, globToRegex } from './score.mjs';
 import { prepare, changedFiles, NONE } from './workspace.mjs';
 import { runEngine } from './engine.mjs';
@@ -43,6 +44,29 @@ test('parseTranscript counts tokens, peak context, exploration and phantom path 
   assert.equal(t.phantomPathErrors, 1);
   assert.equal(t.cost, 0.12);
   assert.match(t.finalText, /computeTotal/);
+});
+
+test('pilot fixes: several result events add up, Bash edits count, shortened paths exist', () => {
+  const two = [
+    ev({ type: 'system', subtype: 'init', tools: ['Read', 'Bash'] }),
+    ev({ type: 'assistant', message: { id: 'a', usage: {}, content: [
+      { type: 'tool_use', id: 'x1', name: 'Grep', input: {} },
+      { type: 'tool_use', id: 'x2', name: 'Bash', input: { command: "sed -i 's/a/b/' src/a.js" } },
+      { type: 'tool_use', id: 'x3', name: 'Bash', input: { command: 'cat src/a.js' } },
+    ] } }),
+    ev({ type: 'result', num_turns: 3, duration_ms: 1000, total_cost_usd: 0.5, usage: { input_tokens: 10, output_tokens: 5 } }),
+    ev({ type: 'result', num_turns: 34, duration_ms: 270000, total_cost_usd: 1.5, result: 'ok', usage: { input_tokens: 90, output_tokens: 50 } }),
+  ].join('\n');
+  const t = parseTranscript(two);
+  assert.equal(t.usage.input, 100);
+  assert.equal(t.turns, 37);
+  assert.equal(t.durationMs, 271000);
+  assert.equal(t.cost, 1.5);
+  assert.equal(t.exploreBeforeFirstEdit, 1);
+  assert.equal(t.toolsAvailable, 2);
+  const ph = phantomRefs({ paths: ['expense-backend/.../siprouting/SipReminderService.java', 'expense-backend/.../Nope.java'], symbols: [] },
+    ['expense-backend/src/main/java/x/siprouting/SipReminderService.java'], () => true);
+  assert.deepEqual(ph.phantomPaths, ['expense-backend/.../Nope.java']);
 });
 
 test('extractRefs and phantomRefs find references that do not exist', () => {
@@ -99,6 +123,9 @@ test('prepare installs a version or strips neurolane, and the engine tier scores
   assert.ok(fs.existsSync(path.join(ws.dir, 'brain/engine/ignite.mjs')));
   assert.match(fs.readFileSync(path.join(ws.dir, '.claude/settings.json'), 'utf8'), /neurolane\.mjs/);
   assert.deepEqual(changedFiles(ws.dir), []);
+  fs.appendFileSync(path.join(ws.dir, 'package.json'), ' ');
+  assert.deepEqual(changedFiles(ws.dir), [{ path: 'package.json', status: 'M' }], 'first porcelain line keeps its path');
+  execFileSync('git', ['checkout', '-q', '--', 'package.json'], { cwd: ws.dir });
   const rows = runEngine({ ws, scenarios: [{ id: 's', kind: 'feature', ask: 'add a flag to the lane peers command', expect: { neurons: ['concept.parallel-lanes'], files: ['brain/engine/peers.mjs'] } }], target, work });
   assert.equal(rows.length, 1);
   assert.ok(rows[0].contextTokens > 0);

@@ -43,9 +43,9 @@ node scripts/bench/bench.mjs agent ... --reps 3                     # resumes: f
 node scripts/bench/bench.mjs report --out bench-results/myrepo      # rebuild report.md
 ```
 
-Options: `--versions` (any tags or refs, comma-separated; the first is the baseline), `--only id,id`, `--reps N`, `--model M`, `--max-turns N`, `--timeout-min N`, `--out DIR` (default `bench-results/<repo>`), `--work DIR` (scratch copies), `--keep` (keep workspaces to inspect), `--agent-cmd "codex exec --json {prompt}"` (another agent that prints the same stream-json).
+Commands: `engine`, `agent`, `rescore` (re-score saved transcripts after a scoring fix, no agent rerun) and `report`. Options: `--versions` (any tags or refs, comma-separated; the first is the baseline), `--only id,id`, `--reps N`, `--model M`, `--max-turns N`, `--timeout-min N`, `--out DIR` (default `bench-results/<repo>`), `--work DIR` (scratch copies), `--keep` (keep workspaces to inspect), `--agent-cmd "codex exec --json {prompt}"` (another agent that prints the same stream-json).
 
-The agent tier runs `claude -p` with `--permission-mode acceptEdits` and Bash allowed, inside the throwaway copy, with only the copy's project settings (`--setting-sources project,local`), so your own global settings and skills don't skew the comparison. The target repo needs a brain (`brain/nodes`) for any version but `none`.
+The agent tier runs `claude -p` with `--permission-mode acceptEdits` and Bash allowed, inside the throwaway copy, with only the copy's project settings (`--setting-sources project,local`) and no MCP servers or claude.ai connectors, so your own setup doesn't skew the comparison. The report warns when runs started with different tool counts. The target repo needs a brain (`brain/nodes`) for any version but `none`.
 
 Output in `--out`: `report.md` (side by side, with ▲/▼ against the baseline), `summary.json` (means and standard deviations per version), `engine.json|csv`, `agent.json|csv`, and `runs/<version>/<scenario>/<rep>.jsonl` (full transcripts) with `.json` scores.
 

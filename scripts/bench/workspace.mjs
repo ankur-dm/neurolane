@@ -14,7 +14,7 @@ const END = '<!-- neurolane:end -->';
 const LEGACY_HEADING = '# Working in this repo: the brain comes first';
 const ID = ['-c', 'user.name=neurolane-bench', '-c', 'user.email=bench@neurolane.invalid'];
 
-export const git = (cwd, args, opts = {}) => execFileSync('git', args, { cwd, stdio: ['ignore', 'pipe', 'pipe'], encoding: 'utf8', maxBuffer: 1 << 28, ...opts }).trim();
+export const git = (cwd, args, opts = {}) => execFileSync('git', args, { cwd, stdio: ['ignore', 'pipe', 'pipe'], encoding: 'utf8', maxBuffer: 1 << 28, ...opts }).replace(/\s+$/, ''); // trimEnd only: porcelain lines start with a space
 const tryGit = (cwd, args) => { try { return git(cwd, args); } catch { return null; } };
 
 // Submodule paths the target declares, with the commit it records for each.
