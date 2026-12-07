@@ -64,6 +64,7 @@ test('pilot fixes: several result events add up, Bash edits count, shortened pat
   assert.equal(t.cost, 1.5);
   assert.equal(t.exploreBeforeFirstEdit, 1);
   assert.equal(t.toolsAvailable, 2);
+  assert.match(t.writtenText, /sed -i/);
   const ph = phantomRefs({ paths: ['expense-backend/.../siprouting/SipReminderService.java', 'expense-backend/.../Nope.java'], symbols: [] },
     ['expense-backend/src/main/java/x/siprouting/SipReminderService.java'], () => true);
   assert.deepEqual(ph.phantomPaths, ['expense-backend/.../Nope.java']);

@@ -36,7 +36,7 @@ export function parseTranscript(jsonl) {
   }
   const t = {
     tools: {}, toolCalls: 0, exploreCalls: 0, exploreBeforeFirstEdit: null, brainCalls: 0,
-    filesRead: new Set(), toolErrors: 0, phantomPathErrors: 0, peakContext: 0, assistantTurns: 0,
+    filesRead: new Set(), written: [], toolErrors: 0, phantomPathErrors: 0, peakContext: 0, assistantTurns: 0,
     usage: { input: 0, cacheCreate: 0, cacheRead: 0, output: 0 }, cost: null, turns: null,
     durationMs: null, isError: false, finalText: '', hookContextTokens: 0, model: null,
   };
@@ -73,6 +73,8 @@ export function parseTranscript(jsonl) {
         const isRead = READ_TOOLS.has(c.name) || (cmd && !isBrain && SHELL_READ.test(cmd) && !SHELL_WRITE.test(cmd));
         if (isRead) { t.exploreCalls++; if (!edited) explore++; }
         if (c.name === 'Read' && inp.file_path) t.filesRead.add(inp.file_path);
+        // What the agent wrote, so a re-score can tell its own new code from invented code.
+        if (EDIT_TOOLS.has(c.name) || cmd) t.written.push(String(inp.content || ''), String(inp.new_string || ''), cmd, ...(inp.edits || []).map((x) => String(x.new_string || '')), String(inp.file_path || ''));
         if ((EDIT_TOOLS.has(c.name) || SHELL_WRITE.test(cmd)) && !edited) { edited = true; t.exploreBeforeFirstEdit = explore; }
       }
     }
@@ -103,6 +105,8 @@ export function parseTranscript(jsonl) {
   if (!t.finalText) t.finalText = t.lastText || '';
   if (t.exploreBeforeFirstEdit === null) t.exploreBeforeFirstEdit = explore;
   t.filesRead = t.filesRead.size;
+  t.writtenText = t.written.join('\n');
+  delete t.written;
   t.contextTokens = t.usage.input + t.usage.cacheCreate + t.usage.cacheRead;
   delete t.lastText;
   return t;

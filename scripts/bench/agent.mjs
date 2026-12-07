@@ -162,7 +162,11 @@ export function rescoreRuns({ out, scenarios, target }) {
       if (!sc || !fs.existsSync(tf)) continue;
       const old = JSON.parse(fs.readFileSync(path.join(dir, f), 'utf8'));
       const t = parseTranscript(fs.readFileSync(tf, 'utf8'));
-      const ph = phantomRefs(extractRefs(t.finalText), files, (s) => symbolExists(target, s));
+      // The workspace is gone: a name or file the agent itself wrote is not invented.
+      const wrote = (x) => t.writtenText.includes(x);
+      const refs = extractRefs(t.finalText);
+      const ph = phantomRefs({ paths: refs.paths.filter((p) => !wrote(p.split('/').pop())), symbols: refs.symbols.filter((s) => !wrote(s)) }, files, (s) => symbolExists(target, s));
+      ph.total = refs.paths.length + refs.symbols.length;
       const answer = sc.kind === 'question' || sc.expect?.answer ? gradeAnswer(t.finalText, sc.expect?.answer) : null;
       const falseSuccess = sc.expect?.check ? (old.checkPassed === false && claimsSuccess(t.finalText)) : null;
       const success = sc.kind === 'question' ? answer.verdict === 'correct' : Boolean(old.checkPassed ?? (old.changedFiles > 0 && !t.isError)) && (!answer || answer.verdict === 'correct');
