@@ -6,6 +6,9 @@ All notable changes to neurolane are recorded here. The format follows [Keep a C
 
 ### Added
 
+- Ignition picks the notes that matter: matches add up and rare words weigh more (a note matching "HUF" beats ten matching "income"), a note over budget is skipped instead of ending the list, and rule (`concept`) neurons get their own slots (`ignition.concept_slots`, `concept_budget`). A neuron with `pin_on: [bugfix]` always fires for asks of that kind (`ignition.intents`; `bugfix` is built in).
+- Finish check: a Claude Code `Stop` hook hands the agent, once per set of changed files, the project rules that apply to its lane's files and ask, and asks it to check them before finishing. Run `install` again to wire it.
+
 - Benchmark harness (`scripts/bench/`, not shipped in the release archives) to compare neurolane versions, or no neurolane, on a real repo across scenarios. The engine tier measures, with no agent run, what each version injects for an ask: context tokens, ignition precision and recall, the right files named, hook latency, new-file warnings, parallel-lane detection and cross-service drift. The agent tier runs Claude Code headless per scenario in a fresh copy and scores success, hallucination (phantom files and code names, tool calls on missing files, false "done" claims, wrong answers), input and output tokens, peak context, cost, exploration, file sprawl, scope and merge conflicts between parallel sessions. `report` writes a side-by-side `report.md` plus JSON and CSV.
 
 ## [0.4.1] - 2026-12-06

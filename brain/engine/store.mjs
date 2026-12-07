@@ -47,6 +47,12 @@ export const DEFAULT_SCHEMA = {
     tree_up_weight: 0.3,
     memory_decay: 0.5,
     refractory_turns: 2,
+    concept_slots: 2, // rule (concept) neurons get their own slots outside top_k
+    concept_budget: 600, // and their own token budget
+    // Kinds of ask; a neuron with pin_on: [<name>] always fires for a matching ask.
+    intents: {
+      bugfix: '\\b(bug|bugs|fix|fixes|fixed|broken|regression|crash\\w*|GH-\\d+|BUG-\\w+|issue #?\\d+)\\b',
+    },
   },
   lanes: {
     required_for_code_edits: true,
@@ -209,7 +215,7 @@ function normalizeNode(data, body, archived) {
 }
 
 const ORDER = ['id', 'kind', 'title', 'parent', 'lifecycle', 'status', 'lane', 'provisional', 'pending_removal', 'version',
-  'created', 'updated', 'summary', 'on_fire', 'receptors', 'fires_on', 'threshold', 'facets', 'refs', 'tags', 'owner',
+  'created', 'updated', 'summary', 'on_fire', 'receptors', 'fires_on', 'pin_on', 'threshold', 'facets', 'refs', 'tags', 'owner',
   'metrics', 'superseded_by', 'replaces', 'deprecation_reason', 'children_hash', 'changelog'];
 function orderNode(d) {
   const out = {};

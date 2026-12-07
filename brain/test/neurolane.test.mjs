@@ -665,3 +665,41 @@ test('eco registry as a phonebook: a pushed service is published as a link, read
   assert.match(s.neurolane('eco', 'publish', '--registry', reg, '--main'), /Stored a copy of the card because brain\/ecosystem has uncommitted changes/);
   delete process.env.NEUROLANE_CACHE;
 });
+
+test('ignition: rare words outrank common ones, rules get their own slots, bug asks pin the bug rule', () => {
+  const s = sandbox(); seed(s);
+  // Ten notes share the common word "income"; one note is about the rare word "huf".
+  for (let i = 0; i < 10; i++) s.neurolane('add', `be.income-${i}`, '--kind', 'impl-be', '--parent', 'domain.accounts', '--title', `Income ${i}`, '--summary', `Income view ${i} `.repeat(12), '--terms', 'income');
+  s.neurolane('add', 'be.huf', '--kind', 'impl-be', '--parent', 'domain.accounts', '--title', 'HUF', '--summary', 'Hindu undivided family entities', '--terms', 'huf');
+  s.neurolane('add', 'concept.fix-has-test', '--kind', 'concept', '--parent', 'vision', '--title', 'Fixed bugs have tests', '--summary', 'Log every fixed bug and name it in a test', '--terms', 'regression test');
+  const f = path.join(s.dir, 'brain', 'nodes', 'concept.fix-has-test.md');
+  fs.writeFileSync(f, fs.readFileSync(f, 'utf8').replace(/^kind: concept$/m, 'kind: concept\npin_on: [bugfix]'));
+  s.neurolane('build');
+  const out = s.neurolane('ignite', '--text', 'how much income tax would an HUF save', '--dry');
+  const order = [...out.matchAll(/^- (\S+) /gm)].map((m) => m[1]);
+  assert.equal(order[0], 'be.huf', 'the rare match leads');
+  assert.ok(order.length > 2, 'notes past the budget are skipped, not the end of the list');
+  const bug = s.neurolane('ignite', '--text', 'GH-12: the export button does nothing', '--dry');
+  assert.match(bug, /concept\.fix-has-test .*pinned to bugfix asks/);
+  assert.doesNotMatch(s.neurolane('ignite', '--text', 'add an export button', '--dry'), /fix-has-test/);
+});
+
+test('stop hook: before finishing, the agent gets the rules for what it changed, once', () => {
+  const s = sandbox(); seed(s);
+  s.neurolane('add', 'concept.fix-has-test', '--kind', 'concept', '--parent', 'vision', '--title', 'Fixed bugs have tests', '--summary', 'Log every fixed bug and name it in a test', '--terms', 'regression test');
+  const f = path.join(s.dir, 'brain', 'nodes', 'concept.fix-has-test.md');
+  fs.writeFileSync(f, fs.readFileSync(f, 'utf8').replace(/^kind: concept$/m, 'kind: concept\npin_on: [bugfix]'));
+  s.neurolane('build');
+  fs.writeFileSync(path.join(s.dir, 'x.txt'), 'x'); s.git('add', '-A'); s.git('commit', '-qm', 'init');
+  assert.equal(s.hook('stop', {}).stdout, '', 'no lane, nothing to check');
+  s.neurolane('lane', 'open', '--ask', 'Fix bug GH-7: signup validation rejects plus signs');
+  const file = path.join(s.dir, 'src/server/validators/signup.ts');
+  fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, 'x');
+  s.hook('post-edit', { tool_input: { file_path: file } });
+  const out = JSON.parse(s.hook('stop', {}).stdout);
+  assert.equal(out.decision, 'block');
+  assert.match(out.reason, /concept\.validation/, 'the rule its file reaches');
+  assert.match(out.reason, /concept\.fix-has-test/, 'the rule pinned to bug asks');
+  assert.equal(s.hook('stop', {}).stdout, '', 'asked once per set of changed files');
+  assert.equal(s.hook('stop', { stop_hook_active: true }).stdout, '');
+});

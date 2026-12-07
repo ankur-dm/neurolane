@@ -7,35 +7,61 @@ import { loadIndex, spread, stemmedLine, codeLine } from './graph.mjs';
 
 const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
+// How telling a receptor is: a term or symbol few neurons share counts for more than one
+// many do ("HUF" beats "income"). Inverse document frequency over the live neurons.
+const idf = (n, df) => Math.log(1 + n / Math.max(1, df));
+
+// Asks of a kind (a bug fix, ...) the schema names in ignition.intents: {name: regex}.
+export function askIntents(cfg, text) {
+  const out = [];
+  for (const [name, re] of Object.entries(cfg?.intents || {})) {
+    try { if (new RegExp(re, 'i').test(text)) out.push(name); } catch { /* a bad pattern never breaks ignition */ }
+  }
+  return out;
+}
+
 export function matchSeeds(brain, idx, { text = '', files = [], signal }) {
   const seeds = new Map();
-  const bump = (id, w, why) => {
+  const total = Object.keys(idx.nodes).length || 1;
+  // charge (0..1) drives threshold and spreading as before; score adds up every match,
+  // weighted by how rare it is, and decides the order among neurons that fire.
+  const bump = (id, w, why, score = w) => {
     const n = idx.nodes[id];
     if (!n || !isLive(n)) return;
     if (Array.isArray(n.fires_on) && n.fires_on.length && signal && !n.fires_on.includes(signal)) return;
     const prev = seeds.get(id);
-    if (!prev) seeds.set(id, { charge: Math.min(1, w), why, hits: 1 });
+    if (!prev) seeds.set(id, { charge: Math.min(1, w), why, hits: 1, score, best: score });
     else {
       prev.hits += 1;
-      const charge = Math.min(1, Math.max(prev.charge, w) + 0.1);
-      if (w > prev.charge) prev.why = why;
-      prev.charge = charge;
+      prev.score += score;
+      if (score > prev.best) { prev.why = why; prev.best = score; }
+      prev.charge = Math.min(1, Math.max(prev.charge, w) + 0.1);
     }
   };
   if (text) {
     const line = stemmedLine(text);
     for (const [key, list] of Object.entries(idx.receptors.terms)) {
       if (!line.includes(` ${key} `)) continue;
-      for (const [id, w, orig] of list) bump(id, w, `matched "${orig || key}"`);
+      const rare = idf(total, list.length);
+      for (const [id, w, orig] of list) bump(id, w, `matched "${orig || key}"`, w * rare);
     }
     for (const [sym, list] of Object.entries(idx.receptors.symbols)) {
       if (!new RegExp(`(^|[^A-Za-z0-9_])${escapeRe(sym)}([^A-Za-z0-9_]|$)`).test(text)) continue;
-      for (const [id, w] of list) bump(id, w, `mentions symbol ${sym}`);
+      const rare = idf(total, list.length);
+      for (const [id, w] of list) bump(id, w, `mentions symbol ${sym}`, w * rare);
+    }
+    // A neuron pinned to an ask's intent (e.g. the bug-fix rule on every bug ask) always fires.
+    const intents = askIntents(brain.schema.ignition, text);
+    if (intents.length) {
+      for (const [id, n] of Object.entries(idx.nodes)) {
+        const hit = (n.pin_on || []).find((x) => intents.includes(x));
+        if (hit) bump(id, 1, `pinned to ${hit} asks`, idf(total, 1));
+      }
     }
   }
   for (const f of files) {
     const rel = path.isAbsolute(f) ? path.relative(brain.root, f) : f;
-    for (const [glob, id, w] of idx.receptors.paths) if (globMatch(glob, rel)) bump(id, w, `file ${rel} matches ${glob}`);
+    for (const [glob, id, w] of idx.receptors.paths) if (globMatch(glob, rel)) bump(id, w, `file ${rel} matches ${glob}`, w * idf(total, 1));
   }
   return seeds;
 }
@@ -62,22 +88,48 @@ export function ignite(brain, { text = '', files = [], signal, remember = true, 
     const th = n.threshold ?? cfg.threshold;
     if (charge >= th) cands.push({ id, n, charge, why: v.why, seed: seeds.has(id) });
   }
-  cands.sort((a, b) => b.charge - a.charge || (b.seed - a.seed));
+  // Order: charge plus the seed's relative match score, so a rare, specific match outranks
+  // a common word that also reached full charge (ties used to fall back to index order).
+  const maxScore = Math.max(0, ...[...seeds.values()].map((s) => s.score || 0)) || 1;
+  for (const c of cands) c.rank = c.charge + (seeds.get(c.id)?.score || 0) / maxScore;
+  cands.sort((a, b) => b.rank - a.rank || b.charge - a.charge || (b.seed - a.seed));
 
   const fired = [];
   const still = [];
   let card;
   try { card = hasEco(brain) ? loadOwn(brain) : null; } catch { card = null; }
-  let used = 0;
-  for (const c of cands) {
-    if (fired.length >= cfg.top_k) break;
+  const take = (c) => {
     const mem = st.nodes[c.id];
     const recent = mem && mem.injected != null && st.turn - mem.injected <= cfg.refractory_turns && c.charge <= (mem.peak ?? 0) + 0.1;
-    if (recent) { still.push(c.id); continue; }
-    const text1 = fmt(c, card);
-    if (used + approxTokens(text1) > cfg.token_budget) break;
-    used += approxTokens(text1);
-    fired.push({ ...c, text: text1 });
+    if (recent) { still.push(c.id); return null; }
+    return fmt(c, card);
+  };
+  // Rules (concept neurons) get their own slots and budget, so notes about screens and code
+  // never crowd them out.
+  const slots = cfg.concept_slots ?? 2;
+  const conceptBudget = cfg.concept_budget ?? 600;
+  let usedC = 0;
+  const picked = new Set();
+  for (const c of cands) {
+    if (picked.size >= slots) break;
+    if (c.n.kind !== 'concept') continue;
+    const t = take(c);
+    picked.add(c.id);
+    if (!t || usedC + approxTokens(t) > conceptBudget) continue;
+    usedC += approxTokens(t);
+    fired.push({ ...c, text: t });
+  }
+  let used = 0, rest = 0;
+  for (const c of cands) {
+    if (rest >= cfg.top_k) break;
+    if (picked.has(c.id)) continue;
+    const t = take(c);
+    if (!t) continue;
+    // A note that doesn't fit is skipped, not the end: a shorter one may still fit.
+    if (used + approxTokens(t) > cfg.token_budget) continue;
+    used += approxTokens(t);
+    rest += 1;
+    fired.push({ ...c, text: t });
   }
   for (const c of cands) {
     const m = (st.nodes[c.id] ||= { charge: 0 });

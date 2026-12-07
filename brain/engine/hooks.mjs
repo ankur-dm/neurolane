@@ -2,8 +2,8 @@
 // JSON on stdin and never need a server. Agents without hooks call `gate` and `ignite` directly.
 import fs from 'node:fs';
 import path from 'node:path';
-import { globMatch } from './store.mjs';
-import { ignite, formatIgnition } from './ignite.mjs';
+import { globMatch, isLive } from './store.mjs';
+import { ignite, formatIgnition, askIntents } from './ignite.mjs';
 import { currentLane } from './lanes.mjs';
 import { newFileAdvice } from './layout.mjs';
 import { relatedPeers, formatPeers, unseen } from './peers.mjs';
@@ -110,4 +110,46 @@ export async function onPostEdit(brain) {
   const res = ignite(brain, { files: [rel], signal: 'code-change' });
   const peers = peerNotice(brain, { lane, files: [rel] });
   emit('PostToolUse', [advice, formatIgnition(res), peers, safe(() => ecoNudge(brain, rel))].filter(Boolean).join('\n\n'));
+}
+
+// The rules (concept neurons) that apply to a lane's work: those its touched files reach
+// through the graph, and those pinned to the kind of ask it was opened for (a bug fix...).
+export function finishRules(brain, lane) {
+  const rules = new Map();
+  if (lane.files?.length) {
+    const res = ignite(brain, { files: lane.files, signal: 'code-change', remember: false });
+    for (const f of res.fired) if (f.n.kind === 'concept') rules.set(f.id, f.n);
+  }
+  const asks = [lane.ask, ...(lane.asks || [])].filter(Boolean).join('\n');
+  const intents = askIntents(brain.schema.ignition, asks);
+  if (intents.length) {
+    for (const n of brain.loadNodes().values()) {
+      if (isLive(n) && (n.pin_on || []).some((x) => intents.includes(x))) rules.set(n.id, n);
+    }
+  }
+  if (asks) {
+    const res = ignite(brain, { text: asks, remember: false });
+    for (const f of res.fired) if (f.n.kind === 'concept') rules.set(f.id, f.n);
+  }
+  return [...rules.values()];
+}
+
+// Stop: before the agent says it is done, hand it the project rules that apply to what it
+// changed, once per set of changed files. It may only finish after checking them.
+export async function onStop(brain) {
+  const input = await readStdin();
+  if (!brain.exists() || input.stop_hook_active) return;
+  const lane = currentLane(brain);
+  if (!lane || !lane.files?.length) return;
+  const key = [...lane.files].sort().join('|');
+  if (lane.finish_checked === key) return;
+  const rules = finishRules(brain, lane);
+  lane.finish_checked = key;
+  brain.saveLane(lane);
+  if (!rules.length) return;
+  const list = rules.map((n) => `- ${n.id}: ${n.summary || n.title}${n.on_fire ? `\n    now: ${n.on_fire}` : ''}`).join('\n');
+  process.stdout.write(JSON.stringify({
+    decision: 'block',
+    reason: `[brain] Before you finish, check your change against the project rules that apply to it (${lane.files.length} changed file(s)):\n${list}\nRun any check they name. Fix what doesn't comply; if everything does, say so in one line and finish.`,
+  }));
 }

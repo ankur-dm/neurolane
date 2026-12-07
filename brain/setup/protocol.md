@@ -47,7 +47,7 @@ Commit the `brain/` changes with the code they describe.
   - `--terms` for the words people use, with optional weights (`validation,validate:0.9`).
   - `--symbols` for code identifiers.
   - `--paths` for file globs. These are also the `code:` list agents edit, so point them at the real files a neuron owns today, never at files you hope to create.
-- Put cross-cutting ideas such as validation, auth, payments or notifications in a `concept` neuron, linked with `about` to every neuron that implements them.
+- Put cross-cutting ideas such as validation, auth, payments or notifications in a `concept` neuron, linked with `about` to every neuron that implements them. A rule that applies to a whole kind of ask (every bug fix must be logged, say) gets `pin_on: [bugfix]` so it always fires for those asks.
 - `kind`, facet types, synapse types and signals are registered in `brain/schema.yaml`. Add a new one there instead of misusing an existing one.
 - Never reuse an id. Never delete neuron files by hand: use lanes, then `archive` (only with the user's approval).
 
