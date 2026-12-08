@@ -4,6 +4,8 @@ All notable changes to neurolane are recorded here. The format follows [Keep a C
 
 ## [Unreleased]
 
+## [0.5.1] - 2026-12-08
+
 ### Fixed
 
 - New-file advice sees the files of checked-out git submodules. Before, existing folders inside a submodule were called "a new folder", with the wrong naming style.
@@ -103,7 +105,8 @@ First tagged release.
 - `version` (also `--version`) prints the installed release.
 - Versioned releases: `scripts/release/bump.mjs` and `scripts/release/build.mjs`, and a GitHub Actions workflow that publishes `.tar.gz` and `.zip` archives with `SHA256SUMS` as soon as a new version lands on main (or a `vX.Y.Z` tag is pushed).
 
-[Unreleased]: https://github.com/ankur-dm/neurolane/compare/v0.5.0...HEAD
+[Unreleased]: https://github.com/ankur-dm/neurolane/compare/v0.5.1...HEAD
+[0.5.1]: https://github.com/ankur-dm/neurolane/compare/v0.5.0...v0.5.1
 [0.5.0]: https://github.com/ankur-dm/neurolane/compare/v0.4.1...v0.5.0
 [0.4.1]: https://github.com/ankur-dm/neurolane/compare/v0.4.0...v0.4.1
 [0.4.0]: https://github.com/ankur-dm/neurolane/compare/v0.3.0...v0.4.0

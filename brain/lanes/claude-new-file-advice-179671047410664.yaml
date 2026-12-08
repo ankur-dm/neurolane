@@ -1,6 +1,6 @@
 name: claude-new-file-advice-179671047410664
 branch: claude/new-file-advice-179671047410664
-status: open
+status: promoted
 opened: 2026-12-08
 ask: New-file advice sees files inside git submodules, and warns about lookalike new files whose name repeats an existing sibling's name parts
 validation:
@@ -33,3 +33,5 @@ nodes: []
 links: []
 removals: []
 files: []
+merged: 2026-12-08
+promoted: 2026-12-08
