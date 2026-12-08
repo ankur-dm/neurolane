@@ -4,6 +4,8 @@ All notable changes to neurolane are recorded here. The format follows [Keep a C
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-08
+
 ### Added
 
 - Ignition picks the notes that matter: matches add up and rare words weigh more (a note matching "chargeback" beats ten matching "order"), a note over budget is skipped instead of ending the list, and rule (`concept`) neurons get their own slots (`ignition.concept_slots`, `concept_budget`). A neuron with `pin_on: [bugfix]` always fires for asks of that kind (`ignition.intents`; `bugfix` is built in).
@@ -96,7 +98,8 @@ First tagged release.
 - `version` (also `--version`) prints the installed release.
 - Versioned releases: `scripts/release/bump.mjs` and `scripts/release/build.mjs`, and a GitHub Actions workflow that publishes `.tar.gz` and `.zip` archives with `SHA256SUMS` as soon as a new version lands on main (or a `vX.Y.Z` tag is pushed).
 
-[Unreleased]: https://github.com/ankur-dm/neurolane/compare/v0.4.1...HEAD
+[Unreleased]: https://github.com/ankur-dm/neurolane/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/ankur-dm/neurolane/compare/v0.4.1...v0.5.0
 [0.4.1]: https://github.com/ankur-dm/neurolane/compare/v0.4.0...v0.4.1
 [0.4.0]: https://github.com/ankur-dm/neurolane/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/ankur-dm/neurolane/compare/v0.2.0...v0.3.0

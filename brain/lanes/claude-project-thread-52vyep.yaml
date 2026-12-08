@@ -1,6 +1,6 @@
 name: claude-project-thread-52vyep
 branch: claude/project-thread-52vyep
-status: open
+status: promoted
 opened: 2026-12-07
 ask: "Add a benchmark harness that compares neurolane versions (none, v0.1 to v0.4.1) across scenarios: engine tier (ignition accuracy, context tokens, file recall, gate, peers, eco drift) and agent tier (headless Claude runs scored for tokens, tool use, sprawl, hallucination, correctness), with a report"
 validation:
@@ -28,3 +28,5 @@ links: ["impl-infra.bench|about|impl-infra.release", "impl-infra.bench|depends_o
 removals: []
 files: []
 updates: [impl-infra.release, vision]
+merged: 2026-12-08
+promoted: 2026-12-08
