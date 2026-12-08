@@ -18,6 +18,7 @@ Every change also goes through the brain first, in a **change lane** tied to the
   - [v0.2.0: extend existing files, follow the repo layout](#v020-extend-existing-files-follow-the-repo-layout)
   - [v0.3.0: parallel sessions see each other](#v030-parallel-sessions-see-each-other)
   - [v0.4.0: plugs and sockets between services (alpha)](#v040-plugs-and-sockets-between-services-alpha)
+  - [v0.5.0: the right rules at the right moment, at less cost](#v050-the-right-rules-at-the-right-moment-at-less-cost)
 - [Install a release](#install-a-release)
 - [Using it](#using-it)
 - [Docs](#docs)
@@ -116,6 +117,7 @@ stateDiagram-v2
 | **v0.2.0** | Agents extend the files that already own a behaviour, and new files follow the repo's layout. |
 | **v0.3.0** | Agents working in parallel see each other's related changes, and fit to them. |
 | **v0.4.0** | Plugs and sockets (alpha): how services connect, so agents can see several services as one system. |
+| **v0.5.0** | The project's own rules reach the agent while it writes the code, with less bookkeeping, so it beats a plain agent on cost and time. |
 
 See [`CHANGELOG.md`](CHANGELOG.md) for the full list.
 
@@ -239,12 +241,38 @@ What v0.4.0 adds, in short:
 - For many services: a shared registry that stores links to each repo rather than copies (`eco publish`), notices only for the clients a change reaches (`eco changes`), and `eco cascade` to see how far a change travels across tiers.
 - Neurons that own a socket or plug show an `edges:` line when they fire, so a code change that alters an edge is flagged for review.
 
+### v0.5.0: the right rules at the right moment, at less cost
+
+**The problem.** Every team has rules that live in nobody's code: "no floating buttons", "a new database collection needs a review", "every bug fix is logged with a test". A plain agent can't know them, so it breaks them. Earlier versions stored such rules as neurons, but often didn't show them: a busy note crowded them out, they matched the wrong words, or they arrived only when the agent was done. The process also cost time, with brain commands on every small change and a full test run after every edit.
+
+**What we built.**
+
+- **Better matching.** Rare words count for more than common ones ("chargeback" beats "order"), a note's own text counts as well as its listed terms, and a note that doesn't fit the budget is skipped rather than ending the list. Rule (`concept`) neurons get their own slots.
+- **Rules for a kind of request.** `pin_on: [bugfix]` makes a rule fire on every bug fix, and `must_change` names a file such a change must touch, such as a fixed-bugs log.
+- **Rules while the agent writes.** A rule fires on what the new code uses (say `FloatingActionButton`), right after the edit, including edits made by shell commands.
+- **A quiet finish check.** Before the agent says it is done, a check names only the rules that clearly apply and that it hasn't seen yet in this session. Otherwise it says nothing.
+- **Less bookkeeping.** Lanes open by themselves, hooks record every changed file, and a new file joins the neuron that owns the change. A small change needs no brain commands, and a new capability needs one `add` at the end. Tests: related tests while working, the full suite once before a commit.
+
+```mermaid
+flowchart LR
+    Ask["Request"] --> P["Prompt: notes + pinned rules"]
+    P --> W["Agent writes code<br/>(edit or shell)"]
+    W --> R["Rules the new code touches"]
+    R --> W
+    W --> F{"Finish check:<br/>an unseen rule applies,<br/>or a must_change file untouched?"}
+    F -->|"no"| Done["Done, no extra turn"]
+    F -->|"yes"| Fix["Fix only what breaks it"]
+    Fix --> Done
+```
+
+**Measured.** We tested on a real multi-repo app (web, mobile and backend) with the benchmark in `scripts/bench`. In coding tasks that depend on unwritten owner decisions, a plain agent got 0 of 6 right. v0.5.0 got 6 of 6, at 28% less cost than putting every note in one big `CLAUDE.md`. On 14 everyday, bug and multi-step tasks it was 8% cheaper and 19% faster than a plain agent. Most of the gain came on long chains of requests. On a second project it was never tuned for, it showed a connected note for every request, up from 85%, with less text.
+
 ## Install a release
 
 Pick a version from [Releases](https://github.com/ankur-dm/neurolane/releases) and pin it. From the root of the repo you want to map:
 
 ```sh
-V=v0.4.0
+V=v0.5.0
 curl -fsSL https://github.com/ankur-dm/neurolane/releases/download/$V/neurolane-$V.tar.gz \
   | tar -xz --strip-components=1 neurolane-$V/brain
 node brain/neurolane.mjs init --vision "One or two sentences about the product"
@@ -273,7 +301,7 @@ Skills use the [Agent Skills](https://agentskills.io) `SKILL.md` format. For an 
 Upgrades replace only the CLI, engine, skills and hooks. Your neurons, lanes, synapses and `schema.yaml` stay as they are.
 
 ```sh
-V=v0.4.0
+V=v0.5.0
 rm -rf brain/engine brain/setup brain/git-hooks
 curl -fsSL https://github.com/ankur-dm/neurolane/releases/download/$V/neurolane-$V.tar.gz \
   | tar -xz --strip-components=1 neurolane-$V/brain

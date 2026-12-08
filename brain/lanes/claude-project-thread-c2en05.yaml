@@ -1,6 +1,6 @@
 name: claude-project-thread-c2en05
 branch: claude/project-thread-c2en05
-status: open
+status: promoted
 opened: 2026-12-07
 ask: "Benchmark harness for harder scenarios: flat-docs arm (same brain facts in one CLAUDE.md), brain overlay neurons, setup that adds files, chain scenarios (sequential sessions), staggered parallel pairs with merged-branch checks, first-reads file recall, rescue and harm in the report"
 validation:
@@ -25,3 +25,5 @@ links: []
 removals: []
 files: []
 updates: [impl-infra.bench, impl-be.cli]
+merged: 2026-12-08
+promoted: 2026-12-08
