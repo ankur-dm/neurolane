@@ -4,6 +4,11 @@ All notable changes to neurolane are recorded here. The format follows [Keep a C
 
 ## [Unreleased]
 
+### Fixed
+
+- New-file advice sees the files of checked-out git submodules. Before, existing folders inside a submodule were called "a new folder", with the wrong naming style.
+- A new file whose name repeats a sibling's whole name, such as `OtpRateLimitFilter` beside `RateLimitingFilter` or `LateInvoiceService` beside `InvoiceService`, is now warned about as a lookalike, even in a folder a neuron covers. Tests named after what they test don't count.
+
 ## [0.5.0] - 2026-12-08
 
 ### Added

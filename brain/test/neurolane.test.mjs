@@ -226,6 +226,29 @@ test('creating a file no neuron covers warns with what to extend instead', () =>
   assert.match(gated.stdout, /Looks like an existing file: src\/server\/routes\/user-routes\.ts/, 'hookless agents get the same warning from gate');
 });
 
+test('new-file advice: a name that repeats a sibling\'s name is a lookalike, and submodule files count', () => {
+  const s = sandbox(); seed(s); sampleRepo(s);
+  s.git('checkout', '-q', '-b', 'feat/x');
+  s.neurolane('lane', 'open', '--ask', 'signup checks');
+  const gate = (rel) => spawnSync('node', ['brain/neurolane.mjs', 'gate', rel], { cwd: s.dir, encoding: 'utf8' }).stdout;
+  assert.match(gate('src/server/validators/strict-signup-rules.ts'), /looks like a copy of existing code[\s\S]*Looks like an existing file: src\/server\/validators\/signup-rules\.ts/);
+  assert.doesNotMatch(gate('src/server/validators/password-rules.ts'), /New file/, 'sharing one word is not a copy');
+
+  // A submodule's files are existing code, not a new folder.
+  const lib = fs.mkdtempSync(path.join(os.tmpdir(), 'neurolane-sub-'));
+  const g = (cwd, ...a) => execFileSync('git', a, { cwd, stdio: 'pipe' });
+  g(lib, 'init', '-q', '-b', 'main'); g(lib, 'config', 'user.email', 't@t'); g(lib, 'config', 'user.name', 't');
+  fs.mkdirSync(path.join(lib, 'src', 'billing'), { recursive: true });
+  fs.writeFileSync(path.join(lib, 'src', 'billing', 'InvoiceService.java'), 'class InvoiceService {}\n');
+  g(lib, 'add', '-A'); g(lib, 'commit', '-q', '-m', 'init');
+  g(s.dir, '-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', lib, 'billing-svc');
+  const sub = gate('billing-svc/src/billing/LateInvoiceService.java');
+  assert.doesNotMatch(sub, /is a new folder/);
+  assert.match(sub, /Looks like an existing file: billing-svc\/src\/billing\/InvoiceService\.java/);
+  assert.doesNotMatch(gate('billing-svc/src/billing/InvoiceServiceTest.java'), /Looks like/, 'a test named after its subject is not a copy');
+  fs.rmSync(lib, { recursive: true, force: true });
+});
+
 test('queries stay small and the viewer renders', () => {
   const s = sandbox(); seed(s);
   assert.match(s.neurolane('expand', 'domain.accounts', '--depth', '2'), /be\.signup-validator/);
@@ -808,6 +831,9 @@ test('post-bash hook fires the rules for code a command wrote, once', () => {
   assert.equal(s.hook('post-bash', {}).stdout, '', 'no request yet');
   s.hook('prompt', { prompt: 'people scroll too far to reach it' });
   assert.equal(s.hook('post-bash', {}).stdout, '', 'the command changed nothing');
+  // A real command takes longer than the filesystem's clock tick; without a pause the file's
+  // mtime can land just before the previous hook's timestamp and the test flakes.
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 30);
   fs.mkdirSync(path.join(s.dir, 'lib')); fs.writeFileSync(path.join(s.dir, 'lib/list.dart'), 'FloatingActionButton(onPressed: add)');
   const out = s.hook('post-bash', {}).stdout;
   assert.match(out, /lib\/list\.dart/);

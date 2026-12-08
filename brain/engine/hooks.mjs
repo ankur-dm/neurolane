@@ -6,7 +6,7 @@ import { globMatch, isLive } from './store.mjs';
 import { ignite, matchSeeds, formatIgnition, askIntents } from './ignite.mjs';
 import { loadIndex } from './graph.mjs';
 import { currentLane, openLane } from './lanes.mjs';
-import { newFileAdvice, covers } from './layout.mjs';
+import { newFileAdvice, covers, submodulePaths } from './layout.mjs';
 import { relatedPeers, formatPeers, unseen } from './peers.mjs';
 
 // Related lanes from other sessions not shown yet. Never lets a peer lookup break a hook.
@@ -48,7 +48,7 @@ function relPath(brain, p) {
 // Code files changed since a moment, from git: the root repo and its submodules. Sees shell
 // edits (sed, scripts) that never go through the Edit and Write hooks.
 export function changedSince(brain, since) {
-  const subs = (brain.git(['config', '-f', '.gitmodules', '--get-regexp', '^submodule\\..*\\.path$']) || '').split('\n').map((l) => l.split(/\s+/).slice(1).join(' ')).filter((d) => d && fs.existsSync(path.join(brain.root, d, '.git')));
+  const subs = submodulePaths(brain);
   const out = [];
   for (const dir of ['', ...subs]) {
     const st = brain.git(['-C', path.join(brain.root, dir), '-c', 'core.quotePath=false', 'status', '--porcelain', '-z', '-uall', '--no-renames', '--ignore-submodules=all']);
