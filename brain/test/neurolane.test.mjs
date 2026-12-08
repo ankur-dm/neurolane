@@ -862,3 +862,15 @@ test('a new file no neuron covers joins the neuron that owns the rest of the cha
   s.neurolane('lane', 'drop');
   assert.doesNotMatch(s.read('be.signup-validator'), /src\/shared\/rules\.ts/);
 });
+
+test('install over an older version keeps every neurolane hook and the project\'s own', () => {
+  const s = sandbox(); seed(s);
+  const file = path.join(s.dir, '.claude/settings.json');
+  const old = (cmd) => ({ type: 'command', command: `node "$CLAUDE_PROJECT_DIR/brain/neurolane.mjs" hook ${cmd}` });
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, JSON.stringify({ model: 'x', hooks: { PostToolUse: [{ matcher: 'Edit|Write', hooks: [old('post-edit'), { type: 'command', command: 'npm run lint' }] }], Stop: [{ hooks: [{ type: 'command', command: 'say done' }] }] } }));
+  s.neurolane('install'); s.neurolane('install');
+  const cur = JSON.parse(fs.readFileSync(file, 'utf8')), all = JSON.stringify(cur);
+  for (const h of ['prompt', 'pre-edit', 'post-edit', 'post-bash', 'stop']) assert.equal(all.split(`hook ${h} `).length - 1, 1, `one ${h} hook`);
+  assert.match(all, /npm run lint/); assert.match(all, /say done/); assert.equal(cur.model, 'x');
+});

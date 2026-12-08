@@ -24,6 +24,7 @@ All notable changes to neurolane are recorded here. The format follows [Keep a C
 
 ### Fixed
 
+- `install` over an older version kept only one neurolane hook per event, so adding the shell hook dropped the one for Edit and Write.
 - Hooks ignored every edit when the project was opened through a symlink (for example under `/var` or `/tmp` on macOS): the gate let edits through, post-edit notes never came and lanes recorded no files.
 
 ## [0.4.1] - 2026-12-06

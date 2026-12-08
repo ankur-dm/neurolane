@@ -60,14 +60,14 @@ function installClaudeHooks(src, file) {
   const ours = JSON.parse(fs.readFileSync(path.join(src, 'settings.json'), 'utf8'));
   const cur = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : {};
   cur.hooks ||= {};
-  for (const [event, entries] of Object.entries(ours.hooks)) {
-    const list = (cur.hooks[event] ||= []);
-    for (const e of entries) {
-      const sig = JSON.stringify(e);
-      const i = list.findIndex((x) => JSON.stringify(x).includes('brain/neurolane.mjs'));
-      if (i >= 0) list[i] = e; else if (!list.some((x) => JSON.stringify(x) === sig)) list.push(e);
-    }
+  // Take out every neurolane command first (an event can have several), then add today's set.
+  // Other hooks stay, also when they share an entry with one of ours.
+  const isOurs = (h) => JSON.stringify(h).includes('brain/neurolane.mjs');
+  for (const event of Object.keys(cur.hooks)) {
+    cur.hooks[event] = cur.hooks[event].map((e) => (isOurs(e) ? { ...e, hooks: (e.hooks || []).filter((h) => !isOurs(h)) } : e)).filter((e) => !Array.isArray(e.hooks) || e.hooks.length);
+    if (!cur.hooks[event].length && !ours.hooks[event]) delete cur.hooks[event];
   }
+  for (const [event, entries] of Object.entries(ours.hooks)) (cur.hooks[event] ||= []).push(...entries);
   fs.mkdirSync(path.dirname(file), { recursive: true });
   fs.writeFileSync(file, `${JSON.stringify(cur, null, 2)}\n`);
 }
