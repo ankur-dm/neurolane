@@ -8,7 +8,7 @@ version: 7
 created: 2026-12-05
 updated: 2026-12-07
 summary: "The zero-dependency Node CLI (brain/neurolane.mjs) and its engine modules: storage, graph queries, ignition, lanes, hooks, maintenance and viewer. Everything users run, and what the /brain-* skills call."
-on_fire: "Entry brain/neurolane.mjs; modules in brain/engine/*.mjs. ignite ranks by charge plus idf-weighted match score, skips notes over budget, gives concepts own slots (concept_slots/concept_budget) and pins neurons with pin_on to ask intents (ignition.intents, e.g. bugfix). hooks.mjs: prompt, pre-edit, post-edit, and stop (finish check: rules for the lane's files and ask, once per file set). layout, peers, ecosystem, install as before. Tests in brain/test. Command or output changes are semver contract changes."
+on_fire: "Entry brain/neurolane.mjs; modules in brain/engine/*.mjs. ignite ranks by charge plus idf-weighted match score, skips notes over budget, gives concepts own slots (concept_slots/concept_budget) and pins neurons with pin_on to ask intents (ignition.intents, e.g. bugfix). hooks.mjs: prompt, pre-edit, post-edit, post-bash (files a shell command changed: fire rules, record in lane), and stop (finish check: only rules not shown since the ask, once per file set; ignite records shown notes in state). layout, peers, ecosystem, install as before. Tests in brain/test. Command or output changes are semver contract changes."
 receptors:
   terms: [cli, command, engine, neurolane.mjs]
   symbols:

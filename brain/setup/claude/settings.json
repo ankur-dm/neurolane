@@ -30,6 +30,15 @@
             "command": "node \"$CLAUDE_PROJECT_DIR/brain/neurolane.mjs\" hook post-edit --brain \"$CLAUDE_PROJECT_DIR/brain\""
           }
         ]
+      },
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"$CLAUDE_PROJECT_DIR/brain/neurolane.mjs\" hook post-bash --brain \"$CLAUDE_PROJECT_DIR/brain\""
+          }
+        ]
       }
     ],
     "Stop": [

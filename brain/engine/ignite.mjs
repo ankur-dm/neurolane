@@ -201,7 +201,12 @@ export function ignite(brain, { text = '', files = [], code = '', signal, rememb
     m.charge = Math.max(m.charge, c.charge);
     if (fired.some((f) => f.id === c.id)) { m.injected = st.turn; m.peak = c.charge; }
   }
-  if (remember) brain.saveState(st);
+  // Which notes the agent has seen, and when: the finish check stays quiet about those.
+  if (remember) {
+    st.shown ||= {};
+    for (const f of fired) st.shown[f.id] = Date.now();
+    brain.saveState(st);
+  }
   return { signal, fired, still, seeds: seeds.size };
 }
 

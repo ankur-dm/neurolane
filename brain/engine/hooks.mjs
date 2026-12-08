@@ -109,6 +109,7 @@ export async function onPrompt(brain) {
   const parts = [];
   const fired = formatIgnition(res);
   if (fired) parts.push(fired);
+  if (fired && res.fired.some((f) => f.n.paths?.length)) parts.push('[brain] Open the code: files above directly; a small change needs no brain commands.');
   const peers = peerNotice(brain, { lane: currentLane(brain), text: prompt });
   if (peers) parts.push(peers);
   const eco = safe(() => ecoPointer(brain, prompt));
@@ -179,8 +180,29 @@ export async function onPostEdit(brain) {
   const ti = input.tool_input || {};
   const code = [ti.new_string, ti.content, ti.new_source, ...(ti.edits || []).map((e) => e.new_string)].filter(Boolean).join('\n');
   const res = ignite(brain, { files: [rel], code, signal: 'code-change' });
+  const st = brain.loadState(); st.edit_at = Date.now(); brain.saveState(st);
   const peers = peerNotice(brain, { lane, files: [rel] });
   emit('PostToolUse', [advice, formatIgnition(res), peers, safe(() => ecoNudge(brain, rel))].filter(Boolean).join('\n\n'));
+}
+
+// PostToolUse (Bash): a command may have written code (sed, a script, a generator) that the
+// Edit hooks never saw. Fire the neurons and rules for what it changed right away, so the
+// agent fixes things while it is still in that code rather than at the finish.
+export async function onPostBash(brain) {
+  await readStdin();
+  if (!brain.exists()) return;
+  const st = brain.loadState();
+  const ask = lastAsk(brain);
+  if (!ask) return;
+  const since = Math.max(ask.at, st.bash_at || 0, st.edit_at || 0);
+  const files = changedSince(brain, since).filter((f) => !f.startsWith('brain/'));
+  st.bash_at = Date.now(); brain.saveState(st);
+  if (!files.length) return;
+  const lane = laneFor(brain);
+  if (lane) { lane.files = [...new Set([...(lane.files || []), ...files])]; brain.saveLane(lane); }
+  const res = ignite(brain, { files: files.slice(0, 20), code: addedCode(brain, files.slice(0, 20), 100_000), signal: 'code-change' });
+  const fired = formatIgnition(res);
+  if (fired) emit('PostToolUse', `[brain] That command changed ${files.length} file(s): ${files.slice(0, 5).join(', ')}${files.length > 5 ? ', ...' : ''}\n${fired}`);
 }
 
 // The rules (concept neurons) that apply to a lane's work: those its touched files reach
@@ -212,7 +234,7 @@ export function finishRules(brain, lane) {
 }
 
 // Stop: before the agent says it is done, hand it the project rules that apply to what it
-// changed, once per set of changed files. It may only finish after checking them.
+// changed that it hasn't seen yet, once per set of changed files; otherwise it stays silent.
 export async function onStop(brain) {
   const input = await readStdin();
   if (!brain.exists() || input.stop_hook_active) return;
@@ -227,11 +249,20 @@ export async function onStop(brain) {
   const rules = finishRules(brain, lane);
   lane.finish_checked = key;
   brain.saveLane(lane);
-  if (!rules.length) return;
+  // Only rules the agent hasn't been shown during this task: one it already saw it has weighed,
+  // and asking again costs a whole turn that almost always answers "complies".
+  const since = (ask?.at || Date.now()) - (brain.schema.ignition.shown_window_ms ?? 6 * 3600_000);
+  const shown = brain.loadState().shown || {};
+  const unseen = rules.filter((n) => !(shown[n.id] >= since));
+  if (!unseen.length) return;
+  const st = brain.loadState();
+  st.shown ||= {};
+  for (const n of unseen) st.shown[n.id] = Date.now();
+  brain.saveState(st);
   // A rule pinned to this kind of ask comes in full; the others as their one-line summary.
-  const list = rules.map((n) => `- ${n.id}: ${n.summary || n.title}${n.on_fire && n.pin_on?.length ? `\n    now: ${n.on_fire}` : ''}`).join('\n');
+  const list = unseen.map((n) => `- ${n.id}: ${n.summary || n.title}${n.on_fire && n.pin_on?.length ? `\n    now: ${n.on_fire}` : ''}`).join('\n');
   process.stdout.write(JSON.stringify({
     decision: 'block',
-    reason: `[brain] Before you finish, check your change against the project rules that apply to it (${lane.files.length} changed file(s)):\n${list}\nRun any check they name. Fix what doesn't comply; if everything does, say so in one line and finish.`,
+    reason: `[brain] Project rules you haven't seen yet apply to your change (${lane.files.length} changed file(s)):\n${list}\nIf your change already follows them, finish now without comment. Otherwise fix only what breaks them.`,
   }));
 }

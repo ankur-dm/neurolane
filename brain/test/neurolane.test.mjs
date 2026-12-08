@@ -684,6 +684,12 @@ test('ignition: rare words outrank common ones, rules get their own slots, bug a
   assert.doesNotMatch(s.neurolane('ignite', '--text', 'add an export button', '--dry'), /fix-has-test/);
 });
 
+// Forget which notes the agent was shown, as if they came from an older session.
+const forget = (s) => {
+  const f = path.join(s.dir, 'brain', '.state', 'activation.json');
+  const st = JSON.parse(fs.readFileSync(f, 'utf8')); delete st.shown; fs.writeFileSync(f, JSON.stringify(st));
+};
+
 test('stop hook: before finishing, the agent gets the rules for what it changed, once', () => {
   const s = sandbox(); seed(s);
   s.neurolane('add', 'concept.fix-has-test', '--kind', 'concept', '--parent', 'vision', '--title', 'Fixed bugs have tests', '--summary', 'Log every fixed bug and name it in a test', '--terms', 'regression test');
@@ -696,11 +702,18 @@ test('stop hook: before finishing, the agent gets the rules for what it changed,
   const file = path.join(s.dir, 'src/server/validators/signup.ts');
   fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, 'x');
   s.hook('post-edit', { tool_input: { file_path: file } });
-  const out = JSON.parse(s.hook('stop', {}).stdout);
-  assert.equal(out.decision, 'block');
-  assert.match(out.reason, /concept\.validation/, 'the rule its file reaches');
-  assert.match(out.reason, /concept\.fix-has-test/, 'the rule pinned to bug asks');
+  const first = JSON.parse(s.hook('stop', {}).stdout);
+  assert.equal(first.decision, 'block');
+  assert.match(first.reason, /concept\.fix-has-test/, 'the rule pinned to bug asks, never shown (no prompt hook ran)');
+  assert.doesNotMatch(first.reason, /concept\.validation/, 'the edit already showed this one');
   assert.equal(s.hook('stop', {}).stdout, '', 'asked once per set of changed files');
+  forget(s);
+  const more = path.join(s.dir, 'src/server/validators/email.ts');
+  fs.writeFileSync(more, 'x'); s.hook('post-edit', { tool_input: { file_path: more } });
+  forget(s);
+  const out = JSON.parse(s.hook('stop', {}).stdout);
+  assert.match(out.reason, /concept\.validation/, 'the rule its file reaches');
+  assert.match(out.reason, /concept\.fix-has-test/);
   assert.equal(s.hook('stop', { stop_hook_active: true }).stdout, '');
 });
 
@@ -746,6 +759,9 @@ test('stop hook sees shell edits, in the repo and in a submodule, but not older 
   s.hook('prompt', { prompt: 'Fix bug GH-7: signup rejects plus signs' });
   assert.equal(s.hook('stop', {}).stdout, '', 'nothing changed since the request');
   fs.writeFileSync(path.join(sub, 'a.ts'), 'changed by a script');
+  assert.equal(s.hook('stop', {}).stdout, '', 'the request already showed the pinned rule');
+  forget(s);
+  fs.writeFileSync(path.join(sub, 'b.ts'), 'another script edit');
   const out = JSON.parse(s.hook('stop', {}).stdout);
   assert.match(out.reason, /concept\.fix-has-test/);
   const lane = s.neurolane('lane', 'status');
@@ -783,4 +799,20 @@ test('a rule fires on what the new code uses, after an edit and at the finish ch
   t.hook('prompt', ask);
   fs.mkdirSync(path.join(t.dir, 'lib')); fs.writeFileSync(path.join(t.dir, 'lib/list.dart'), 'FloatingActionButton(onPressed: add)'); // a shell edit
   assert.match(JSON.parse(t.hook('stop', {}).stdout).reason, /concept\.no-fab/);
+});
+
+test('post-bash hook fires the rules for code a command wrote, once', () => {
+  const s = sandbox(); seed(s);
+  s.neurolane('add', 'concept.no-fab', '--kind', 'concept', '--parent', 'vision', '--title', 'No floating buttons', '--summary', 'Create from the header, never a floating button', '--symbols', 'FloatingActionButton');
+  s.git('add', '-A'); s.git('commit', '-qm', 'init');
+  assert.equal(s.hook('post-bash', {}).stdout, '', 'no request yet');
+  s.hook('prompt', { prompt: 'people scroll too far to reach it' });
+  assert.equal(s.hook('post-bash', {}).stdout, '', 'the command changed nothing');
+  fs.mkdirSync(path.join(s.dir, 'lib')); fs.writeFileSync(path.join(s.dir, 'lib/list.dart'), 'FloatingActionButton(onPressed: add)');
+  const out = s.hook('post-bash', {}).stdout;
+  assert.match(out, /lib\/list\.dart/);
+  assert.match(out, /concept\.no-fab/);
+  assert.match(s.neurolane('lane', 'status'), /lib\/list\.dart/, 'the lane opened and records the file');
+  assert.equal(s.hook('post-bash', {}).stdout, '', 'the next command changed nothing new');
+  assert.equal(s.hook('stop', {}).stdout, '', 'the rule was shown, so finishing costs no extra turn');
 });
