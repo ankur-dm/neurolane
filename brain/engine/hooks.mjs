@@ -231,31 +231,19 @@ export function cover(brain, lane, changed) {
   return true;
 }
 
-// The rules (concept neurons) that apply to a lane's work: those its touched files reach
-// through the graph, and those pinned to the kind of ask it was opened for (a bug fix...).
-export function finishRules(brain, lane) {
+// The rules (concept neurons) that clearly apply to a finished change: the new code uses what they
+// name, a changed file is on their own paths, or they are pinned to this kind of ask (a bug fix...).
+// Rules only linked to the touched area are shown while the agent writes there (post-edit and
+// post-bash), where they cost no extra turn.
+export function finishRules(brain, lane, ask = '') {
   const rules = new Map();
-  // Rules the new code itself calls for come first: the surest sign that they apply.
   if (lane.files?.length) {
-    const seeds = matchSeeds(brain, loadIndex(brain), { code: addedCode(brain, lane.files) });
-    for (const [id] of [...seeds].sort((a, b) => b[1].score - a[1].score).slice(0, 4)) rules.set(id, brain.get(id));
+    const seeds = matchSeeds(brain, loadIndex(brain), { files: lane.files, code: addedCode(brain, lane.files) });
+    for (const [id] of [...seeds].sort((a, b) => b[1].score - a[1].score)) { const n = brain.get(id); if (n?.kind === 'concept' && rules.size < 4) rules.set(id, n); }
   }
-  if (lane.files?.length) {
-    const res = ignite(brain, { files: lane.files, signal: 'code-change', remember: false });
-    for (const f of res.fired) if (f.n.kind === 'concept') rules.set(f.id, f.n);
-  }
-  const asks = [lane.ask, ...(lane.asks || [])].filter(Boolean).join('\n');
-  const intents = askIntents(brain.schema.ignition, asks);
-  if (intents.length) {
-    for (const n of brain.loadNodes().values()) {
-      if (isLive(n) && (n.pin_on || []).some((x) => intents.includes(x))) rules.set(n.id, n);
-    }
-  }
-  if (asks) {
-    const res = ignite(brain, { text: asks, remember: false });
-    for (const f of res.fired) if (f.n.kind === 'concept') rules.set(f.id, f.n);
-  }
+  const intents = askIntents(brain.schema.ignition, ask || [lane.ask, ...(lane.asks || [])].filter(Boolean).join('\n'));
   const pinned = (n) => (n.pin_on || []).some((x) => intents.includes(x));
+  if (intents.length) for (const n of brain.loadNodes().values()) if (isLive(n) && pinned(n)) rules.set(n.id, n);
   return [...rules.values()].sort((a, b) => pinned(b) - pinned(a)).slice(0, 6);
 }
 
@@ -274,7 +262,7 @@ export async function onStop(brain) {
   if (cover(brain, lane, changed)) brain.saveLane(lane);
   const key = [brain.session || '', ...[...lane.files].sort()].join('|');
   if (lane.finish_checked === key) return;
-  const rules = finishRules(brain, lane);
+  const rules = finishRules(brain, lane, ask?.ask);
   lane.finish_checked = key;
   brain.saveLane(lane);
   // Only rules this session hasn't been shown: one it already saw it has weighed, and asking again

@@ -668,16 +668,16 @@ test('eco registry as a phonebook: a pushed service is published as a link, read
 
 test('ignition: rare words outrank common ones, rules get their own slots, bug asks pin the bug rule', () => {
   const s = sandbox(); seed(s);
-  // Ten notes share the common word "income"; one note is about the rare word "huf".
-  for (let i = 0; i < 10; i++) s.neurolane('add', `be.income-${i}`, '--kind', 'impl-be', '--parent', 'domain.accounts', '--title', `Income ${i}`, '--summary', `Income view ${i} `.repeat(12), '--terms', 'income');
-  s.neurolane('add', 'be.huf', '--kind', 'impl-be', '--parent', 'domain.accounts', '--title', 'HUF', '--summary', 'Hindu undivided family entities', '--terms', 'huf');
+  // Ten notes share the common word "order"; one note is about the rare word "chargeback".
+  for (let i = 0; i < 10; i++) s.neurolane('add', `be.order-${i}`, '--kind', 'impl-be', '--parent', 'domain.accounts', '--title', `Order ${i}`, '--summary', `Order view ${i} `.repeat(12), '--terms', 'order');
+  s.neurolane('add', 'be.chargeback', '--kind', 'impl-be', '--parent', 'domain.accounts', '--title', 'Chargebacks', '--summary', 'Disputed card payments', '--terms', 'chargeback');
   s.neurolane('add', 'concept.fix-has-test', '--kind', 'concept', '--parent', 'vision', '--title', 'Fixed bugs have tests', '--summary', 'Log every fixed bug and name it in a test', '--terms', 'regression test');
   const f = path.join(s.dir, 'brain', 'nodes', 'concept.fix-has-test.md');
   fs.writeFileSync(f, fs.readFileSync(f, 'utf8').replace(/^kind: concept$/m, 'kind: concept\npin_on: [bugfix]'));
   s.neurolane('build');
-  const out = s.neurolane('ignite', '--text', 'how much income tax would an HUF save', '--dry');
+  const out = s.neurolane('ignite', '--text', 'which order status does a chargeback set', '--dry');
   const order = [...out.matchAll(/^- (\S+) /gm)].map((m) => m[1]);
-  assert.equal(order[0], 'be.huf', 'the rare match leads');
+  assert.equal(order[0], 'be.chargeback', 'the rare match leads');
   assert.ok(order.length > 2, 'notes past the budget are skipped, not the end of the list');
   const bug = s.neurolane('ignite', '--text', 'GH-12: the export button does nothing', '--dry');
   assert.match(bug, /concept\.fix-has-test .*pinned to bugfix asks/);
@@ -712,7 +712,7 @@ test('stop hook: before finishing, the agent gets the rules for what it changed,
   fs.writeFileSync(more, 'x'); s.hook('post-edit', { tool_input: { file_path: more } });
   forget(s);
   const out = JSON.parse(s.hook('stop', {}).stdout);
-  assert.match(out.reason, /concept\.validation/, 'the rule its file reaches');
+  assert.doesNotMatch(out.reason, /concept\.validation/, 'a rule only linked to the area is shown while writing, not at the end');
   assert.match(out.reason, /concept\.fix-has-test/);
   assert.equal(s.hook('stop', { stop_hook_active: true }).stdout, '');
 });
@@ -873,4 +873,12 @@ test('install over an older version keeps every neurolane hook and the project\'
   const cur = JSON.parse(fs.readFileSync(file, 'utf8')), all = JSON.stringify(cur);
   for (const h of ['prompt', 'pre-edit', 'post-edit', 'post-bash', 'stop']) assert.equal(all.split(`hook ${h} `).length - 1, 1, `one ${h} hook`);
   assert.match(all, /npm run lint/); assert.match(all, /say done/); assert.equal(cur.model, 'x');
+});
+
+test('bugfix asks are recognised by what is asked, not by the adjective "fixed"', async () => {
+  const { askIntents } = await import('../engine/ignite.mjs');
+  const { DEFAULT_SCHEMA } = await import('../engine/store.mjs');
+  const bug = (t) => askIntents(DEFAULT_SCHEMA.ignition, t).includes('bugfix');
+  for (const t of ['Fix the login redirect', 'GH-12: totals are off', 'checkout crashes on empty carts', 'was this fixed in the last release?', 'Find the regression in search']) assert.ok(bug(t), t);
+  for (const t of ['Show fixed-price plans first', 'Fixed deposits should list their maturity date', 'use a fixed width font', 'add a prefix to ids']) assert.ok(!bug(t), t);
 });

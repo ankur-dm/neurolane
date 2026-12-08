@@ -6,7 +6,7 @@ All notable changes to neurolane are recorded here. The format follows [Keep a C
 
 ### Added
 
-- Ignition picks the notes that matter: matches add up and rare words weigh more (a note matching "HUF" beats ten matching "income"), a note over budget is skipped instead of ending the list, and rule (`concept`) neurons get their own slots (`ignition.concept_slots`, `concept_budget`). A neuron with `pin_on: [bugfix]` always fires for asks of that kind (`ignition.intents`; `bugfix` is built in).
+- Ignition picks the notes that matter: matches add up and rare words weigh more (a note matching "chargeback" beats ten matching "order"), a note over budget is skipped instead of ending the list, and rule (`concept`) neurons get their own slots (`ignition.concept_slots`, `concept_budget`). A neuron with `pin_on: [bugfix]` always fires for asks of that kind (`ignition.intents`; `bugfix` is built in).
 - Ignition reads a neuron's own text (title, summary, `on_fire`), not only its listed terms, so the right note fires when the ask uses other words (`ignition.content_weight`). Words that only share a stem ("project" and "projection") count for much less, and rarity is measured over what neurons say. The best two notes come in full and the rest as one line each (`ignition.full_notes`), so more notes fit in less text.
 - Lanes open by themselves: the first edit opens one from the request (`lanes.auto_open: false` keeps the old block), and the protocol says which steps a small change can skip.
 - Finish check: a Claude Code `Stop` hook hands the agent, once per set of changed files, the project rules that apply to its lane's files and ask, and asks it to check them before finishing. It finds changed files through git, submodules included, so shell edits count too. Rules also fire on what the new code uses: a `concept` neuron's `--symbols` (say `FloatingActionButton`) match the lines an edit adds, right after the edit and again at the finish check, even when the request never mentioned them. Run `install` again to wire it.
@@ -20,6 +20,7 @@ All notable changes to neurolane are recorded here. The format follows [Keep a C
 
 ### Changed
 
+- The finish check names only rules that clearly apply: the new code uses what they name, a changed file is on their own paths, or they are pinned to this kind of ask. Rules linked to the area are shown while the agent writes there. "Fixed" as an adjective (fixed price, fixed width) no longer makes an ask a bug fix.
 - The finish check stays silent when every rule that applies was already shown during the task in this session, and otherwise lists only the unseen ones. Before, it always cost one more turn that almost always answered "complies".
 
 ### Fixed

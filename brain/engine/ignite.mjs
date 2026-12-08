@@ -8,7 +8,7 @@ import { loadIndex, spread, stemmedLine, lightLine, lightStem, tokens, codeLine,
 const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 // How telling a receptor is: a term or symbol few neurons share counts for more than one
-// many do ("HUF" beats "income"). Inverse document frequency over the live neurons.
+// many do ("chargeback" beats "order"). Inverse document frequency over the live neurons.
 const idf = (n, df) => Math.log(1 + n / Math.max(1, df));
 
 // Asks of a kind (a bug fix, ...) the schema names in ignition.intents: {name: regex}.
@@ -106,8 +106,8 @@ export function matchSeeds(brain, idx, { text = '', files = [], code = '', signa
       }
     }
   }
-  // Code being written fires the rules that name what it uses: "let users keep a watchlist" never
-  // says "collection", but the @Document the agent writes does. Rules only: every note's symbols
+  // Code being written fires the rules that name what it uses: "let people save drafts" never
+  // says "new table", but the CREATE TABLE or entity class the agent writes does. Rules only: every note's symbols
   // would fire on almost any edit.
   if (code) {
     for (const [sym, list] of Object.entries(idx.receptors.symbols)) {

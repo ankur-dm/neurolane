@@ -53,7 +53,8 @@ export const DEFAULT_SCHEMA = {
     concept_budget: 600, // and their own token budget
     // Kinds of ask; a neuron with pin_on: [<name>] always fires for a matching ask.
     intents: {
-      bugfix: '\\b(bug|bugs|fix|fixes|fixed|broken|regression|crash\\w*|GH-\\d+|BUG-\\w+|issue #?\\d+)\\b',
+      // "fixed" alone is usually an adjective (fixed price, fixed width), so it counts only as a verb.
+      bugfix: '\\b(bugs?|bugfix|hotfix|broken|regression|crash(es|ed|ing)?|fix(es|ing)?|fixed(?= (it|this|that|these|the|an?|by|in)\\b)|GH-\\d+|BUG-\\w+|issue #?\\d+)\\b',
     },
   },
   lanes: {
