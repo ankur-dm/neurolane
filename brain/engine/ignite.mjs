@@ -123,7 +123,8 @@ export function matchSeeds(brain, idx, { text = '', files = [], code = '', signa
   return seeds;
 }
 
-export function ignite(brain, { text = '', files = [], code = '', signal, remember = true, idx } = {}) {
+// brief: the agent is already in the code. Rules still come in full, other notes as two lines.
+export function ignite(brain, { text = '', files = [], code = '', signal, remember = true, brief = false, idx } = {}) {
   idx ||= loadIndex(brain);
   const cfg = brain.schema.ignition;
   signal ||= files.length && !text ? 'code-change' : 'product-change';
@@ -184,12 +185,12 @@ export function ignite(brain, { text = '', files = [], code = '', signal, rememb
   }
   let used = 0, rest = 0;
   for (const c of cands) {
-    if (rest >= cfg.top_k) break;
+    if (rest >= (brief ? cfg.brief_notes ?? 2 : cfg.top_k)) break;
     if (picked.has(c.id)) continue;
     let t = take(c);
     if (!t) continue;
     // The best few notes come in full, the rest as one line the agent can open.
-    if (rest >= (cfg.full_notes ?? 2)) t = fmtShort(c);
+    if (brief || rest >= (cfg.full_notes ?? 2)) t = fmtShort(c);
     // A note that doesn't fit is skipped, not the end: a shorter one may still fit.
     if (used + approxTokens(t) > cfg.token_budget) continue;
     used += approxTokens(t);

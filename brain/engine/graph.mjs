@@ -54,7 +54,7 @@ function lite(n) {
     id: n.id, kind: n.kind, title: n.title || n.id, parent: n.parent || null, lifecycle: n.lifecycle,
     status: n.status || null, lane: n.lane || null, pending_removal: n.pending_removal || null,
     summary: n.summary || '', on_fire: n.on_fire || '', threshold: n.threshold ?? null,
-    fires_on: n.fires_on || null, pin_on: n.pin_on || null, receptors: n.receptors, facets: n.facets, refs: n.refs,
+    fires_on: n.fires_on || null, pin_on: n.pin_on || null, must_change: n.must_change || null, receptors: n.receptors, facets: n.facets, refs: n.refs,
   };
 }
 

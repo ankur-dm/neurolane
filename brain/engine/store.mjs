@@ -179,13 +179,19 @@ export class Brain {
   }
 
   // ---------- state (short-term memory, not committed) ----------
+  // What an agent has been shown belongs to its own session: a new session, or one running beside
+  // it, has seen none of it. Commands run by hand share one file.
+  get stateFile() { return path.join(this.stateDir, this.session ? `activation-${hash(this.session)}.json` : 'activation.json'); }
   loadState() {
-    const f = path.join(this.stateDir, 'activation.json');
+    const f = this.stateFile;
     try { return JSON.parse(fs.readFileSync(f, 'utf8')); } catch { return { turn: 0, nodes: {} }; }
   }
   saveState(st) {
     fs.mkdirSync(this.stateDir, { recursive: true });
-    fs.writeFileSync(path.join(this.stateDir, 'activation.json'), JSON.stringify(st, null, 1));
+    if (!fs.existsSync(this.stateFile)) { // a new session: forget sessions that ended days ago
+      for (const x of fs.readdirSync(this.stateDir)) { const p = path.join(this.stateDir, x); if (/^activation-/.test(x) && Date.now() - fs.statSync(p).mtimeMs > 3 * 864e5) fs.rmSync(p, { force: true }); }
+    }
+    fs.writeFileSync(this.stateFile, JSON.stringify(st, null, 1));
   }
 
   // ---------- git ----------
@@ -218,7 +224,7 @@ function normalizeNode(data, body, archived) {
 }
 
 const ORDER = ['id', 'kind', 'title', 'parent', 'lifecycle', 'status', 'lane', 'provisional', 'pending_removal', 'version',
-  'created', 'updated', 'summary', 'on_fire', 'receptors', 'fires_on', 'pin_on', 'threshold', 'facets', 'refs', 'tags', 'owner',
+  'created', 'updated', 'summary', 'on_fire', 'receptors', 'fires_on', 'pin_on', 'must_change', 'threshold', 'facets', 'refs', 'tags', 'owner',
   'metrics', 'superseded_by', 'replaces', 'deprecation_reason', 'children_hash', 'changelog'];
 function orderNode(d) {
   const out = {};

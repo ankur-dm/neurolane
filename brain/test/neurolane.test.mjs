@@ -816,3 +816,49 @@ test('post-bash hook fires the rules for code a command wrote, once', () => {
   assert.equal(s.hook('post-bash', {}).stdout, '', 'the next command changed nothing new');
   assert.equal(s.hook('stop', {}).stdout, '', 'the rule was shown, so finishing costs no extra turn');
 });
+
+test('each session has its own memory: what one agent saw is not "shown" to the next', () => {
+  const s = sandbox(); seed(s);
+  s.neurolane('add', 'concept.no-fab', '--kind', 'concept', '--parent', 'vision', '--title', 'No floating buttons', '--summary', 'Never a floating button', '--symbols', 'FloatingActionButton');
+  s.git('add', '-A'); s.git('commit', '-qm', 'init');
+  const go = (session_id, name) => {
+    const first = s.hook('prompt', { prompt: 'signup validation', session_id }).stdout;
+    fs.mkdirSync(path.join(s.dir, 'lib'), { recursive: true }); fs.writeFileSync(path.join(s.dir, 'lib', name), 'FloatingActionButton()');
+    return { first, post: s.hook('post-bash', { tool_input: { command: 'cat > x' }, session_id }).stdout, stop: s.hook('stop', { session_id }).stdout };
+  };
+  for (const [id, f] of [['a', 'a.dart'], ['b', 'b.dart']]) {
+    const r = go(id, f);
+    assert.doesNotMatch(r.first, /Still active from earlier turns/, id);
+    assert.match(r.post, /concept\.no-fab \(concept\)/, `${id}: shown right after the write`);
+    assert.doesNotMatch(r.stop, /concept\.no-fab/, `${id}: not repeated at the end`);
+  }
+});
+
+test('finish check: a rule with must_change speaks up until that file is changed', () => {
+  const s = sandbox(); seed(s);
+  s.neurolane('add', 'concept.fix-has-test', '--kind', 'concept', '--parent', 'vision', '--title', 'Fixed bugs are logged', '--summary', 'Log every fixed bug');
+  const f = path.join(s.dir, 'brain', 'nodes', 'concept.fix-has-test.md');
+  fs.writeFileSync(f, fs.readFileSync(f, 'utf8').replace(/^kind: concept$/m, 'kind: concept\npin_on: [bugfix]\nmust_change: ["**/fixed-bugs.txt"]'));
+  s.neurolane('build'); s.git('add', '-A'); s.git('commit', '-qm', 'init');
+  const run = (session_id, log) => {
+    assert.match(s.hook('prompt', { prompt: 'Fix bug GH-7: signup rejects plus signs', session_id }).stdout, /concept\.fix-has-test/);
+    fs.writeFileSync(path.join(s.dir, 'a.ts'), session_id);
+    if (log) { fs.mkdirSync(path.join(s.dir, 'qa'), { recursive: true }); fs.writeFileSync(path.join(s.dir, 'qa/fixed-bugs.txt'), 'GH-7'); }
+    s.hook('post-bash', { tool_input: {}, session_id });
+    return s.hook('stop', { session_id }).stdout;
+  };
+  assert.match(run('x', false), /not changed yet: \*\*\/fixed-bugs\.txt/);
+  assert.doesNotMatch(run('y', true), /concept\.fix-has-test/);
+});
+
+test('a new file no neuron covers joins the neuron that owns the rest of the change; dropping the lane undoes it', () => {
+  const s = sandbox(); seed(s);
+  const v = 'src/server/validators'; fs.mkdirSync(path.join(s.dir, v), { recursive: true }); fs.writeFileSync(path.join(s.dir, v, 'signup.ts'), 'a');
+  s.git('add', '-A'); s.git('commit', '-qm', 'init');
+  s.hook('prompt', { prompt: 'make signup validation stricter', session_id: 'a' });
+  fs.writeFileSync(path.join(s.dir, v, 'signup.ts'), 'b'); fs.mkdirSync(path.join(s.dir, 'src/shared')); fs.writeFileSync(path.join(s.dir, 'src/shared/rules.ts'), 'c');
+  s.hook('post-bash', { tool_input: {}, session_id: 'a' }); s.hook('stop', { session_id: 'a' });
+  assert.match(s.read('be.signup-validator'), /src\/shared\/rules\.ts/);
+  s.neurolane('lane', 'drop');
+  assert.doesNotMatch(s.read('be.signup-validator'), /src\/shared\/rules\.ts/);
+});

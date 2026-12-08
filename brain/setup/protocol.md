@@ -15,7 +15,11 @@ All commands below run with `node brain/neurolane.mjs <command>` from the repo r
 
 This applies to every change request, whether or not anyone invoked the brain commands.
 
-**Small changes stay small.** A fix, or a change inside code an existing neuron already covers, needs none of the steps below beyond the edit itself: where hooks are installed the lane opens by itself from the request (without hooks, run `lane open` once). When the fired notes name the code, open their `code:` files directly: no `search`, `pack` or `read` first. The hooks keep the books for you: they record every changed file (shell edits too) and show the rules that apply as you write the code. Run `update <id>` only if what a neuron says is no longer true. Don't run `lane status`, `impact` or `check` for it. Follow the fired `concept` neurons as you go; the finish check speaks up only for a rule you haven't been shown. The full steps are for new capabilities, changed contracts, and anything that replaces or conflicts with a neuron.
+**Small changes stay small.** A fix, or a change inside code an existing neuron already covers, needs none of the steps below beyond the edit itself: where hooks are installed the lane opens by itself from the request (without hooks, run `lane open` once). When the fired notes name the code, open their `code:` files directly: no `search`, `pack` or `read` first. The hooks keep the books for you: they record every changed file (shell edits too) and show the rules that apply as you write the code. Run `update <id>` only if what a neuron says is no longer true. Don't run `lane status`, `impact` or `check` for it. Follow the fired `concept` neurons as you go; the finish check speaks up only for a rule you haven't been shown.
+
+**A new capability needs one brain step, at the end.** Write and test the code first, guided by the rules the hooks show. Then add one neuron for it in a single command: `add <id> --kind ... --parent ... --summary ... --on-fire ... --terms ... --paths ...`. Links, `rollup` and `check` are housekeeping for a separate pass (the `brain-link-code` and `brain-rollup` skills), not part of the task. Use the numbered steps when a change reshapes a contract, or replaces or conflicts with a neuron.
+
+**Tests.** While you work, run only the tests for what you changed and the checks a rule names. Run the full suite once, just before a commit, if you were asked to commit or the project requires it.
 
 1. **Validate the ask.** Run `ignite --text "<the ask>" --dry` and `impact <id>` on the neurons it hits. Check feasibility, conflicts, bottlenecks and migration notes. Raise anything blocking with the user before you continue.
 2. **Open the lane.** Run `lane open --ask "<the ask>"`. Only one lane is open per branch, and later asks are appended to it.
@@ -49,7 +53,7 @@ Commit the `brain/` changes with the code they describe.
   - `--terms` for the words people use, with optional weights (`validation,validate:0.9`).
   - `--symbols` for code identifiers.
   - `--paths` for file globs. These are also the `code:` list agents edit, so point them at the real files a neuron owns today, never at files you hope to create.
-- Put cross-cutting ideas such as validation, auth, payments or notifications in a `concept` neuron, linked with `about` to every neuron that implements them. A rule that applies to a whole kind of ask (every bug fix must be logged, say) gets `pin_on: [bugfix]` so it always fires for those asks.
+- Put cross-cutting ideas such as validation, auth, payments or notifications in a `concept` neuron, linked with `about` to every neuron that implements them. A rule that applies to a whole kind of ask (every bug fix must be logged, say) gets `pin_on: [bugfix]` so it always fires for those asks. If following it always means touching a certain file, add `must_change: ["**/docs/fixed-bugs.txt"]`: the finish check then speaks up when that file wasn't changed.
 - `kind`, facet types, synapse types and signals are registered in `brain/schema.yaml`. Add a new one there instead of misusing an existing one.
 - Never reuse an id. Never delete neuron files by hand: use lanes, then `archive` (only with the user's approval).
 
