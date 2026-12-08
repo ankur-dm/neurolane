@@ -117,7 +117,8 @@ stateDiagram-v2
 | **v0.2.0** | Agents extend the files that already own a behaviour, and new files follow the repo's layout. |
 | **v0.3.0** | Agents working in parallel see each other's related changes, and fit to them. |
 | **v0.4.0** | Plugs and sockets (alpha): how services connect, so agents can see several services as one system. |
-| **v0.5.0** | The project's own rules reach the agent while it writes the code, with less bookkeeping, so it beats a plain agent on cost and time. |
+| **v0.5.0** | The project's own rules reach the agent while it writes the code, with less bookkeeping; cheaper and faster than a plain agent on long chains, a tie on single tasks. |
+| **v0.5.1** | New-file warnings see code inside git submodules and catch near-copies by name (OtpRateLimitFilter beside RateLimitingFilter). |
 
 See [`CHANGELOG.md`](CHANGELOG.md) for the full list.
 
@@ -272,7 +273,7 @@ flowchart LR
 Pick a version from [Releases](https://github.com/ankur-dm/neurolane/releases) and pin it. From the root of the repo you want to map:
 
 ```sh
-V=v0.5.0
+V=v0.5.1
 curl -fsSL https://github.com/ankur-dm/neurolane/releases/download/$V/neurolane-$V.tar.gz \
   | tar -xz --strip-components=1 neurolane-$V/brain
 node brain/neurolane.mjs init --vision "One or two sentences about the product"
@@ -301,7 +302,7 @@ Skills use the [Agent Skills](https://agentskills.io) `SKILL.md` format. For an 
 Upgrades replace only the CLI, engine, skills and hooks. Your neurons, lanes, synapses and `schema.yaml` stay as they are.
 
 ```sh
-V=v0.5.0
+V=v0.5.1
 rm -rf brain/engine brain/setup brain/git-hooks
 curl -fsSL https://github.com/ankur-dm/neurolane/releases/download/$V/neurolane-$V.tar.gz \
   | tar -xz --strip-components=1 neurolane-$V/brain
