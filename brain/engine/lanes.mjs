@@ -121,6 +121,12 @@ export function dropLane(brain, name) {
   syn.length = 0; syn.push(...keep);
   brain.saveSynapses();
   dropEco(brain, lane);
+  for (const a of lane.auto_paths || []) {
+    const n = brain.get(a.id);
+    if (!n?.receptors?.paths) continue;
+    n.receptors.paths = n.receptors.paths.filter((p) => p !== a.path);
+    brain.saveNode(n);
+  }
   for (const r of lane.removals) {
     const n = brain.get(r.id);
     if (!n) continue;

@@ -10,7 +10,7 @@ import { buildIndex, loadIndex, overview, expand, pathTo, readNode, links, searc
 import { ignite, formatIgnition } from './engine/ignite.mjs';
 import { openLane, currentLane, currentLane as laneOf, markRemoval, mergeLane, syncMain, promoteLane, promoteMerged, dropLane, laneStatus } from './engine/lanes.mjs';
 import { check, rollup } from './engine/maintenance.mjs';
-import { onPrompt, onPreEdit, onPostEdit, gate } from './engine/hooks.mjs';
+import { onPrompt, onPreEdit, onPostEdit, onPostBash, onStop, gate } from './engine/hooks.mjs';
 import { install, parseTargets } from './engine/install.mjs';
 import { writeViewer } from './engine/viewer.mjs';
 import { analyzeLayout, formatLayout, repoFiles, writeLayout, LAYOUT_ID } from './engine/layout.mjs';
@@ -131,7 +131,7 @@ Setup
   version                               print the installed neurolane version
 
 Hooks (called by .claude/settings.json)
-  hook prompt | hook pre-edit | hook post-edit`;
+  hook prompt | hook pre-edit | hook post-edit | hook post-bash | hook stop`;
 
 function parseArgs(argv) {
   const pos = [], flags = {};
@@ -394,7 +394,9 @@ async function main() {
     if (pos[0] === 'prompt') return onPrompt(brain);
     if (pos[0] === 'pre-edit') { process.exitCode = await onPreEdit(brain); return; }
     if (pos[0] === 'post-edit') return onPostEdit(brain);
-    throw new UserError('hook prompt | pre-edit | post-edit');
+    if (pos[0] === 'post-bash') return onPostBash(brain);
+    if (pos[0] === 'stop') return onStop(brain);
+    throw new UserError('hook prompt | pre-edit | post-edit | post-bash | stop');
   }
   if (cmd === 'init') return console.log(init(brain, flags));
   if (cmd === 'install') return console.log(install(brain, parseTargets(flags.target)));

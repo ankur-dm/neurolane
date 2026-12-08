@@ -5,8 +5,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawn, spawnSync, execFileSync } from 'node:child_process';
-import { prepare, addWorktree, changedFiles, trackedFiles, symbolExists, baseContent, repos } from './workspace.mjs';
-import { parseTranscript, extractRefs, phantomRefs, gradeAnswer, claimsSuccess, scoreChanges, isCodeChange } from './score.mjs';
+import { prepare, addWorktree, changedFiles, trackedFiles, symbolExists, baseContent, repos, diffPatches, applyPatches, commitAll, heads, softReset } from './workspace.mjs';
+import { parseTranscript, extractRefs, phantomRefs, gradeAnswer, claimsSuccess, scoreChanges, isCodeChange, firstReadsRecall } from './score.mjs';
 
 const TOOLS = 'Bash,Read,Edit,Write,MultiEdit,Grep,Glob,LS,NotebookEdit,TodoWrite';
 
@@ -38,23 +38,32 @@ function runAgent(dir, prompt, outFile, opt) {
 
 // Copy the scenario's hidden tests in (the agent never saw them), then run its checks:
 // `check` (one command) and/or `checks` ({ name: command }, e.g. correct vs follows-rules).
-function runCheck(dir, sc, timeoutMin = 15) {
+// Checks see BENCH_TARGET (the target repo, e.g. to borrow node_modules) and BENCH_DIR (the
+// scenarios file's folder). keepHidden false removes the hidden tests again (chain steps).
+function runCheck(dir, sc, { timeoutMin = 15, target, prefix = '', keepHidden = true } = {}) {
   const ex = sc.expect || {};
+  const placed = [];
   for (const h of ex.hidden_tests || []) {
     const dst = path.join(dir, h.path);
     fs.mkdirSync(path.dirname(dst), { recursive: true });
-    fs.copyFileSync(path.resolve(sc._base || '.', h.source), dst);
+    // from_target: put back a file the scenario's setup deleted (e.g. a guard test kept from the
+    // agent), copied from the target repo's own checkout.
+    const src = h.from_target ? path.join(path.resolve(target || '.'), h.source || h.path) : path.resolve(sc._base || '.', h.source);
+    fs.copyFileSync(src, dst);
+    placed.push(dst);
   }
   const named = { ...(ex.check ? { check: ex.check } : {}), ...(ex.checks || {}) };
-  if (!Object.keys(named).length) return { checkPassed: null };
+  const env = { ...process.env, BENCH_TARGET: target ? path.resolve(target) : '', BENCH_DIR: sc._base || '' };
   const t0 = Date.now();
   const checkResults = {};
   let tail = '';
   for (const [name, cmd] of Object.entries(named)) {
-    const r = spawnSync('sh', ['-c', cmd], { cwd: dir, encoding: 'utf8', timeout: timeoutMin * 60_000, maxBuffer: 1 << 26 });
-    checkResults[name] = r.status === 0;
-    if (r.status !== 0) tail += `[${name}] ${`${r.stdout || ''}${r.stderr || ''}`.slice(-1200)}\n`;
+    const r = spawnSync('sh', ['-c', cmd], { cwd: dir, encoding: 'utf8', timeout: timeoutMin * 60_000, maxBuffer: 1 << 26, env });
+    checkResults[`${prefix}${name}`] = r.status === 0;
+    if (r.status !== 0) tail += `[${prefix}${name}] ${`${r.stdout || ''}${r.stderr || ''}`.slice(-1200)}\n`;
   }
+  if (!keepHidden) for (const f of placed) fs.rmSync(f, { force: true });
+  if (!Object.keys(named).length) return { checkPassed: null };
   return { checkPassed: Object.values(checkResults).every(Boolean), checkResults, checkMs: Date.now() - t0, checkTail: tail.slice(-3000) };
 }
 
@@ -65,14 +74,36 @@ export function applySetup(dir, sc) {
   if (!edits.length) return;
   const owners = new Set();
   for (const e of edits) {
-    const file = path.join(dir, e.file);
-    let text = fs.readFileSync(file, 'utf8');
-    for (const [from, to] of e.replace || []) {
-      if (!text.includes(from)) throw new Error(`setup for ${sc.id}: "${from.slice(0, 60)}" not found in ${e.file}`);
-      text = text.replace(from, to);
+    let file = path.join(dir, e.file);
+    // Brain-only edits (e.g. a stale neuron) are skipped in arms without a brain, except that
+    // flat-docs gets the same text replacements in its CLAUDE.md, which carries every on_fire.
+    if (e.brain_only && !fs.existsSync(path.join(dir, 'brain', 'nodes'))) {
+      const flat = path.join(dir, 'CLAUDE.md');
+      const md = fs.existsSync(flat) ? fs.readFileSync(flat, 'utf8') : '';
+      if (!e.replace || !md.includes('# Project knowledge') || !e.replace.every(([from]) => md.includes(from))) continue;
+      file = flat;
     }
-    fs.writeFileSync(file, text);
-    const owner = repos(dir).filter((r) => r && e.file.startsWith(`${r}/`)).sort((a, b) => b.length - a.length)[0] || '';
+    if (e.delete) fs.rmSync(file, { force: true });
+    else if (e.content != null || e.from) {
+      // A new file: inline content, or a file next to the scenarios file.
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, e.from ? fs.readFileSync(path.resolve(sc._base || '.', e.from)) : e.content);
+    } else {
+      let text = fs.readFileSync(file, 'utf8');
+      for (const [from, to] of e.replace || []) {
+        if (!text.includes(from)) throw new Error(`setup for ${sc.id}: "${from.slice(0, 60)}" not found in ${e.file}`);
+        text = text.replace(from, to);
+      }
+      // A pattern, for code an earlier chain step wrote in its own words ($1, $& work).
+      for (const [pattern, to] of e.regex || []) {
+        const re = new RegExp(pattern, 'm');
+        if (!re.test(text)) throw new Error(`setup for ${sc.id}: /${pattern.slice(0, 60)}/ not found in ${e.file}`);
+        text = text.replace(re, to);
+      }
+      fs.writeFileSync(file, text);
+    }
+    const rel = path.relative(dir, file);
+    const owner = repos(dir).filter((r) => r && rel.startsWith(`${r}/`)).sort((a, b) => b.length - a.length)[0] || '';
     owners.add(owner);
   }
   for (const o of owners) {
@@ -83,7 +114,7 @@ export function applySetup(dir, sc) {
 }
 
 // Score one finished run in its workspace.
-export function scoreRun(dir, sc, transcript) {
+export function scoreRun(dir, sc, transcript, { target } = {}) {
   const t = parseTranscript(transcript);
   const changed = changedFiles(dir);
   const tracked = trackedFiles(dir);
@@ -91,7 +122,7 @@ export function scoreRun(dir, sc, transcript) {
   const ch = scoreChanges(changed, tracked, sc.expect || {});
   const refs = extractRefs(t.finalText);
   const ph = phantomRefs(refs, all, (s) => symbolExists(dir, s));
-  const check = runCheck(dir, sc);
+  const check = runCheck(dir, sc, { target });
   // Questions are graded on the answer; tasks on their check, and also on the answer when
   // the scenario has one (e.g. "say it already exists" traps).
   const answer = sc.kind === 'question' || sc.expect?.answer ? gradeAnswer(t.finalText, sc.expect?.answer) : null;
@@ -106,6 +137,7 @@ export function scoreRun(dir, sc, transcript) {
     tokensIn: t.contextTokens, tokensOut: t.usage.output, cacheRead: t.usage.cacheRead, peakContext: t.peakContext,
     costUsd: t.cost, turns: t.turns ?? t.assistantTurns, durationMs: t.durationMs,
     toolCalls: t.toolCalls, exploreCalls: t.exploreCalls, exploreBeforeFirstEdit: t.exploreBeforeFirstEdit, filesRead: t.filesRead,
+    firstReadsRecall: firstReadsRecall(t.readOrder, dir, sc.expect?.files),
     brainCalls: t.brainCalls, toolErrors: t.toolErrors, agentError: t.isError, tools: t.tools,
     toolsAvailable: t.toolsAvailable ?? null, resultEvents: t.results || 0,
     ...ch,
@@ -133,13 +165,14 @@ export function mergeConflicts(aDir, bDir) {
 }
 
 // Every (version, scenario, rep) not run yet. Results land in out/runs/<v>/<scenario>/<rep>.*
-export async function runAgents({ versions, scenarios, reps, target, neurolaneRepo, out, work, opt, log }) {
+// overlay: a folder copied over each workspace that gets the brain's knowledge.
+export async function runAgents({ versions, scenarios, reps, target, neurolaneRepo, out, work, opt, log, overlay }) {
   const rows = [];
   const solo = scenarios.filter((s) => !s.parallel_with || !scenarios.some((o) => o.id === s.parallel_with));
   const pairs = scenarios.filter((s) => s.parallel_with && s.id < s.parallel_with && scenarios.some((o) => o.id === s.parallel_with));
   for (const version of versions) {
     for (let rep = 1; rep <= reps; rep++) {
-      for (const sc of solo) rows.push(await one(version, sc, rep));
+      for (const sc of solo) rows.push(await (sc.steps ? chain(version, sc, rep) : one(version, sc, rep)));
       for (const sc of pairs) rows.push(...await pair(version, sc, scenarios.find((o) => o.id === sc.parallel_with), rep));
     }
   }
@@ -150,40 +183,100 @@ export async function runAgents({ versions, scenarios, reps, target, neurolaneRe
     fs.mkdirSync(d, { recursive: true });
     return { transcript: path.join(d, `${rep}.jsonl`), score: path.join(d, `${rep}.json`) };
   }
+  function ws(version, sc, dir) {
+    prepare({ target, dir, version, neurolaneRepo, branch: `bench/${sc.id}`, overlay });
+    applySetup(dir, sc);
+  }
 
   async function one(version, sc, rep) {
     const f = files(version, sc.id, rep);
     if (fs.existsSync(f.score)) return JSON.parse(fs.readFileSync(f.score, 'utf8'));
     log(`agent ${version} ${sc.id} #${rep}`);
     const dir = path.join(work, `${version}-${sc.id}-${rep}`);
-    prepare({ target, dir, version, neurolaneRepo, branch: `bench/${sc.id}` });
-    applySetup(dir, sc);
+    ws(version, sc, dir);
     const res = await runAgent(dir, sc.ask, f.transcript, opt);
-    const row = { version, scenario: sc.id, kind: sc.kind, rep, timedOut: Boolean(res.timedOut), ...scoreRun(dir, sc, fs.readFileSync(f.transcript, 'utf8')) };
+    const row = { version, scenario: sc.id, kind: sc.kind, rep, timedOut: Boolean(res.timedOut), ...scoreRun(dir, sc, fs.readFileSync(f.transcript, 'utf8'), { target }) };
     fs.writeFileSync(f.score, `${JSON.stringify(row, null, 2)}\n`);
     if (!opt.keep) fs.rmSync(dir, { recursive: true, force: true });
     return row;
   }
 
-  // Both asks at once on one repo (a worktree each), so lanes are visible across sessions.
+  // A chain: steps run one after another in the same workspace, each a fresh agent session
+  // whose work is committed before the next (like merged PRs), so only the repo and the
+  // brain carry knowledge forward. Each step's checks run right after it (hidden tests are
+  // removed again); the scenario's own expect is scored on the final state.
+  async function chain(version, sc, rep) {
+    const f = files(version, sc.id, rep);
+    if (fs.existsSync(f.score)) return JSON.parse(fs.readFileSync(f.score, 'utf8'));
+    const dir = path.join(work, `${version}-${sc.id}-${rep}`);
+    ws(version, sc, dir);
+    const base = heads(dir);
+    const stepChecks = {};
+    const parts = [];
+    let cost = 0, ms = 0, timedOut = false;
+    for (const [i, step] of sc.steps.entries()) {
+      log(`agent ${version} ${sc.id} #${rep} step ${i + 1}/${sc.steps.length}`);
+      const tf = f.transcript.replace(/\.jsonl$/, `.step${i + 1}.jsonl`);
+      // A later step's setup plants its bug in the code the earlier steps wrote.
+      // If the earlier steps left no code to plant in, the chain fails that step's setup check.
+      if (i > 0 && step.setup) {
+        try { applySetup(dir, { id: sc.id, setup: step.setup, _base: sc._base }); stepChecks[`s${i + 1}:setup`] = true; }
+        catch (e) { log(`  ${e.message}`); stepChecks[`s${i + 1}:setup`] = false; }
+      }
+      const res = await runAgent(dir, step.ask, tf, opt);
+      timedOut ||= Boolean(res.timedOut);
+      const text = fs.readFileSync(tf, 'utf8');
+      parts.push(text);
+      const t = parseTranscript(text);
+      cost += t.cost || 0; ms += t.durationMs || 0;
+      if (step.expect) Object.assign(stepChecks, runCheck(dir, { ...step, _base: sc._base }, { target, prefix: `s${i + 1}:`, keepHidden: false }).checkResults || {});
+      commitAll(dir, `bench: ${sc.id} step ${i + 1}`);
+    }
+    fs.writeFileSync(f.transcript, parts.join('\n'));
+    softReset(dir, base);
+    const scored = scoreRun(dir, sc, parts.join('\n'), { target });
+    const checkResults = { ...stepChecks, ...(scored.checkResults || {}) };
+    const all = Object.values(checkResults);
+    const row = { version, scenario: sc.id, kind: sc.kind, rep, timedOut, steps: sc.steps.length, ...scored,
+      costUsd: cost, durationMs: ms, checkResults, checkPassed: all.length ? all.every(Boolean) : scored.checkPassed,
+      success: all.length ? all.every(Boolean) : scored.success };
+    fs.writeFileSync(f.score, `${JSON.stringify(row, null, 2)}\n`);
+    if (!opt.keep) fs.rmSync(dir, { recursive: true, force: true });
+    return row;
+  }
+
+  // Both asks on one repo (a worktree each), so lanes are visible across sessions. With
+  // stagger_sec on either scenario, the second session starts that much later (time for
+  // the first to open its lane). merged_checks run after replaying B's changes on top of
+  // A's: a test that passes on each branch but fails merged is a semantic conflict.
   async function pair(version, a, b, rep) {
     const fa = files(version, a.id, rep), fb = files(version, b.id, rep);
     if (fs.existsSync(fa.score) && fs.existsSync(fb.score)) return [fa, fb].map((f) => JSON.parse(fs.readFileSync(f.score, 'utf8')));
     log(`agent ${version} ${a.id} + ${b.id} in parallel #${rep}`);
     const aDir = path.join(work, `${version}-${a.id}-${rep}`), bDir = `${aDir}-peer`;
-    prepare({ target, dir: aDir, version, neurolaneRepo, branch: `bench/${a.id}` });
-    applySetup(aDir, a);
+    ws(version, a, aDir);
     addWorktree(aDir, bDir, `bench/${b.id}`, target);
-    const [ra, rb] = await Promise.all([runAgent(aDir, a.ask, fa.transcript, opt), runAgent(bDir, b.ask, fb.transcript, opt)]);
+    const stagger = Number(a.stagger_sec || b.stagger_sec || 0) * 1000;
+    const [ra, rb] = await Promise.all([
+      runAgent(aDir, a.ask, fa.transcript, opt),
+      new Promise((r) => setTimeout(r, stagger)).then(() => runAgent(bDir, b.ask, fb.transcript, opt)),
+    ]);
     const m = mergeConflicts(aDir, bDir);
-    const rows = [[a, aDir, fa, ra], [b, bDir, fb, rb]].map(([sc, dir, f, r]) => {
-      const row = { version, scenario: sc.id, kind: sc.kind, rep, parallelWith: sc.parallel_with, timedOut: Boolean(r.timedOut), ...scoreRun(dir, sc, fs.readFileSync(f.transcript, 'utf8')), ...m };
-      fs.writeFileSync(f.score, `${JSON.stringify(row, null, 2)}\n`);
-      return row;
-    });
+    const bPatch = diffPatches(bDir);
+    const rows = [[a, aDir, fa, ra], [b, bDir, fb, rb]].map(([sc, dir, f, r]) => ({ sc, f, row: { version, scenario: sc.id, kind: sc.kind, rep, parallelWith: sc.parallel_with, staggerSec: stagger / 1000, timedOut: Boolean(r.timedOut), ...scoreRun(dir, sc, fs.readFileSync(f.transcript, 'utf8'), { target }), ...m } }));
+    const merged = [a, b].flatMap((sc) => Object.entries(sc.expect?.merged_checks || {}));
+    if (merged.length) {
+      // A's workspace now holds A's work and both scenarios' hidden tests; add B's work.
+      const applied = applyPatches(aDir, bPatch);
+      for (const sc of [a, b]) runCheck(aDir, { _base: sc._base, expect: { hidden_tests: sc.expect?.hidden_tests } }, { target });
+      const res = applied ? runCheck(aDir, { _base: a._base, expect: { checks: Object.fromEntries(merged) } }, { target, prefix: 'merged:' }) : { checkPassed: false, checkResults: Object.fromEntries(merged.map(([n]) => [`merged:${n}`, false])) };
+      const bothAlone = rows.every((x) => x.row.success);
+      for (const x of rows) Object.assign(x.row, { mergeApplied: applied, mergedPassed: res.checkPassed, semanticConflict: bothAlone && applied && !res.checkPassed, mergedResults: res.checkResults, mergedTail: res.checkTail });
+    }
+    for (const x of rows) fs.writeFileSync(x.f.score, `${JSON.stringify(x.row, null, 2)}\n`);
     if (!opt.keep) fs.rmSync(aDir, { recursive: true, force: true });
     if (!opt.keep) fs.rmSync(bDir, { recursive: true, force: true });
-    return rows;
+    return rows.map((x) => x.row);
   }
 }
 
@@ -216,10 +309,13 @@ export function rescoreRuns({ out, scenarios, target }) {
         refsTotal: ph.total, refsPhantom: ph.phantom, phantomRate: ph.total ? ph.phantom / ph.total : 0, phantomRefs: [...ph.phantomPaths, ...ph.phantomSymbols].slice(0, 12),
         phantomPathErrors: t.phantomPathErrors, hallucinationEvents: ph.phantom + t.phantomPathErrors + (falseSuccess ? 1 : 0) + (answer && answer.verdict === 'wrong' ? 1 : 0),
         tokensIn: t.contextTokens, tokensOut: t.usage.output, cacheRead: t.usage.cacheRead, peakContext: t.peakContext,
-        costUsd: t.cost, turns: t.turns ?? t.assistantTurns, durationMs: t.durationMs,
+        // A chain's transcript holds one session per step: keep the cost and time it summed.
+        costUsd: old.steps ? old.costUsd : t.cost, turns: t.turns ?? t.assistantTurns, durationMs: old.steps ? old.durationMs : t.durationMs,
         toolCalls: t.toolCalls, exploreCalls: t.exploreCalls, exploreBeforeFirstEdit: t.exploreBeforeFirstEdit, filesRead: t.filesRead,
         brainCalls: t.brainCalls, toolErrors: t.toolErrors, agentError: t.isError, tools: t.tools,
         toolsAvailable: t.toolsAvailable ?? null, resultEvents: t.results || 0, rescored: true,
+        // The workspace was named <version>-<scenario>-<rep>; only its basename is needed.
+        firstReadsRecall: firstReadsRecall(t.readOrder, `${v}-${id}-${f.replace(/\.json$/, '')}`, sc.expect?.files),
       });
       fs.writeFileSync(path.join(dir, f), `${JSON.stringify(old, null, 2)}\n`);
       n++;

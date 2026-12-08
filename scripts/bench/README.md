@@ -30,6 +30,9 @@ It never changes the repo you point it at. Each run works in a throwaway `git cl
 | Scope | Share of changed files inside `expect.files`, and share of those files touched. |
 | Brain updated | Whether the agent updated neurons or its lane with the code. |
 | Merge conflicts | For parallel pairs, both sessions run at once on one repo; files both changed are three-way merged and conflicts counted. |
+| Merged branches pass, semantic conflict | For pairs with `merged_checks`: one session's work replayed on the other's, then checked. |
+| Expected files among the first 10 reads | How directly the agent found the right code: share of `expect.files` it opened in its first 10 distinct reads. |
+| Rescued and harmed scenarios, cost per passing run | Per scenario against the baseline: rescued when the baseline passes under half its runs and the version at least half, harmed the reverse. |
 
 ## Run it
 
@@ -42,6 +45,12 @@ node scripts/bench/bench.mjs agent --target ~/projects/myrepo --scenarios ~/benc
 node scripts/bench/bench.mjs agent ... --reps 3                     # resumes: finished runs are skipped
 node scripts/bench/bench.mjs report --out bench-results/myrepo      # rebuild report.md
 ```
+
+Versions are neurolane tags or refs, plus three special arms:
+
+- `none`: no neurolane anywhere (a submodule's own brain is removed too).
+- `flat-docs`: no neurolane, but every live neuron's summary, current state and code paths written into one always-loaded `CLAUDE.md`. It has the same knowledge as the brain, so comparing it with a neurolane version separates what the brain knows from how neurolane delivers it.
+- `<ref>+nohooks`, e.g. `v0.4.1+nohooks`: that version's CLI and protocol without its Claude Code hooks.
 
 Commands: `engine`, `agent`, `rescore` (re-score saved transcripts after a scoring fix, no agent rerun) and `report`. Options: `--versions` (any tags or refs, comma-separated; the first is the baseline), `--only id,id`, `--reps N`, `--model M`, `--max-turns N`, `--timeout-min N`, `--out DIR` (default `bench-results/<repo>`), `--work DIR` (scratch copies), `--keep` (keep workspaces to inspect), `--agent-cmd "codex exec --json {prompt}"` (another agent that prints the same stream-json).
 
@@ -81,6 +90,16 @@ Harder scenarios can plant a starting state and grade with tests the agent never
 - `setup`: `[{ "file": "path", "replace": [["old text", "new text"]] }]` is applied before the run and folded into the owning repo's HEAD commit (submodules too), so the agent's diff starts clean. Use it to plant a bug. Not supported on `parallel_with` pairs.
 - `expect.hidden_tests`: `[{ "path": "where it goes in the repo", "source": "file next to the scenarios file" }]` are copied in after the agent finishes, before the checks run.
 - `expect.checks`: `{ "correct": "...", "follows-rules": "..." }` runs several named checks. The run succeeds only if all pass, and the report shows each check's pass rate per version.
+
+- `setup` can also create a file (`{ "file": "path", "content": "..." }` or `"from": "file next to the scenarios file"`) or delete one (`"delete": true`). With `"brain_only": true` an edit is skipped in arms without a brain; in `flat-docs` its text replacements go to the flat `CLAUDE.md` instead (use it to plant a stale neuron).
+- `brain_overlay` (top level, or `--overlay <dir>`): a folder whose files are copied over every workspace that gets the brain's knowledge (all arms but `none`) before the brain is built: extra rule neurons, an edited neuron, a synapses file, an ecosystem. Overlay files inside a submodule are committed there, so they are not counted as the agent's changes.
+- Checks run with `BENCH_TARGET` (the target repo) and `BENCH_DIR` (the scenarios file's folder) in their environment.
+
+Chains: a scenario with `"steps": [{ "ask": "...", "expect": { "checks": {...}, "hidden_tests": [...] } }, ...]` runs each step as a fresh agent session in the same workspace, committing between steps like merged PRs, so only the repo and the brain carry knowledge forward. Each step's checks run right after it (named `s1:<check>`; its hidden tests are removed again) and the scenario's own `expect` is scored on the final state, with every change since the first step. The run succeeds only if every step check and final check passes. Cost and time add up over the steps. A later step can carry its own `setup`, applied just before it runs, to plant a bug in code the earlier steps wrote: besides `replace`, a setup edit takes `regex: [[pattern, replacement]]` (JavaScript, `$1` works). If the pattern isn't found, the step's `sN:setup` check fails.
+
+Hiding a rule from the code: a setup entry `{ "file": ..., "delete": true }` removes a guard test or doc in every arm, and a hidden test `{ "path": ..., "from_target": true }` copies it back from the target repo just for the checks. Then only the brain (or flat-docs) carries the rule.
+
+Parallel pairs: `stagger_sec` on either scenario starts the second session that much later. `expect.merged_checks` (`{ name: command }`) run after the second session's changes are replayed on top of the first's, with both scenarios' hidden tests: `semanticConflict` marks runs where each branch passed alone but the merge fails, and `mergeApplied` false means the two changes didn't even apply together.
 
 `kind` is free text used to group the report (feature, bugfix, refactor, question, parallel, cross-service...). Answer patterns are plain text, or `/regex/flags`. For hallucination probes, ask about something that doesn't exist and require the answer to say so.
 

@@ -14,6 +14,12 @@ All commands below run with `node brain/neurolane.mjs <command>`. Run `help` to 
 
 This applies to every change request, whether or not anyone invoked the brain commands.
 
+**Small changes stay small.** A fix, or a change inside code an existing neuron already covers, needs none of the steps below beyond the edit itself: where hooks are installed the lane opens by itself from the request (without hooks, run `lane open` once). When the fired notes name the code, open their `code:` files directly: no `search`, `pack` or `read` first. The hooks keep the books for you: they record every changed file (shell edits too) and show the rules that apply as you write the code. Run `update <id>` only if what a neuron says is no longer true. Don't run `lane status`, `impact` or `check` for it. Follow the fired `concept` neurons as you go; the finish check speaks up only for a rule you haven't been shown.
+
+**A new capability needs one brain step, at the end.** Write and test the code first, guided by the rules the hooks show. Then add one neuron for it in a single command: `add <id> --kind ... --parent ... --summary ... --on-fire ... --terms ... --paths ...`. Links, `rollup` and `check` are housekeeping for a separate pass (the `brain-link-code` and `brain-rollup` skills), not part of the task. Use the numbered steps when a change reshapes a contract, or replaces or conflicts with a neuron.
+
+**Tests.** While you work, run only the tests for what you changed and the checks a rule names. Run the full suite once, just before a commit, if you were asked to commit or the project requires it.
+
 1. **Validate the ask.** Run `ignite --text "<the ask>" --dry` and `impact <id>` on the neurons it hits. Check feasibility, conflicts, bottlenecks and migration notes. Raise anything blocking with the user before you continue.
 2. **Open the lane.** Run `lane open --ask "<the ask>"`. Only one lane is open per branch, and later asks are appended to it.
    - Other sessions may be changing the same system in parallel. `lane open` (and the prompt hook, or `lane peers` where there are no hooks) lists only their open lanes that relate to your change: CONFLICTS, OVERLAPS, BUILDS ON (they add something you can use) or BUILT ON (they need what you add). Unrelated lanes are left out.
@@ -27,7 +33,7 @@ This applies to every change request, whether or not anyone invoked the brain co
    - Edit or append to the files listed under the owning neuron's `code:`. Add the new function, route, component or test next to the ones like it.
    - Create a new file only when none of those files is a natural home (a new module, page or migration). Before you do, read the repo layout (`read facet.layout`; `layout --write` creates it) and list the sibling files in the target folder (`git ls-files <dir>`), then match their location, naming, exports and test placement. Never start a parallel folder or a `new_`/`v2` copy of an existing file.
    - When you create a file that no neuron covers, neurolane warns you (post-edit hook, or `gate <path>` output) with the owners, siblings and lookalike files it found. Act on it: move the code into the existing file, or add the new file to the owning neuron's `--paths`.
-   - A pre-edit hook blocks code edits until the branch has an open lane. Edit code with the Edit/Write tools, not shell redirects, so the gate and post-edit ignition see each edit.
+   - The first edit opens a lane from the request if the branch has none (`lanes.auto_open: false` in `brain/schema.yaml` blocks the edit instead). Edits through the Edit/Write tools and through shell commands both fire the neurons and rules for the changed code.
 5. **Before you finish:** review the files you created and fold any that duplicate an existing file's job back into it. Check that every touched file is covered by some neuron's `--paths` or `refs`, refresh the `on_fire` notes so they describe the new state, and run `check`.
 
 Lifecycle after the branch:
@@ -46,7 +52,7 @@ Commit the `brain/` changes with the code they describe.
   - `--terms` for the words people use, with optional weights (`validation,validate:0.9`).
   - `--symbols` for code identifiers.
   - `--paths` for file globs. These are also the `code:` list agents edit, so point them at the real files a neuron owns today, never at files you hope to create.
-- Put cross-cutting ideas such as validation, auth, payments or notifications in a `concept` neuron, linked with `about` to every neuron that implements them.
+- Put cross-cutting ideas such as validation, auth, payments or notifications in a `concept` neuron, linked with `about` to every neuron that implements them. A rule that applies to a whole kind of ask (every bug fix must be logged, say) gets `pin_on: [bugfix]` so it always fires for those asks.
 - `kind`, facet types, synapse types and signals are registered in `brain/schema.yaml`. Add a new one there instead of misusing an existing one.
 - Never reuse an id. Never delete neuron files by hand: use lanes, then `archive` (only with the user's approval).
 

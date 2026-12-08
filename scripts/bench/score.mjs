@@ -1,6 +1,7 @@
 // Scoring for benchmark runs. Pure functions over an agent transcript (Claude Code
 // stream-json), the files it changed and the scenario's ground truth, so they test
 // without an agent. Zero dependencies.
+import path from 'node:path';
 
 // --- globs -------------------------------------------------------------------
 export function globToRegex(g) {
@@ -36,7 +37,7 @@ export function parseTranscript(jsonl) {
   }
   const t = {
     tools: {}, toolCalls: 0, exploreCalls: 0, exploreBeforeFirstEdit: null, brainCalls: 0,
-    filesRead: new Set(), written: [], toolErrors: 0, phantomPathErrors: 0, peakContext: 0, assistantTurns: 0,
+    filesRead: new Set(), readOrder: [], written: [], toolErrors: 0, phantomPathErrors: 0, peakContext: 0, assistantTurns: 0,
     usage: { input: 0, cacheCreate: 0, cacheRead: 0, output: 0 }, cost: null, turns: null,
     durationMs: null, isError: false, finalText: '', hookContextTokens: 0, model: null,
   };
@@ -72,7 +73,12 @@ export function parseTranscript(jsonl) {
         if (isBrain) t.brainCalls++;
         const isRead = READ_TOOLS.has(c.name) || (cmd && !isBrain && SHELL_READ.test(cmd) && !SHELL_WRITE.test(cmd));
         if (isRead) { t.exploreCalls++; if (!edited) explore++; }
-        if (c.name === 'Read' && inp.file_path) t.filesRead.add(inp.file_path);
+        if (c.name === 'Read' && inp.file_path) { if (!t.filesRead.has(inp.file_path)) t.readOrder.push(inp.file_path); t.filesRead.add(inp.file_path); }
+        // Files a shell command reads: any cat/head/tail/sed -n part of a chain (after cd, ls, ;, &&, |).
+        if (cmd && !isBrain) for (const part of cmd.split(/;|&&|\|\|/)) {
+          if (!/^\s*(cat|head|tail|sed\s+-n|less|bat)\b/.test(part)) continue;
+          for (const p of part.match(/[\w./@-]+\.[A-Za-z0-9]{1,6}\b/g) || []) if (!/^\d+(,\d+)?p?$/.test(p) && !t.readOrder.includes(p)) t.readOrder.push(p);
+        }
         // What the agent wrote, so a re-score can tell its own new code from invented code.
         if (EDIT_TOOLS.has(c.name) || cmd) t.written.push(String(inp.content || ''), String(inp.new_string || ''), cmd, ...(inp.edits || []).map((x) => String(x.new_string || '')), String(inp.file_path || ''));
         if ((EDIT_TOOLS.has(c.name) || SHELL_WRITE.test(cmd)) && !edited) { edited = true; t.exploreBeforeFirstEdit = explore; }
@@ -110,6 +116,23 @@ export function parseTranscript(jsonl) {
   t.contextTokens = t.usage.input + t.usage.cacheCreate + t.usage.cacheRead;
   delete t.lastText;
   return t;
+}
+
+// Of the files a scenario expects to be touched, the share the agent opened among its first
+// n distinct reads: how directly it found the right code (CodeScaleBench-style retrieval).
+export function firstReadsRecall(readOrder = [], dir = '', expected = [], n = 10) {
+  if (!expected?.length) return null;
+  const base = dir ? path.basename(dir) : '';
+  const rel = (p) => {
+    const i = base ? p.indexOf(`/${base}/`) : -1;
+    return i >= 0 ? p.slice(i + base.length + 2) : p.replace(/^\.\//, '');
+  };
+  const first = readOrder.slice(0, n).map(rel);
+  // Agents often cd into a subfolder and read relative paths: a read also matches an expected
+  // glob when it equals one of the glob's trailing parts (at least two path segments).
+  const tails = (g) => { const parts = g.split('/'); return parts.map((_, i) => parts.slice(i).join('/')).filter((x) => x.split('/').length >= 2 && !/^\*\*/.test(x)); };
+  const hit = expected.filter((g) => first.some((f) => matchesAny(f, [g]) || globToRegex(g).test(f) || tails(g).some((x) => globToRegex(x).test(f))));
+  return hit.length / expected.length;
 }
 
 // --- references the agent made in its answer -------------------------------------
@@ -203,8 +226,11 @@ export function scoreChanges(changed, tracked, expect = {}) {
 export function parseFired(context) {
   const ids = [], code = [];
   for (const line of String(context).split('\n')) {
-    const m = line.match(/^- ([\w.-]+) \(([\w-]+)\) [\d.]+/);
+    // In full: "- id (kind) 0.90 why", its code on a later line. In one line: "- id (kind): summary [paths]".
+    const m = line.match(/^- ([\w.-]+) \(([\w-]+)\)(?: [\d.]+|:)/);
     if (m) ids.push(m[1]);
+    const short = m && line.match(/^- \S+ \([\w-]+\): .*\[([^\]]+)\]$/);
+    if (short) code.push(...short[1].split(/,\s*/));
     const c = line.match(/^\s+code: (.+)$/);
     if (c) for (const p of c[1].split(/,\s*/)) if (!/^\+\d+ more$/.test(p.trim())) code.push(p.trim());
   }

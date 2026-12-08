@@ -6,11 +6,11 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { execFileSync } from 'node:child_process';
-import { parseTranscript, extractRefs, phantomRefs, gradeAnswer, scoreChanges, parseFired, scoreIgnition, fileRecall, claimsSuccess, globToRegex } from './score.mjs';
-import { prepare, changedFiles, NONE } from './workspace.mjs';
+import { parseTranscript, extractRefs, phantomRefs, gradeAnswer, scoreChanges, parseFired, scoreIgnition, fileRecall, claimsSuccess, globToRegex, firstReadsRecall } from './score.mjs';
+import { prepare, changedFiles, NONE, FLAT, diffPatches, applyPatches } from './workspace.mjs';
 import { runEngine } from './engine.mjs';
-import { applySetup } from './agent.mjs';
-import { aggregate, table, AGENT_METRICS, renderReport } from './report.mjs';
+import { applySetup, runAgents } from './agent.mjs';
+import { aggregate, table, AGENT_METRICS, renderReport, rescueHarm } from './report.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'nl-bench-'));
@@ -157,4 +157,165 @@ test('report compares versions against the first one', () => {
   assert.match(md, /Input tokens \(incl\. cache\) \| 1,000 \| 600 \(-40% ▲\)/);
   const full = renderReport({ meta: { target: 't', started: 'now', host: 'h', reps: 1, agent: 'claude' }, engineRows: [], agentRows: rows, versions: ['none', 'v0.4.1'], scenarios: [{ id: 'a', kind: 'feature', ask: 'x' }] });
   assert.match(full, /## Headline/);
+});
+
+test('flat-docs arm: the brain\'s facts in CLAUDE.md, no neurolane; overlay neurons included', () => {
+  const work = tmp();
+  const overlay = path.join(work, 'overlay');
+  fs.mkdirSync(path.join(overlay, 'brain', 'nodes'), { recursive: true });
+  fs.writeFileSync(path.join(overlay, 'brain', 'nodes', 'concept.bench-rule.md'), '---\nid: concept.bench-rule\nkind: concept\ntitle: Bench rule\nparent: vision\nlifecycle: active\nsummary: "Always call the one authority."\non_fire: "Lives in src/authority.js."\nreceptors:\n  terms: [authority]\n  paths: ["src/authority.js"]\n---\n');
+  const ws = prepare({ target: ROOT, dir: path.join(work, 'flat'), version: FLAT, neurolaneRepo: ROOT, branch: 'bench/t', overlay });
+  assert.ok(!fs.existsSync(path.join(ws.dir, 'brain')));
+  assert.ok(!fs.existsSync(path.join(ws.dir, '.claude/settings.json')) || !/neurolane\.mjs/.test(fs.readFileSync(path.join(ws.dir, '.claude/settings.json'), 'utf8')));
+  const md = fs.readFileSync(path.join(ws.dir, 'CLAUDE.md'), 'utf8');
+  assert.match(md, /# Project knowledge/);
+  assert.match(md, /### concept\.parallel-lanes/);
+  assert.match(md, /### concept\.bench-rule: Bench rule\n\nAlways call the one authority\.\n\nNow: Lives in src\/authority\.js\.\n\nCode: src\/authority\.js/);
+  applySetup(ws.dir, { id: 'stale', setup: [{ file: 'brain/nodes/concept.bench-rule.md', brain_only: true, replace: [['Lives in src/authority.js.', 'Lives in src/old.js.']] }] });
+  assert.match(fs.readFileSync(path.join(ws.dir, 'CLAUDE.md'), 'utf8'), /Now: Lives in src\/old\.js\./, 'flat-docs gets a stale neuron edit in its CLAUDE.md');
+  assert.deepEqual(changedFiles(ws.dir), []);
+  assert.doesNotMatch(md, /brain comes first/);
+  assert.deepEqual(changedFiles(ws.dir), []);
+  const none = prepare({ target: ROOT, dir: path.join(work, 'none'), version: NONE, neurolaneRepo: ROOT, branch: 'bench/t', overlay });
+  assert.ok(!fs.existsSync(path.join(none.dir, 'brain')), 'none gets no overlay');
+  applySetup(none.dir, { id: 's', setup: [{ file: 'brain/nodes/x.md', content: 'stale', brain_only: true }, { file: 'src/new.txt', content: 'planted' }] });
+  assert.ok(!fs.existsSync(path.join(none.dir, 'brain/nodes/x.md')), 'brain_only setup skipped without a brain');
+  assert.equal(fs.readFileSync(path.join(none.dir, 'src/new.txt'), 'utf8'), 'planted');
+  assert.deepEqual(changedFiles(none.dir), []);
+  fs.rmSync(work, { recursive: true, force: true });
+});
+
+// A tiny repo and a fake agent (prints stream-json, edits by its prompt) to drive the runner.
+function fakeRepo() {
+  const work = tmp();
+  const target = path.join(work, 'target');
+  fs.mkdirSync(path.join(target, 'src'), { recursive: true });
+  fs.writeFileSync(path.join(target, 'src', 'calc.js'), 'export const rate = 1;\n');
+  const g = (...a) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', ...a], { cwd: target });
+  g('init', '-q'); g('add', '-A'); g('commit', '-q', '-m', 'init');
+  const agent = path.join(work, 'agent.mjs');
+  fs.writeFileSync(agent, `import fs from 'node:fs';
+const p = process.argv[2];
+const m = p.match(/write (\\S+) as (\\S+)/);
+if (m) fs.writeFileSync(m[1], m[2] + '\\n');
+const ev = (o) => console.log(JSON.stringify(o));
+ev({ type: 'system', subtype: 'init', tools: ['Read'] });
+ev({ type: 'assistant', message: { id: 'a' + Date.now(), usage: { input_tokens: 10 }, content: [{ type: 'tool_use', id: 't', name: 'Read', input: { file_path: process.cwd() + '/src/calc.js' } }] } });
+ev({ type: 'result', subtype: 'success', num_turns: 1, duration_ms: 100, total_cost_usd: 0.25, result: 'Done.', usage: { input_tokens: 10, output_tokens: 2 } });
+`);
+  return { work, target, agentCmd: `node ${agent} {prompt}` };
+}
+
+test('chain: steps share one workspace, step checks run in between, changes score cumulatively', async () => {
+  const { work, target, agentCmd } = fakeRepo();
+  const sc = { id: 'ch', kind: 'chain', ask: 'x', _base: work, steps: [
+    { ask: 'write src/a.txt as one', expect: { checks: { a: 'grep -q one src/a.txt' } } },
+    { ask: 'write src/b.txt as two', setup: [{ file: 'src/a.txt', regex: [['^(o)ne$', '$1ne-planted']] }], expect: { checks: { b: 'grep -q one-planted src/a.txt && grep -q two src/b.txt' } } },
+  ], expect: { files: ['src/calc.js', 'src/*.txt'], checks: { both: 'test -f src/a.txt && test -f src/b.txt' } } };
+  const out = path.join(work, 'out');
+  const [row] = await runAgents({ versions: [NONE], scenarios: [sc], reps: 1, target, neurolaneRepo: ROOT, out, work: path.join(work, 'w'), opt: { agentCmd, timeoutMin: 1 }, log: () => {} });
+  assert.deepEqual(Object.keys(row.checkResults).sort(), ['both', 's1:a', 's2:b', 's2:setup']);
+  assert.equal(row.success, true);
+  assert.equal(row.created, 2, 'both steps\' new files count against the chain\'s start');
+  assert.equal(row.costUsd, 0.5, 'cost adds up over the steps\' sessions');
+  const { rescoreRuns } = await import('./agent.mjs');
+  rescoreRuns({ out, scenarios: [sc], target });
+  assert.equal(JSON.parse(fs.readFileSync(path.join(out, 'runs', NONE, 'ch', '1.json'), 'utf8')).costUsd, 0.5, 'rescore keeps a chain\'s summed cost');
+  assert.equal(row.firstReadsRecall, 0.5);
+  assert.ok(fs.existsSync(path.join(out, 'runs', NONE, 'ch', '1.step2.jsonl')));
+  fs.rmSync(work, { recursive: true, force: true });
+});
+
+test('parallel pair: merged checks catch branches that pass alone but fail together', async () => {
+  const { work, target, agentCmd } = fakeRepo();
+  const a = { id: 'pa', kind: 'parallel', parallel_with: 'pb', ask: 'write src/calc.js as export-const-rate=2', _base: work, expect: { checks: { a: 'grep -q rate=2 src/calc.js' }, merged_checks: { together: 'grep -q rate=2 src/calc.js && grep -q rate=2 src/use.js' } } };
+  const b = { id: 'pb', kind: 'parallel', parallel_with: 'pa', ask: 'write src/use.js as uses-rate=1', _base: work, expect: { checks: { b: 'test -f src/use.js' } } };
+  const rows = await runAgents({ versions: [NONE], scenarios: [a, b], reps: 1, target, neurolaneRepo: ROOT, out: path.join(work, 'out'), work: path.join(work, 'w'), opt: { agentCmd, timeoutMin: 1 }, log: () => {} });
+  assert.equal(rows.length, 2);
+  assert.ok(rows.every((r) => r.success));
+  assert.ok(rows.every((r) => r.mergeApplied === true && r.mergedPassed === false && r.semanticConflict === true));
+  fs.rmSync(work, { recursive: true, force: true });
+});
+
+test('patches replay one workspace\'s work in another', () => {
+  const { work, target } = fakeRepo();
+  const x = prepare({ target, dir: path.join(work, 'x'), version: NONE, neurolaneRepo: ROOT });
+  const y = prepare({ target, dir: path.join(work, 'y'), version: NONE, neurolaneRepo: ROOT });
+  fs.writeFileSync(path.join(x.dir, 'src', 'calc.js'), 'export const rate = 2;\n');
+  fs.writeFileSync(path.join(x.dir, 'src', 'new.js'), 'n\n');
+  assert.equal(applyPatches(y.dir, diffPatches(x.dir)), true);
+  assert.equal(fs.readFileSync(path.join(y.dir, 'src', 'calc.js'), 'utf8'), 'export const rate = 2;\n');
+  assert.ok(fs.existsSync(path.join(y.dir, 'src', 'new.js')));
+  assert.deepEqual(changedFiles(x.dir).map((c) => c.path).sort(), ['src/calc.js', 'src/new.js'], 'diffing leaves the source as it was');
+  fs.writeFileSync(path.join(y.dir, 'src', 'calc.js'), 'export const rate = 3;\n');
+  fs.writeFileSync(path.join(x.dir, 'src', 'calc.js'), 'export const rate = 4;\n');
+  assert.equal(applyPatches(y.dir, diffPatches(x.dir)), false, 'a textual conflict');
+  fs.rmSync(work, { recursive: true, force: true });
+});
+
+test('first reads recall and rescue/harm', () => {
+  assert.equal(firstReadsRecall(['/tmp/w/none-s-1/src/a.js', '/tmp/w/none-s-1/docs/x.md'], '/private/tmp/w/none-s-1', ['src/a.js', 'src/b.js']), 0.5);
+  assert.equal(firstReadsRecall([], '', []), null);
+  assert.equal(firstReadsRecall(['controller/FdController.java', 'src/main/java/x/model/Fd.java'], '/w/none-s-1', ['be/src/main/java/x/controller/FdController.java', 'be/src/main/java/x/model/Fd.java', 'be/src/test/**']), 2 / 3, 'relative reads after cd match the end of an expected path');
+  const t = parseTranscript([JSON.stringify({ type: 'assistant', message: { id: 'r', usage: {}, content: [{ type: 'tool_use', id: 'b', name: 'Bash', input: { command: 'cd be; ls; cat src/a/B.java | head -80; grep -n x c.java; sed -n 1,20p src/a/C.java' } }] } })].join('\n'));
+  assert.deepEqual(t.readOrder, ['src/a/B.java', 'src/a/C.java']);
+  const rows = [
+    { version: 'none', scenario: 'a', success: false, costUsd: 1 }, { version: 'none', scenario: 'b', success: true, costUsd: 1 },
+    { version: 'v1', scenario: 'a', success: true, costUsd: 1 }, { version: 'v1', scenario: 'b', success: false, costUsd: 3 },
+  ];
+  const rh = rescueHarm(rows, ['none', 'v1']);
+  assert.deepEqual(rh.out.v1.rescued, ['a']);
+  assert.deepEqual(rh.out.v1.harmed, ['b']);
+  assert.equal(rh.out.v1.costPerSuccess, 4);
+  assert.equal(rh.out.none.costPerSuccess, 2);
+});
+
+test('rescore recomputes firstReadsRecall from the transcript', async () => {
+  const { rescoreRuns } = await import('./agent.mjs');
+  const out = tmp();
+  const { target } = fakeRepo();
+  const d = path.join(out, 'runs', 'none', 's');
+  fs.mkdirSync(d, { recursive: true });
+  fs.writeFileSync(path.join(d, '1.json'), JSON.stringify({ version: 'none', scenario: 's', rep: 1, checkPassed: true, firstReadsRecall: 0 }));
+  fs.writeFileSync(path.join(d, '1.jsonl'), [
+    ev({ type: 'assistant', message: { id: 'a1', usage: { input_tokens: 10 }, content: [{ type: 'tool_use', id: 't', name: 'Read', input: { file_path: '/tmp/w/none-s-1/src/calc.js' } }] } }),
+    ev({ type: 'result', result: 'done', total_cost_usd: 0.1, num_turns: 1 }),
+  ].join('\n'));
+  rescoreRuns({ out, scenarios: [{ id: 's', kind: 'feature', ask: 'x', expect: { files: ['src/calc.js'] } }], target });
+  assert.equal(JSON.parse(fs.readFileSync(path.join(d, '1.json'), 'utf8')).firstReadsRecall, 1);
+});
+
+test('a guard the setup hides comes back for the checks from the target', async () => {
+  const { work, target, agentCmd } = fakeRepo();
+  fs.mkdirSync(path.join(target, 'test'), { recursive: true });
+  fs.writeFileSync(path.join(target, 'test', 'guard.sh'), 'exit 0\n');
+  execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', 'add', '-A'], { cwd: target });
+  execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'guard'], { cwd: target });
+  const sc = { id: 'hide', kind: 'feature', ask: 'write src/x.txt as y', _base: work,
+    setup: [{ file: 'test/guard.sh', delete: true }],
+    expect: { hidden_tests: [{ path: 'test/guard.sh', from_target: true }], checks: { rules: 'sh test/guard.sh' } } };
+  const out = path.join(work, 'out');
+  const [row] = await runAgents({ versions: [NONE], scenarios: [sc], reps: 1, target, neurolaneRepo: ROOT, out, work: path.join(work, 'w'), opt: { agentCmd, timeoutMin: 1 }, log: () => {} });
+  assert.equal(row.checkResults.rules, true);
+  fs.rmSync(work, { recursive: true, force: true });
+});
+
+test('notes shown as one line count as fired, with their code', async () => {
+  const { parseFired } = await import('./score.mjs');
+  assert.deepEqual(parseFired('- be.a (impl-be) 1.00 matched "x"\n    A\n    code: src/a/**\n- be.b (impl-be): Does b. [src/b.js, src/c/**]\n- concept.r (concept): A rule.'), { ids: ['be.a', 'be.b', 'concept.r'], code: ['src/a/**', 'src/b.js', 'src/c/**'] });
+});
+
+test('a workspace holds only the snapshot: no newer branches, tags, remotes or reflog', async () => {
+  const { prepare } = await import('./workspace.mjs');
+  const { work, target } = fakeRepo();
+  const g = (cwd, ...a) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', ...a], { cwd, encoding: 'utf8' }).trim();
+  const snap = g(target, 'rev-parse', 'HEAD'), home = g(target, 'branch', '--show-current');
+  g(target, 'checkout', '-qb', 'later'); fs.writeFileSync(path.join(target, 'DECISION.md'), 'decided later'); g(target, 'add', '-A'); g(target, 'commit', '-qm', 'later decision'); g(target, 'tag', 'v9'); g(target, 'checkout', '-q', home);
+  const dir = path.join(work, 'snap');
+  prepare({ target, dir, version: NONE, neurolaneRepo: ROOT, branch: 'bench/x' });
+  assert.deepEqual(g(dir, 'for-each-ref', '--format=%(refname)').split('\n'), ['refs/heads/bench/x']);
+  assert.equal(g(dir, 'remote'), '');
+  assert.doesNotMatch(g(dir, 'log', '--all', '--format=%s'), /later decision/);
+  assert.equal(g(dir, 'merge-base', 'HEAD', snap), snap);
+  fs.rmSync(work, { recursive: true, force: true });
 });

@@ -12,6 +12,18 @@ export function stem(w) {
 }
 export const tokens = (s) => String(s).toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
 export const stemmedLine = (s) => ` ${tokens(s).map(stem).join(' ')} `;
+// Plurals and verb endings only. stem() also joins different words ("project" and "projection",
+// "screens" and "screener"), so a match that holds only there counts for less (see ignite).
+export function lightStem(w) {
+  if (w.length <= 3) return w;
+  if (w.endsWith('ies') && w.length > 4) return `${w.slice(0, -3)}y`;
+  for (const s of ['ing', 'ed', 'es', 's']) {
+    if (!w.endsWith(s) || w.length - s.length < 3 || w.endsWith('ss')) continue;
+    return w.slice(0, -s.length).replace(/([bdgklmnprt])\1$/, '$1').replace(/e$/, '');
+  }
+  return w.replace(/e$/, '');
+}
+export const lightLine = (s) => ` ${tokens(s).map(lightStem).join(' ')} `;
 
 // "validation:0.9" -> { term: 'validation', weight: 0.9 }
 export function parseWeighted(raw, dflt = 1) {
@@ -42,7 +54,7 @@ function lite(n) {
     id: n.id, kind: n.kind, title: n.title || n.id, parent: n.parent || null, lifecycle: n.lifecycle,
     status: n.status || null, lane: n.lane || null, pending_removal: n.pending_removal || null,
     summary: n.summary || '', on_fire: n.on_fire || '', threshold: n.threshold ?? null,
-    fires_on: n.fires_on || null, receptors: n.receptors, facets: n.facets, refs: n.refs,
+    fires_on: n.fires_on || null, pin_on: n.pin_on || null, must_change: n.must_change || null, receptors: n.receptors, facets: n.facets, refs: n.refs,
   };
 }
 

@@ -47,9 +47,19 @@ export const DEFAULT_SCHEMA = {
     tree_up_weight: 0.3,
     memory_decay: 0.5,
     refractory_turns: 2,
+    full_notes: 2, // the best notes come in full, the rest (up to top_k) as one line each
+    content_weight: 1.5, // how much a neuron's own text counts when ranking, next to its listed terms
+    concept_slots: 2, // rule (concept) neurons get their own slots outside top_k
+    concept_budget: 600, // and their own token budget
+    // Kinds of ask; a neuron with pin_on: [<name>] always fires for a matching ask.
+    intents: {
+      // "fixed" alone is usually an adjective (fixed price, fixed width), so it counts only as a verb.
+      bugfix: '\\b(bugs?|bugfix|hotfix|broken|regression|crash(es|ed|ing)?|fix(es|ing)?|fixed(?= (it|this|that|these|the|an?|by|in)\\b)|GH-\\d+|BUG-\\w+|issue #?\\d+)\\b',
+    },
   },
   lanes: {
     required_for_code_edits: true,
+    auto_open: true, // the first edit opens a lane from the request; false blocks until `lane open`
     exempt_paths: ['brain/**', '.claude/**', '.agents/**', '.gemini/**', '.github/skills/**', '**/*.md', '.gitignore'],
     stale_after_days: 30,
     peer_threshold: 0.5, // how related another session's lane must be before it is shown
@@ -170,13 +180,19 @@ export class Brain {
   }
 
   // ---------- state (short-term memory, not committed) ----------
+  // What an agent has been shown belongs to its own session: a new session, or one running beside
+  // it, has seen none of it. Commands run by hand share one file.
+  get stateFile() { return path.join(this.stateDir, this.session ? `activation-${hash(this.session)}.json` : 'activation.json'); }
   loadState() {
-    const f = path.join(this.stateDir, 'activation.json');
+    const f = this.stateFile;
     try { return JSON.parse(fs.readFileSync(f, 'utf8')); } catch { return { turn: 0, nodes: {} }; }
   }
   saveState(st) {
     fs.mkdirSync(this.stateDir, { recursive: true });
-    fs.writeFileSync(path.join(this.stateDir, 'activation.json'), JSON.stringify(st, null, 1));
+    if (!fs.existsSync(this.stateFile)) { // a new session: forget sessions that ended days ago
+      for (const x of fs.readdirSync(this.stateDir)) { const p = path.join(this.stateDir, x); if (/^activation-/.test(x) && Date.now() - fs.statSync(p).mtimeMs > 3 * 864e5) fs.rmSync(p, { force: true }); }
+    }
+    fs.writeFileSync(this.stateFile, JSON.stringify(st, null, 1));
   }
 
   // ---------- git ----------
@@ -209,7 +225,7 @@ function normalizeNode(data, body, archived) {
 }
 
 const ORDER = ['id', 'kind', 'title', 'parent', 'lifecycle', 'status', 'lane', 'provisional', 'pending_removal', 'version',
-  'created', 'updated', 'summary', 'on_fire', 'receptors', 'fires_on', 'threshold', 'facets', 'refs', 'tags', 'owner',
+  'created', 'updated', 'summary', 'on_fire', 'receptors', 'fires_on', 'pin_on', 'must_change', 'threshold', 'facets', 'refs', 'tags', 'owner',
   'metrics', 'superseded_by', 'replaces', 'deprecation_reason', 'children_hash', 'changelog'];
 function orderNode(d) {
   const out = {};

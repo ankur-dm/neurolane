@@ -665,3 +665,220 @@ test('eco registry as a phonebook: a pushed service is published as a link, read
   assert.match(s.neurolane('eco', 'publish', '--registry', reg, '--main'), /Stored a copy of the card because brain\/ecosystem has uncommitted changes/);
   delete process.env.NEUROLANE_CACHE;
 });
+
+test('ignition: rare words outrank common ones, rules get their own slots, bug asks pin the bug rule', () => {
+  const s = sandbox(); seed(s);
+  // Ten notes share the common word "order"; one note is about the rare word "chargeback".
+  for (let i = 0; i < 10; i++) s.neurolane('add', `be.order-${i}`, '--kind', 'impl-be', '--parent', 'domain.accounts', '--title', `Order ${i}`, '--summary', `Order view ${i} `.repeat(12), '--terms', 'order');
+  s.neurolane('add', 'be.chargeback', '--kind', 'impl-be', '--parent', 'domain.accounts', '--title', 'Chargebacks', '--summary', 'Disputed card payments', '--terms', 'chargeback');
+  s.neurolane('add', 'concept.fix-has-test', '--kind', 'concept', '--parent', 'vision', '--title', 'Fixed bugs have tests', '--summary', 'Log every fixed bug and name it in a test', '--terms', 'regression test');
+  const f = path.join(s.dir, 'brain', 'nodes', 'concept.fix-has-test.md');
+  fs.writeFileSync(f, fs.readFileSync(f, 'utf8').replace(/^kind: concept$/m, 'kind: concept\npin_on: [bugfix]'));
+  s.neurolane('build');
+  const out = s.neurolane('ignite', '--text', 'which order status does a chargeback set', '--dry');
+  const order = [...out.matchAll(/^- (\S+) /gm)].map((m) => m[1]);
+  assert.equal(order[0], 'be.chargeback', 'the rare match leads');
+  assert.ok(order.length > 2, 'notes past the budget are skipped, not the end of the list');
+  const bug = s.neurolane('ignite', '--text', 'GH-12: the export button does nothing', '--dry');
+  assert.match(bug, /concept\.fix-has-test .*pinned to bugfix asks/);
+  assert.doesNotMatch(s.neurolane('ignite', '--text', 'add an export button', '--dry'), /fix-has-test/);
+});
+
+// Forget which notes the agent was shown, as if they came from an older session.
+const forget = (s) => {
+  const f = path.join(s.dir, 'brain', '.state', 'activation.json');
+  const st = JSON.parse(fs.readFileSync(f, 'utf8')); delete st.shown; fs.writeFileSync(f, JSON.stringify(st));
+};
+
+test('stop hook: before finishing, the agent gets the rules for what it changed, once', () => {
+  const s = sandbox(); seed(s);
+  s.neurolane('add', 'concept.fix-has-test', '--kind', 'concept', '--parent', 'vision', '--title', 'Fixed bugs have tests', '--summary', 'Log every fixed bug and name it in a test', '--terms', 'regression test');
+  const f = path.join(s.dir, 'brain', 'nodes', 'concept.fix-has-test.md');
+  fs.writeFileSync(f, fs.readFileSync(f, 'utf8').replace(/^kind: concept$/m, 'kind: concept\npin_on: [bugfix]'));
+  s.neurolane('build');
+  fs.writeFileSync(path.join(s.dir, 'x.txt'), 'x'); s.git('add', '-A'); s.git('commit', '-qm', 'init');
+  assert.equal(s.hook('stop', {}).stdout, '', 'no lane, nothing to check');
+  s.neurolane('lane', 'open', '--ask', 'Fix bug GH-7: signup validation rejects plus signs');
+  const file = path.join(s.dir, 'src/server/validators/signup.ts');
+  fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, 'x');
+  s.hook('post-edit', { tool_input: { file_path: file } });
+  const first = JSON.parse(s.hook('stop', {}).stdout);
+  assert.equal(first.decision, 'block');
+  assert.match(first.reason, /concept\.fix-has-test/, 'the rule pinned to bug asks, never shown (no prompt hook ran)');
+  assert.doesNotMatch(first.reason, /concept\.validation/, 'the edit already showed this one');
+  assert.equal(s.hook('stop', {}).stdout, '', 'asked once per set of changed files');
+  forget(s);
+  const more = path.join(s.dir, 'src/server/validators/email.ts');
+  fs.writeFileSync(more, 'x'); s.hook('post-edit', { tool_input: { file_path: more } });
+  forget(s);
+  const out = JSON.parse(s.hook('stop', {}).stdout);
+  assert.doesNotMatch(out.reason, /concept\.validation/, 'a rule only linked to the area is shown while writing, not at the end');
+  assert.match(out.reason, /concept\.fix-has-test/);
+  assert.equal(s.hook('stop', { stop_hook_active: true }).stdout, '');
+});
+
+test('hooks treat a project opened through a symlink as the same project', () => {
+  const s = sandbox(); seed(s);
+  const link = `${s.dir}-link`;
+  fs.symlinkSync(fs.realpathSync(s.dir), link);
+  const hook = (name, file) => spawnSync('node', [path.join(link, 'brain/neurolane.mjs'), 'hook', name, '--brain', path.join(link, 'brain')], { cwd: link, input: JSON.stringify({ tool_input: { file_path: file } }), encoding: 'utf8' });
+  const file = path.join(fs.realpathSync(s.dir), 'src/server/validators/signup.ts');
+  assert.equal(hook('pre-edit', file).status, 2, 'no request and no lane: still blocked');
+  s.neurolane('lane', 'open', '--ask', 'stricter signup');
+  assert.match(hook('post-edit', file).stdout, /be\.signup-validator/);
+  fs.rmSync(link);
+});
+
+test('the first edit opens a lane from the request; auto_open: false keeps the block', () => {
+  const s = sandbox(); seed(s);
+  const edit = { tool_input: { file_path: path.join(s.dir, 'src/server/validators/signup.ts') } };
+  s.hook('prompt', { prompt: 'make signup validation stricter' });
+  assert.equal(s.hook('pre-edit', { tool_input: { file_path: path.join(s.dir, 'brain/nodes/x.md') } }).status, 0);
+  assert.throws(() => s.neurolane('lane', 'remove', 'be.signup-validator', '--reason', 'x'), 'a brain edit opens no lane');
+  assert.equal(s.hook('pre-edit', edit).status, 0);
+  assert.match(s.neurolane('lane', 'status'), /make signup validation stricter/);
+
+  const t = sandbox(); seed(t);
+  const schema = path.join(t.dir, 'brain/schema.yaml');
+  fs.writeFileSync(schema, fs.readFileSync(schema, 'utf8').replace('auto_open: true', 'auto_open: false'));
+  t.hook('prompt', { prompt: 'make signup validation stricter' });
+  assert.equal(t.hook('pre-edit', { tool_input: { file_path: path.join(t.dir, 'src/server/validators/signup.ts') } }).status, 2);
+});
+
+test('stop hook sees shell edits, in the repo and in a submodule, but not older changes', () => {
+  const s = sandbox(); seed(s);
+  s.neurolane('add', 'concept.fix-has-test', '--kind', 'concept', '--parent', 'vision', '--title', 'Fixed bugs have tests', '--summary', 'Log every fixed bug and name it in a test');
+  const f = path.join(s.dir, 'brain', 'nodes', 'concept.fix-has-test.md');
+  fs.writeFileSync(f, fs.readFileSync(f, 'utf8').replace(/^kind: concept$/m, 'kind: concept\npin_on: [bugfix]'));
+  s.neurolane('build');
+  const sub = path.join(s.dir, 'api');
+  fs.mkdirSync(sub); spawnSync('git', ['init', '-q'], { cwd: sub });
+  fs.writeFileSync(path.join(s.dir, '.gitmodules'), '[submodule "api"]\n\tpath = api\n\turl = ./api\n');
+  const old = path.join(s.dir, 'old.ts');
+  fs.writeFileSync(old, 'x'); fs.utimesSync(old, new Date(2020, 1, 1), new Date(2020, 1, 1));
+  s.hook('prompt', { prompt: 'Fix bug GH-7: signup rejects plus signs' });
+  assert.equal(s.hook('stop', {}).stdout, '', 'nothing changed since the request');
+  fs.writeFileSync(path.join(sub, 'a.ts'), 'changed by a script');
+  assert.equal(s.hook('stop', {}).stdout, '', 'the request already showed the pinned rule');
+  forget(s);
+  fs.writeFileSync(path.join(sub, 'b.ts'), 'another script edit');
+  const out = JSON.parse(s.hook('stop', {}).stdout);
+  assert.match(out.reason, /concept\.fix-has-test/);
+  const lane = s.neurolane('lane', 'status');
+  assert.match(lane, /api\/a\.ts/);
+  assert.doesNotMatch(lane, /old\.ts/);
+  assert.equal(s.hook('stop', {}).stdout, '', 'asked once');
+});
+
+test('ignition: different words with one stem count for less, and a note\'s own text counts', () => {
+  const s = sandbox(); seed(s);
+  const add = (id, title, summary, terms) => s.neurolane('add', id, '--kind', 'impl-be', '--parent', 'story.signup', '--title', title, '--summary', summary, '--terms', terms);
+  add('be.growth', 'Growth maths', 'Future value of savings', 'projection');
+  add('be.releases', 'Release notes', 'How a project ships its releases', 'project');
+  add('be.exports', 'Exports', 'Writes the quarterly ledger to a spreadsheet for the accountant', 'csv');
+  const order = (text) => [...s.neurolane('ignite', '--text', text, '--dry').matchAll(/^- (\S+) /gm)].map((m) => m[1]);
+  const a = order('how does this project release');
+  assert.ok(a.indexOf('be.releases') >= 0 && (a.indexOf('be.growth') < 0 || a.indexOf('be.releases') < a.indexOf('be.growth')));
+  assert.ok(order('the accountant wants the quarterly ledger').includes('be.exports'), 'no listed term matches, its text does');
+});
+
+test('a rule fires on what the new code uses, after an edit and at the finish check', () => {
+  const s = sandbox(); seed(s);
+  s.neurolane('add', 'concept.no-fab', '--kind', 'concept', '--parent', 'vision', '--title', 'No floating buttons', '--summary', 'Create from the header, never a floating button', '--symbols', 'FloatingActionButton');
+  s.git('add', '-A'); s.git('commit', '-qm', 'init');
+  const ask = { prompt: 'people scroll too far to reach it' };
+  assert.doesNotMatch(s.hook('prompt', ask).stdout, /concept\.no-fab/, 'the request does not mention it');
+  const file = path.join(s.dir, 'lib/list.dart');
+  const post = (code) => s.hook('post-edit', { tool_input: { file_path: file, new_string: code } }).stdout;
+  assert.doesNotMatch(post('Text("x")'), /concept\.no-fab/);
+  assert.match(post('FloatingActionButton(onPressed: add)'), /concept\.no-fab/);
+
+  const t = sandbox(); seed(t);
+  t.neurolane('add', 'concept.no-fab', '--kind', 'concept', '--parent', 'vision', '--title', 'No floating buttons', '--summary', 'Create from the header, never a floating button', '--symbols', 'FloatingActionButton');
+  t.git('add', '-A'); t.git('commit', '-qm', 'init');
+  t.hook('prompt', ask);
+  fs.mkdirSync(path.join(t.dir, 'lib')); fs.writeFileSync(path.join(t.dir, 'lib/list.dart'), 'FloatingActionButton(onPressed: add)'); // a shell edit
+  assert.match(JSON.parse(t.hook('stop', {}).stdout).reason, /concept\.no-fab/);
+});
+
+test('post-bash hook fires the rules for code a command wrote, once', () => {
+  const s = sandbox(); seed(s);
+  s.neurolane('add', 'concept.no-fab', '--kind', 'concept', '--parent', 'vision', '--title', 'No floating buttons', '--summary', 'Create from the header, never a floating button', '--symbols', 'FloatingActionButton');
+  s.git('add', '-A'); s.git('commit', '-qm', 'init');
+  assert.equal(s.hook('post-bash', {}).stdout, '', 'no request yet');
+  s.hook('prompt', { prompt: 'people scroll too far to reach it' });
+  assert.equal(s.hook('post-bash', {}).stdout, '', 'the command changed nothing');
+  fs.mkdirSync(path.join(s.dir, 'lib')); fs.writeFileSync(path.join(s.dir, 'lib/list.dart'), 'FloatingActionButton(onPressed: add)');
+  const out = s.hook('post-bash', {}).stdout;
+  assert.match(out, /lib\/list\.dart/);
+  assert.match(out, /concept\.no-fab/);
+  assert.match(s.neurolane('lane', 'status'), /lib\/list\.dart/, 'the lane opened and records the file');
+  assert.equal(s.hook('post-bash', {}).stdout, '', 'the next command changed nothing new');
+  assert.equal(s.hook('stop', {}).stdout, '', 'the rule was shown, so finishing costs no extra turn');
+});
+
+test('each session has its own memory: what one agent saw is not "shown" to the next', () => {
+  const s = sandbox(); seed(s);
+  s.neurolane('add', 'concept.no-fab', '--kind', 'concept', '--parent', 'vision', '--title', 'No floating buttons', '--summary', 'Never a floating button', '--symbols', 'FloatingActionButton');
+  s.git('add', '-A'); s.git('commit', '-qm', 'init');
+  const go = (session_id, name) => {
+    const first = s.hook('prompt', { prompt: 'signup validation', session_id }).stdout;
+    fs.mkdirSync(path.join(s.dir, 'lib'), { recursive: true }); fs.writeFileSync(path.join(s.dir, 'lib', name), 'FloatingActionButton()');
+    return { first, post: s.hook('post-bash', { tool_input: { command: 'cat > x' }, session_id }).stdout, stop: s.hook('stop', { session_id }).stdout };
+  };
+  for (const [id, f] of [['a', 'a.dart'], ['b', 'b.dart']]) {
+    const r = go(id, f);
+    assert.doesNotMatch(r.first, /Still active from earlier turns/, id);
+    assert.match(r.post, /concept\.no-fab \(concept\)/, `${id}: shown right after the write`);
+    assert.doesNotMatch(r.stop, /concept\.no-fab/, `${id}: not repeated at the end`);
+  }
+});
+
+test('finish check: a rule with must_change speaks up until that file is changed', () => {
+  const s = sandbox(); seed(s);
+  s.neurolane('add', 'concept.fix-has-test', '--kind', 'concept', '--parent', 'vision', '--title', 'Fixed bugs are logged', '--summary', 'Log every fixed bug');
+  const f = path.join(s.dir, 'brain', 'nodes', 'concept.fix-has-test.md');
+  fs.writeFileSync(f, fs.readFileSync(f, 'utf8').replace(/^kind: concept$/m, 'kind: concept\npin_on: [bugfix]\nmust_change: ["**/fixed-bugs.txt"]'));
+  s.neurolane('build'); s.git('add', '-A'); s.git('commit', '-qm', 'init');
+  const run = (session_id, log) => {
+    assert.match(s.hook('prompt', { prompt: 'Fix bug GH-7: signup rejects plus signs', session_id }).stdout, /concept\.fix-has-test/);
+    fs.writeFileSync(path.join(s.dir, 'a.ts'), session_id);
+    if (log) { fs.mkdirSync(path.join(s.dir, 'qa'), { recursive: true }); fs.writeFileSync(path.join(s.dir, 'qa/fixed-bugs.txt'), 'GH-7'); }
+    s.hook('post-bash', { tool_input: {}, session_id });
+    return s.hook('stop', { session_id }).stdout;
+  };
+  assert.match(run('x', false), /not changed yet: \*\*\/fixed-bugs\.txt/);
+  assert.doesNotMatch(run('y', true), /concept\.fix-has-test/);
+});
+
+test('a new file no neuron covers joins the neuron that owns the rest of the change; dropping the lane undoes it', () => {
+  const s = sandbox(); seed(s);
+  const v = 'src/server/validators'; fs.mkdirSync(path.join(s.dir, v), { recursive: true }); fs.writeFileSync(path.join(s.dir, v, 'signup.ts'), 'a');
+  s.git('add', '-A'); s.git('commit', '-qm', 'init');
+  s.hook('prompt', { prompt: 'make signup validation stricter', session_id: 'a' });
+  fs.writeFileSync(path.join(s.dir, v, 'signup.ts'), 'b'); fs.mkdirSync(path.join(s.dir, 'src/shared')); fs.writeFileSync(path.join(s.dir, 'src/shared/rules.ts'), 'c');
+  s.hook('post-bash', { tool_input: {}, session_id: 'a' }); s.hook('stop', { session_id: 'a' });
+  assert.match(s.read('be.signup-validator'), /src\/shared\/rules\.ts/);
+  s.neurolane('lane', 'drop');
+  assert.doesNotMatch(s.read('be.signup-validator'), /src\/shared\/rules\.ts/);
+});
+
+test('install over an older version keeps every neurolane hook and the project\'s own', () => {
+  const s = sandbox(); seed(s);
+  const file = path.join(s.dir, '.claude/settings.json');
+  const old = (cmd) => ({ type: 'command', command: `node "$CLAUDE_PROJECT_DIR/brain/neurolane.mjs" hook ${cmd}` });
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, JSON.stringify({ model: 'x', hooks: { PostToolUse: [{ matcher: 'Edit|Write', hooks: [old('post-edit'), { type: 'command', command: 'npm run lint' }] }], Stop: [{ hooks: [{ type: 'command', command: 'say done' }] }] } }));
+  s.neurolane('install'); s.neurolane('install');
+  const cur = JSON.parse(fs.readFileSync(file, 'utf8')), all = JSON.stringify(cur);
+  for (const h of ['prompt', 'pre-edit', 'post-edit', 'post-bash', 'stop']) assert.equal(all.split(`hook ${h} `).length - 1, 1, `one ${h} hook`);
+  assert.match(all, /npm run lint/); assert.match(all, /say done/); assert.equal(cur.model, 'x');
+});
+
+test('bugfix asks are recognised by what is asked, not by the adjective "fixed"', async () => {
+  const { askIntents } = await import('../engine/ignite.mjs');
+  const { DEFAULT_SCHEMA } = await import('../engine/store.mjs');
+  const bug = (t) => askIntents(DEFAULT_SCHEMA.ignition, t).includes('bugfix');
+  for (const t of ['Fix the login redirect', 'GH-12: totals are off', 'checkout crashes on empty carts', 'was this fixed in the last release?', 'Find the regression in search']) assert.ok(bug(t), t);
+  for (const t of ['Show fixed-price plans first', 'Fixed deposits should list their maturity date', 'use a fixed width font', 'add a prefix to ids']) assert.ok(!bug(t), t);
+});

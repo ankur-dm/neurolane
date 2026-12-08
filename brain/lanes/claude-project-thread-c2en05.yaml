@@ -1,0 +1,27 @@
+name: claude-project-thread-c2en05
+branch: claude/project-thread-c2en05
+status: open
+opened: 2026-12-07
+ask: "Benchmark harness for harder scenarios: flat-docs arm (same brain facts in one CLAUDE.md), brain overlay neurons, setup that adds files, chain scenarios (sequential sessions), staggered parallel pairs with merged-branch checks, first-reads file recall, rescue and harm in the report"
+validation:
+  fired:
+    - id: concept.parallel-lanes
+      charge: 1
+      why: "matched \"parallel\""
+    - id: impl-infra.bench
+      charge: 1
+      why: "matched \"benchmark\""
+    - id: impl-infra.release
+      charge: 0.7
+      why: "matched \"docs\""
+    - id: impl-be.cli
+      charge: 0.68
+      why: "about from concept.parallel-lanes: peers.mjs, lane peers, hooks show related lanes"
+    - id: impl-be.skills
+      charge: 0.68
+      why: "about from concept.parallel-lanes: protocol: check peers before changing, fit to them"
+nodes: []
+links: []
+removals: []
+files: []
+updates: [impl-infra.bench, impl-be.cli]
