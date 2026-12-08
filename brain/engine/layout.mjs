@@ -10,12 +10,26 @@ export const LAYOUT_ID = 'facet.layout';
 const SKIP_DIRS = new Set(['.git', 'node_modules', 'dist', 'build', 'out', 'coverage', 'vendor', 'target', '.next', '__pycache__', '.venv', 'venv']);
 const TEST_RE = /(^|\/)(__tests__|tests?|spec|specs)\/|[._-](test|spec)\.[^./]+$|(^|\/)test_[^/]+\.py$|_test\.go$/;
 
+// Checked-out git submodules of the repo, as paths from its root.
+export function submodulePaths(brain) {
+  return (brain.git(['config', '-f', '.gitmodules', '--get-regexp', '^submodule\\..*\\.path$']) || '')
+    .split('\n').map((l) => l.split(/\s+/).slice(1).join(' '))
+    .filter((d) => d && fs.existsSync(path.join(brain.root, d, '.git')));
+}
+
 // Files of the repo the user wrote: git-tracked plus untracked-but-not-ignored, without the brain
-// itself and agent setup folders. Falls back to a filesystem walk outside git.
+// itself and agent setup folders, including the files of checked-out submodules (the root repo
+// lists a submodule only as one entry). Falls back to a filesystem walk outside git.
 export function repoFiles(brain) {
   const exempt = (f) => f.startsWith('brain/') || /^\.(claude|agents|gemini)\//.test(f) || f.startsWith('.github/skills/');
-  const out = brain.git(['ls-files', '--cached', '--others', '--exclude-standard']);
-  if (out != null) return [...new Set(out.split('\n').filter(Boolean))].filter((f) => !exempt(f));
+  const list = (dir) => brain.git(['-C', path.join(brain.root, dir), 'ls-files', '--cached', '--others', '--exclude-standard']);
+  const out = list('');
+  if (out != null) {
+    const subs = submodulePaths(brain);
+    const files = out.split('\n').filter((f) => f && !subs.includes(f));
+    for (const s of subs) files.push(...(list(s) || '').split('\n').filter(Boolean).map((f) => `${s}/${f}`));
+    return [...new Set(files)].filter((f) => !exempt(f));
+  }
   const files = [];
   const walk = (dir, rel) => {
     for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
@@ -123,7 +137,16 @@ export function newFileAdvice(brain, rel, files = repoFiles(brain)) {
   // Same name once copy markers, separators and case are stripped: userRoutes2 ~ user-routes.
   const core = (f) => stemOf(f).replace(/^([Nn]ew|[Oo]ld|[Cc]opy|[Tt]mp)([-_]|(?=[A-Z]))/, '').toLowerCase()
     .replace(/([_-](new|old|copy|tmp)|[_-]?v?\d+)$/, '').replace(/[-_.]/g, '');
-  const look = others.filter((f) => extOf(f) === extOf(rel) && core(f) === core(rel) && core(rel).length > 2).slice(0, 3);
+  // Or a sibling whose whole name (two or more words) is inside the new one: OtpRateLimitFilter
+  // beside RateLimitingFilter, SipDueReminderService beside ReminderService.
+  const words = (f) => new Set(stemOf(f).replace(/([a-z0-9])([A-Z])/g, '$1 $2').replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2')
+    .toLowerCase().split(/[^a-z0-9]+/).filter((w) => w.length > 1).map((w) => w.replace(/(ing|ed|es|s)$/, '')));
+  const mine = words(rel);
+  // Tests are named after what they test (GoalServiceTest beside GoalService), so they're left out.
+  const isTest = (f) => TEST_RE.test(f) || /(Test|Tests|Spec|IT)$/.test(stemOf(f));
+  const inside = (f) => { const w = words(f); return w.size >= 2 && [...w].every((x) => mine.has(x)); };
+  const look = others.filter((f) => extOf(f) === extOf(rel) && ((core(f) === core(rel) && core(rel).length > 2)
+    || (dirOf(f) === dirOf(rel) && !isTest(rel) && !isTest(f) && inside(f)))).slice(0, 3);
   // A covered file is planned, unless it copies an existing one (foo2.ts, new_foo.ts, foo-v2.ts).
   if (live.some((n) => covers(n, rel)) && !look.length) return '';
   let dir = dirOf(rel);

@@ -1,0 +1,35 @@
+name: claude-new-file-advice-179671047410664
+branch: claude/new-file-advice-179671047410664
+status: open
+opened: 2026-12-08
+ask: New-file advice sees files inside git submodules, and warns about lookalike new files whose name repeats an existing sibling's name parts
+validation:
+  fired:
+    - id: concept.extend-first
+      charge: 1
+      why: "matched \"new file\""
+    - id: concept.parallel-lanes
+      charge: 0.46
+      why: "about (reverse) from impl-be.cli: peers.mjs, lane peers, hooks show related lanes"
+    - id: impl-be.cli
+      charge: 0.68
+      why: "about from concept.extend-first: ignite/impact/pack print each neuron's code locations"
+    - id: impl-be.skills
+      charge: 0.68
+      why: "about from concept.extend-first: protocol and change/plan skills carry the extend-before-add rule"
+    - id: impl-infra.bench
+      charge: 0.41
+      why: "depends_on (reverse) from impl-be.cli: drives each version's CLI (hook prompt, gate, lane peers, eco join) and parses its output"
+    - id: impl-be.ecosystem
+      charge: 0.41
+      why: "depends_on (reverse) from impl-be.cli: eco verb, ignite edges line, lane status/check review and lane open --connection live in the CLI engine"
+    - id: impl-infra.release
+      charge: 0.41
+      why: "depends_on (reverse) from impl-be.cli: packages the CLI and stamps its VERSION"
+    - id: concept.any-agent
+      charge: 0.46
+      why: "about (reverse) from impl-be.cli: install targets and the gate command make the CLI platform-neutral"
+nodes: []
+links: []
+removals: []
+files: []
