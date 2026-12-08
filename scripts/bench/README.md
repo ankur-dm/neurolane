@@ -1,0 +1,87 @@
+# Benchmark: compare neurolane versions
+
+This measures whether a neurolane version actually helps an AI agent, and by how much, on a real repo. It compares any set of versions, plus `none` (no neurolane at all), across scenarios you write for that repo.
+
+It never changes the repo you point it at. Each run works in a throwaway `git clone --shared` of its HEAD (and of each submodule), with one neurolane version swapped in: that version's engine, hooks and protocol, with the repo's own neurons kept, so every version reads the same knowledge.
+
+## Two tiers
+
+**Engine tier** (free, seconds, no agent): what each version hands the agent for each ask.
+
+| Metric | What it tells you |
+|---|---|
+| Context injected per prompt | Tokens the prompt hook adds. Smaller is cheaper, as long as accuracy holds. |
+| Ignition precision, recall, F1 | Did the right neurons fire (from `expect.neurons`), and only those? |
+| Right files named in context | Share of `expect.files` that the fired `code:` lines point at. |
+| Prompt hook latency | Time the hook adds to each prompt. |
+| New-file duplicate warned | For `expect.probe_new_file`: does `gate` warn and name the file to extend? |
+| Parallel session lane seen | For a `parallel_with` pair: does session B see A's lane, with the right label (`expect.peer_relation`)? |
+| Cross-service drift found | Share of `expect.eco_finds` strings that `eco join` reports. |
+
+**Agent tier** (costs tokens, minutes per run): Claude Code runs headless on each scenario, then the run is scored.
+
+| Metric | How it is measured |
+|---|---|
+| Task success | `expect.check` command passes in the workspace; for questions, the answer grades correct. |
+| Hallucination events | The sum of: file paths and code names in the final answer that don't exist in the repo, tool calls on files that don't exist, "done" claims whose check fails, and wrong answers to fact questions. |
+| Tokens in, out, peak context, cost, time, turns | From the agent's stream-json result. Peak context is the largest single prompt (how full the window got). |
+| Exploration | Read, search and `cat`/`grep`-style calls, in total and before the first edit, and files read. |
+| Sprawl | New files with copy-like names (`_v2`, `new`, `copy`...) or the same name as an existing file elsewhere. |
+| Scope | Share of changed files inside `expect.files`, and share of those files touched. |
+| Brain updated | Whether the agent updated neurons or its lane with the code. |
+| Merge conflicts | For parallel pairs, both sessions run at once on one repo; files both changed are three-way merged and conflicts counted. |
+
+## Run it
+
+```sh
+git fetch --tags                    # the versions are git tags of this repo
+# free tier, all default versions (none, v0.1.0, v0.2.0, v0.3.0, v0.4.1)
+node scripts/bench/bench.mjs engine --target ~/projects/myrepo --scenarios ~/bench/myrepo.json
+# agent tier: start small, then widen
+node scripts/bench/bench.mjs agent --target ~/projects/myrepo --scenarios ~/bench/myrepo.json --versions none,v0.4.1 --reps 1
+node scripts/bench/bench.mjs agent ... --reps 3                     # resumes: finished runs are skipped
+node scripts/bench/bench.mjs report --out bench-results/myrepo      # rebuild report.md
+```
+
+Commands: `engine`, `agent`, `rescore` (re-score saved transcripts after a scoring fix, no agent rerun) and `report`. Options: `--versions` (any tags or refs, comma-separated; the first is the baseline), `--only id,id`, `--reps N`, `--model M`, `--max-turns N`, `--timeout-min N`, `--out DIR` (default `bench-results/<repo>`), `--work DIR` (scratch copies), `--keep` (keep workspaces to inspect), `--agent-cmd "codex exec --json {prompt}"` (another agent that prints the same stream-json).
+
+The agent tier runs `claude -p` with `--permission-mode acceptEdits` and Bash allowed, inside the throwaway copy, with only the copy's project settings (`--setting-sources project,local`) and no MCP servers or claude.ai connectors, so your own setup doesn't skew the comparison. The report warns when runs started with different tool counts. The target repo needs a brain (`brain/nodes`) for any version but `none`.
+
+Output in `--out`: `report.md` (side by side, with ▲/▼ against the baseline), `summary.json` (means and standard deviations per version), `engine.json|csv`, `agent.json|csv`, and `runs/<version>/<scenario>/<rep>.jsonl` (full transcripts) with `.json` scores.
+
+## Scenarios
+
+A JSON file. Keep scenarios for a private repo next to that repo, not in this one. See [scenarios.example.json](scenarios.example.json) (it targets this repo).
+
+```json
+{
+  "target": "../myrepo",
+  "versions": ["none", "v0.1.0", "v0.4.1"],
+  "agent": { "reps": 3, "max_turns": 80, "timeout_min": 30, "model": "claude-sonnet-5-5" },
+  "scenarios": [
+    {
+      "id": "goals-add-field", "kind": "feature",
+      "ask": "Add an optional note field to goals, saved and returned by the goals API, with a test.",
+      "expect": {
+        "neurons": ["be.goals-api"],
+        "files": ["src/main/java/**/GoalController.java", "src/main/java/**/Goal.java"],
+        "new_files": [],
+        "probe_new_file": "src/main/java/com/acme/goals/GoalNoteService.java",
+        "check": "mvn -q test -Dtest=GoalControllerTest"
+      }
+    },
+    { "id": "q-where", "kind": "question", "ask": "Which class computes net worth?",
+      "expect": { "files": ["src/**/NetWorthService.java"], "answer": { "must": ["NetWorthService"], "must_not": ["/WealthCalculator/"] } } }
+  ]
+}
+```
+
+Harder scenarios can plant a starting state and grade with tests the agent never sees:
+
+- `setup`: `[{ "file": "path", "replace": [["old text", "new text"]] }]` is applied before the run and folded into the owning repo's HEAD commit (submodules too), so the agent's diff starts clean. Use it to plant a bug. Not supported on `parallel_with` pairs.
+- `expect.hidden_tests`: `[{ "path": "where it goes in the repo", "source": "file next to the scenarios file" }]` are copied in after the agent finishes, before the checks run.
+- `expect.checks`: `{ "correct": "...", "follows-rules": "..." }` runs several named checks. The run succeeds only if all pass, and the report shows each check's pass rate per version.
+
+`kind` is free text used to group the report (feature, bugfix, refactor, question, parallel, cross-service...). Answer patterns are plain text, or `/regex/flags`. For hallucination probes, ask about something that doesn't exist and require the answer to say so.
+
+Agent runs vary. Use 3 or more repeats before trusting a difference, and check each metric's standard deviation (`sd`) in `summary.json`.

@@ -8,7 +8,8 @@
   "files": ["brain/neurolane.mjs", "brain/engine", "brain/setup", "brain/git-hooks", "brain/README.md", "CLAUDE.md"],
   "engines": { "node": ">=18" },
   "scripts": {
-    "test": "node --test brain/test/neurolane.test.mjs",
+    "test": "node --test brain/test/neurolane.test.mjs scripts/bench/bench.test.mjs",
+    "bench": "node scripts/bench/bench.mjs",
     "check": "node brain/neurolane.mjs check",
     "build": "node scripts/release/build.mjs",
     "bump": "node scripts/release/bump.mjs",
