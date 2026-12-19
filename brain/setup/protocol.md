@@ -2,11 +2,13 @@
 
 This repo keeps a neural knowledge graph in `brain/`: neurons (vision → domains → epics → stories → tasks → frontend/backend/integration code, plus facets such as git, CI/CD and code) joined by weighted synapses. Use it to keep your context small: read summaries first and open deeper only where you need to.
 
+**Use it on every task, without being asked.** Questions, reviews, plans, fixes and features all start here: neurolane was installed so nobody has to say "use the brain". Before your first code search or file read, read the brain's notes for the ask (hooks inject them) or run `node brain/neurolane.mjs ignite --text "<the ask>"` yourself. When you hand exploration to a subagent, tell it to start from the brain too.
+
 All commands below run with `node brain/neurolane.mjs <command>` from the repo root, in any agent that can run a shell command. Run `help` to see them all, and `version` to see which neurolane release is installed.
 
 ## 1. Start from the brain, not the codebase
 
-- **With hooks** (Claude Code today): a `[brain] Neurons fired` block is injected when your prompt or a file edit matches neurons. Read it before searching code.
+- **With hooks** (Claude Code, Codex, Gemini CLI, Copilot CLI): a short brain map arrives when the session starts, a `[brain] Neurons fired` block when your prompt or a file edit matches neurons, notes next to a code search the brain already covers, and the same notes for subagents. Read them before searching code. `doctor` shows whether the hooks really run.
 - **Without hooks** (any other agent): at the start of every ask run `ignite --text "<the ask>"`, and after editing a file run `ignite --files <path>`. The output is the same block.
 - Each fired line says why the neuron fired and what exists today (`now:`). If nothing fired, run `overview`, `search <words>` or `expand <id>`. Use `pack <id> --budget 4000` to load the context for a job, and `read <id> --tier full` only for the neuron you're actually changing.
 - Don't read whole directories to orient yourself. Fired neurons list their files under `code:`: open those. If the brain lacks something you needed, add it (step 3), so the next session finds it.

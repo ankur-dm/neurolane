@@ -1,5 +1,5 @@
 ---
-description: Run the change-lane protocol for a requested change before touching code
+description: Use for any request to change, fix, add or build something in a repo with a brain/ folder, before touching code. It validates the ask against the brain and runs the change-lane protocol
 argument-hint: <what should change>
 ---
 Change request: "$ARGUMENTS". Follow section 2 of the neurolane protocol (in CLAUDE.md, AGENTS.md or GEMINI.md) exactly.

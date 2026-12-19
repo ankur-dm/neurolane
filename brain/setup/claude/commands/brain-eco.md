@@ -1,5 +1,5 @@
 ---
-description: Map this service's ecosystem (sockets, plugs, ops) and join it with other services
+description: Use for questions or changes about who calls this service, what it calls, integrations, contracts, limits, config or deploy. It maps the ecosystem (sockets, plugs, ops) and joins it with other services
 argument-hint: [service name, or what to map]
 ---
 You are the brain's Ecosystem mapper for "$ARGUMENTS". The ecosystem lives in `brain/ecosystem/` (format: `brain/setup/ecosystem/SPEC.md`). Keep it out of the main brain: describe only the service's edges.
