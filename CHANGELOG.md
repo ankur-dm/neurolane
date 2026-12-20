@@ -4,6 +4,18 @@ All notable changes to neurolane are recorded here. The format follows [Keep a C
 
 ## [Unreleased]
 
+### Added
+
+- Agents use the brain without being asked. A `SessionStart` hook (`hook session`) gives every session a short brain map and says to start every task there, also after a compaction. A `SubagentStart` hook (`hook subagent`) gives subagents, which never see the prompt hook, the map and the neurons the request fired. A search hook (`hook pre-search`, on Grep and Glob, and on `grep`/`rg`/`find` in the shell) puts the brain's notes next to a code search they already answer, only for neurons the searched words match and never twice for one request. When nothing fires for a request, the prompt hook says to `search` the brain before the code.
+- Hooks for OpenAI Codex (`.codex/hooks.json`, new `codex` target, on by default) and Gemini CLI (`.gemini/settings.json`), with the same set as Claude Code. `hook <name> --agent codex|gemini` speaks each agent's dialect: Codex `apply_patch` edits go through the lane gate and notes, Gemini gets its own event names. The `copilot` target writes the Claude Code hooks, which Copilot CLI reads.
+- `doctor`: for each wired agent, whether its protocol, skills and hooks are current, and when its hooks last ran. Installed hooks that never ran (agent not restarted, Codex hooks not trusted) are reported with the fix, and `doctor` exits 1.
+- A `brain-ask` skill for any question or task about the code: answer from the brain, then open the files it names.
+
+### Changed
+
+- The protocol opens with "use it on every task, without being asked", and skill descriptions say when to use them ("Use for any request to change, fix, add or build..."), so agents that pick skills by description pick them.
+- Hook configs are generated from one table in `brain/engine/install.mjs`; `brain/setup/claude/settings.json` is gone. Run `install` again to wire the new hooks.
+
 ## [0.5.1] - 2026-12-08
 
 ### Fixed

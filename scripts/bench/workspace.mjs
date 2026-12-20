@@ -59,7 +59,16 @@ export function stripNeurolane(dir) {
     const p = path.join(dir, f);
     if (fs.existsSync(p) && !fs.readFileSync(p, 'utf8').trim()) fs.rmSync(p);
   }
-  const settings = path.join(dir, '.claude', 'settings.json');
+  for (const rel of ['.claude/settings.json', '.codex/hooks.json', '.gemini/settings.json']) stripHooks(path.join(dir, rel));
+  for (const d of ['.claude/commands', '.agents/skills', '.gemini/skills', '.github/skills']) {
+    const p = path.join(dir, d);
+    if (!fs.existsSync(p)) continue;
+    for (const f of fs.readdirSync(p)) if (f.startsWith('brain-')) fs.rmSync(path.join(p, f), { recursive: true, force: true });
+  }
+}
+
+// Take neurolane's hooks out of one agent hook config; keep the rest, or drop an emptied file.
+function stripHooks(settings) {
   if (fs.existsSync(settings)) {
     const cur = JSON.parse(fs.readFileSync(settings, 'utf8'));
     for (const [ev, list] of Object.entries(cur.hooks || {})) {
@@ -68,11 +77,6 @@ export function stripNeurolane(dir) {
     }
     if (cur.hooks && !Object.keys(cur.hooks).length) delete cur.hooks;
     if (Object.keys(cur).length) fs.writeFileSync(settings, `${JSON.stringify(cur, null, 2)}\n`); else fs.rmSync(settings);
-  }
-  for (const d of ['.claude/commands', '.agents/skills', '.gemini/skills', '.github/skills']) {
-    const p = path.join(dir, d);
-    if (!fs.existsSync(p)) continue;
-    for (const f of fs.readdirSync(p)) if (f.startsWith('brain-')) fs.rmSync(path.join(p, f), { recursive: true, force: true });
   }
 }
 

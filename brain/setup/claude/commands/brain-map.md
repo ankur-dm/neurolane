@@ -1,5 +1,5 @@
 ---
-description: Grow the brain from a vision down to epics, stories and tasks
+description: Use when the brain is empty or missing a whole area of the product. It grows it from the vision down to epics, stories and tasks
 argument-hint: [vision text or neuron id to deepen]
 ---
 You are the brain's Mapper. Goal: decompose "$ARGUMENTS" into neurons, one level at a time, without bloating context.

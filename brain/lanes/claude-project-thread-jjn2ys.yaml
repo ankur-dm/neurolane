@@ -1,0 +1,39 @@
+name: claude-project-thread-jjn2ys
+branch: claude/project-thread-jjn2ys
+status: open
+opened: 2026-12-19
+ask: "Make agents use neurolane on every task without being asked: session-start, pre-search and subagent hooks; hooks for Codex, Gemini and Copilot; stronger protocol and skill triggers; doctor"
+validation:
+  fired:
+    - id: concept.any-agent
+      charge: 1
+      why: "matched \"codex\""
+    - id: concept.parallel-lanes
+      charge: 0.68
+      why: "about (reverse) from impl-be.skills: protocol: check peers before changing, fit to them"
+    - id: impl-be.skills
+      charge: 1
+      why: "matched \"skill\""
+    - id: impl-be.cli
+      charge: 0.68
+      why: "about from concept.any-agent: install targets and the gate command make the CLI platform-neutral"
+    - id: concept.extend-first
+      charge: 0.68
+      why: "about (reverse) from impl-be.skills: protocol and change/plan skills carry the extend-before-add rule"
+    - id: vision
+      charge: 0.6
+      why: "matched \"neurolane\""
+    - id: impl-be.ecosystem
+      charge: 0.68
+      why: "about from concept.any-agent: open format and card.json let any agent or tool read a service's edges"
+    - id: impl-infra.bench
+      charge: 0.41
+      why: "about (reverse) from impl-infra.release: compares released tags; run before a release to show what it improved"
+    - id: impl-infra.release
+      charge: 0.6
+      why: "depends_on (reverse) from impl-be.skills: ships the skills in the same versioned archive"
+nodes: []
+links: []
+removals: []
+files: []
+updates: [concept.any-agent, impl-be.skills, impl-be.cli]

@@ -1,10 +1,12 @@
-// Claude Code hook handlers. Wired in .claude/settings.json; they read the hook
-// JSON on stdin and never need a server. Agents without hooks call `gate` and `ignite` directly.
+// Agent hook handlers. They read the hook JSON on stdin and never need a server. Claude Code's
+// dialect is the base (.claude/settings.json; Copilot CLI and Grok Build read it too); Codex speaks
+// the same one (.codex/hooks.json) and Gemini CLI renames events (.gemini/settings.json): see
+// AGENTS below. Agents without hooks call `gate` and `ignite` directly.
 import fs from 'node:fs';
 import path from 'node:path';
 import { globMatch, isLive } from './store.mjs';
 import { ignite, matchSeeds, formatIgnition, askIntents } from './ignite.mjs';
-import { loadIndex } from './graph.mjs';
+import { loadIndex, codeOf, tokens } from './graph.mjs';
 import { currentLane, openLane } from './lanes.mjs';
 import { newFileAdvice, covers, submodulePaths } from './layout.mjs';
 import { relatedPeers, formatPeers, unseen } from './peers.mjs';
@@ -16,17 +18,66 @@ function peerNotice(brain, opts) {
 import { ecoNudge, ecoPointer, hasEco } from './ecosystem.mjs';
 import { changesPointer } from './registry.mjs';
 
+// The event the agent says it is running, so the answer names it back (Gemini runs the search
+// hook after a tool, Claude before it).
+let inEvent = '';
 async function readStdin() {
   if (process.stdin.isTTY) return {};
   let data = '';
   for await (const chunk of process.stdin) data += chunk;
-  try { return JSON.parse(data || '{}'); } catch { return {}; }
+  let input = {};
+  try { input = JSON.parse(data || '{}'); } catch { /* not JSON: no input */ }
+  inEvent = typeof input.hook_event_name === 'string' ? input.hook_event_name : '';
+  return input;
+}
+
+// Which agent runs the hook (`hook <name> --agent codex`), and how its dialect differs from
+// Claude Code's: event names, and how a stop hook sends the agent back to work.
+export const AGENTS = {
+  claude: { events: {}, block: 'block' },
+  codex: { events: {}, block: 'block' },
+  gemini: { events: { UserPromptSubmit: 'BeforeAgent', PreToolUse: 'BeforeTool', PostToolUse: 'AfterTool', Stop: 'AfterAgent' }, block: 'deny' },
+};
+let agent = 'claude';
+export function setAgent(brain, name = 'claude') {
+  agent = AGENTS[name] ? name : 'claude';
+  brain.hookAgent = agent;
 }
 
 const emit = (event, context) => {
   if (!context) return;
-  process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: event, additionalContext: context } }));
+  process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: inEvent || AGENTS[agent].events[event] || event, additionalContext: context } }));
 };
+
+// Each hook run leaves a heartbeat, so `doctor` can tell installed hooks from hooks that run.
+// Shared by every session (not the per-session state); a failure here never breaks a hook.
+const HEARTBEAT = 'hooks.json';
+function beat(brain, event) {
+  try {
+    const f = path.join(brain.stateDir, HEARTBEAT);
+    const cur = fs.existsSync(f) ? JSON.parse(fs.readFileSync(f, 'utf8')) : {};
+    (cur[brain.hookAgent || 'claude'] ||= {})[event] = Date.now();
+    fs.mkdirSync(brain.stateDir, { recursive: true });
+    fs.writeFileSync(f, JSON.stringify(cur));
+  } catch { /* bookkeeping only */ }
+}
+export function heartbeats(brain) {
+  try { return JSON.parse(fs.readFileSync(path.join(brain.stateDir, HEARTBEAT), 'utf8')); } catch { return {}; }
+}
+
+// The files a tool call edits. Claude and Gemini name one (file_path); Codex's apply_patch
+// carries a patch whose "*** Update File: <path>" lines name them.
+export function editedFiles(input) {
+  const ti = input.tool_input || {};
+  const one = ti.file_path || ti.notebook_path || ti.path;
+  if (one && typeof one === 'string') return [one];
+  const out = [];
+  for (const v of Object.values(ti)) {
+    if (typeof v !== 'string') continue;
+    for (const m of v.matchAll(/^\*\*\* (?:Add|Update|Delete) File: (.+)$|^\*\*\* Move to: (.+)$/gm)) out.push((m[1] || m[2]).trim());
+  }
+  return [...new Set(out)];
+}
 
 // The real location, also for a file that doesn't exist yet. A project opened through a symlink
 // (macOS /var is /private/var) must not make every file look like it is outside the project.
@@ -102,6 +153,7 @@ const isExempt = (brain, rel) => rel.startsWith('..') || (brain.schema.lanes.exe
 export async function onPrompt(brain) {
   const input = await readStdin();
   brain.session = input.session_id;
+  beat(brain, 'UserPromptSubmit');
   if (!brain.exists()) return;
   const prompt = input.prompt || '';
   const res = ignite(brain, { text: prompt });
@@ -126,7 +178,97 @@ export async function onPrompt(brain) {
       ? `[brain] No change lane is open on branch ${brain.branch()}. If this request changes code: validate it against the neurons above, then run \`node brain/neurolane.mjs lane open --ask "<the ask>"\`, add provisional neurons/links for what changes, and mark replaced neurons with \`lane remove <id>\`. Code edits are blocked until the lane exists.`
       : `[brain] No change lane is open on branch ${brain.branch()}: one opens by itself from this request on your first edit. Small change (a fix, or code a neuron above already covers): just make it, and \`update\` a neuron only if what it says is no longer true. New capability, or one that replaces or conflicts with a neuron: add, link or \`lane remove\` neurons as the protocol says.`);
   }
+  // Nothing matched: say once what to do instead of a blind code search.
+  if (!fired && tokens(prompt).length >= 3) parts.unshift(`[brain] No neuron matched this request. Before searching the code, run \`${CLI} search <words>\` or \`${CLI} overview\`; if the brain lacks what you then find, add it.`);
   emit('UserPromptSubmit', parts.join('\n\n'));
+}
+
+const CLI = 'node brain/neurolane.mjs';
+
+// The short map every session (and subagent) starts from: what the brain is, how to ask it,
+// and its top two levels, so the agent knows there is an answer here before it searches.
+export function primer(brain, { lines = 14 } = {}) {
+  const idx = loadIndex(brain);
+  const live = Object.values(idx.nodes).filter(isLive);
+  if (!live.length) return '';
+  const short = (n) => { const s = String(n.summary || n.title || '').split(/(?<=[.;])\s/)[0]; return s.length > 110 ? `${s.slice(0, 107)}...` : s; };
+  const map = [];
+  for (const r of live.filter((n) => !n.parent)) {
+    map.push(`- ${r.id}: ${short(r)}`);
+    for (const cid of idx.children[r.id] || []) {
+      const c = idx.nodes[cid];
+      const code = c ? codeOf(c, 2).filter((x) => !/^\+\d+ more$/.test(x)) : [];
+      if (c && isLive(c) && map.length < lines) map.push(`  - ${c.id} (${c.kind}): ${short(c)}${code.length ? ` [${code.join(', ')}]` : ''}`);
+    }
+  }
+  const lane = currentLane(brain);
+  return [
+    `[brain] This repo has a neurolane brain: ${live.length} neurons that map the product to its code and rules. It is the first place to look, for every task: questions, reviews, plans, fixes and features. Read the fired-neuron notes and open their \`code:\` files before you grep or explore.`,
+    `Ask it directly: \`${CLI} ignite --text "<the ask>"\` (what applies), \`search <words>\`, \`expand <id>\`, \`pack <id> --budget 4000\`. Subagents you start should do the same.`,
+    `Map (top levels):\n${map.join('\n')}${live.length > map.length ? `\n  ... ${live.length - map.length} more: ${CLI} expand <id>` : ''}`,
+    lane ? `Open change lane on ${brain.branch()}: ${lane.name} (${lane.ask || 'no ask'}).` : '',
+  ].filter(Boolean).join('\n');
+}
+
+// SessionStart (startup, resume, clear, compact): hand over the primer. After a compaction it is
+// what brings the brain back into a context that lost it.
+export async function onSession(brain) {
+  const input = await readStdin();
+  brain.session = input.session_id;
+  beat(brain, 'SessionStart');
+  if (!brain.exists()) return;
+  emit('SessionStart', safe(() => primer(brain)));
+}
+
+// The words a code search looks for: a Grep/Glob pattern, or a grep/rg/find command line.
+const SEARCH_NOISE = new Set('ts tsx js jsx mjs cjs py java kt go rs rb php cs swift md json yaml yml xml html css scss src lib dist test tests spec main index the and'.split(' '));
+export function searchWords(input) {
+  const ti = input.tool_input || {};
+  let q = [ti.pattern, ti.query, ti.glob].filter((x) => typeof x === 'string').join(' ');
+  const cmd = typeof ti.command === 'string' ? ti.command : Array.isArray(ti.command) ? ti.command.join(' ') : '';
+  if (!q && cmd) {
+    // Only searching commands: rg, grep, git grep, ag, ack, find, fd. Their flags are dropped.
+    const m = cmd.match(/(?:^|[;&|]\s*)(?:rg|grep|egrep|git\s+grep|ag|ack|find|fd)\s+(.*)$/m);
+    if (!m) return '';
+    q = m[1].split(/\s+/).filter((a) => !a.startsWith('-') && !/^[./~]/.test(a)).join(' ');
+  }
+  // Identifiers stay whole (they match neurons' symbols) and are also split into words (terms).
+  const ids = (q.match(/[A-Za-z_][A-Za-z0-9_]{2,}/g) || []).filter((w) => /[a-z][A-Z]|_/.test(w));
+  const words = tokens(q.replace(/([a-z])([A-Z])/g, '$1 $2')).filter((w) => w.length > 2 && !SEARCH_NOISE.has(w) && !/^\d+$/.test(w));
+  return [...new Set([...ids, ...words])].slice(0, 12).join(' ');
+}
+
+// PreToolUse on code search (Grep, Glob; a grep or rg in the shell): when neurons already cover
+// what is searched for, say so next to the search, so the agent opens their files instead of
+// sweeping the tree. Silent when nothing new matches; never blocks.
+export async function onPreSearch(brain) {
+  const input = await readStdin();
+  brain.session = input.session_id;
+  beat(brain, 'PreToolUse');
+  if (!brain.exists()) return;
+  const words = searchWords(input);
+  if (!words) return;
+  // Notes already shown since this request began are in the agent's context: never repeat them.
+  const shown = brain.loadState().shown || {}, since = lastAsk(brain)?.at || 0;
+  const res = safe(() => ignite(brain, { text: words, brief: true }));
+  // Only neurons the searched words match themselves: a neighbour reached by spreading is
+  // context for a request, not an answer to this search.
+  const hits = (res?.fired || []).filter((f) => f.seed && !(shown[f.id] >= since));
+  if (!hits.length) return;
+  emit('PreToolUse', `[brain] The brain already covers "${words}". These notes may answer it without a search; their \`code:\` files are where it lives:\n${hits.map((f) => f.text).join('\n')}`);
+}
+
+// SubagentStart: a subagent never sees the prompt hook's notes. Give it the primer and the
+// neurons the request fired, so its exploration starts from the brain too.
+export async function onSubagent(brain) {
+  const input = await readStdin();
+  brain.session = input.session_id;
+  beat(brain, 'SubagentStart');
+  if (!brain.exists()) return;
+  const a = lastAsk(brain);
+  const res = a ? safe(() => ignite(brain, { text: a.ask, remember: false })) : null;
+  const fired = res ? formatIgnition(res, { header: false }) : '';
+  emit('SubagentStart', [safe(() => primer(brain, { lines: 8 })), fired ? `Neurons the request you are helping with fired:\n${fired}` : ''].filter(Boolean).join('\n\n'));
 }
 
 // The change-lane gate, shared by the pre-edit hook and the `gate <path>` command
@@ -157,39 +299,42 @@ export function gate(brain, file, { advise = false } = {}) {
 export async function onPreEdit(brain) {
   const input = await readStdin();
   brain.session = input.session_id;
-  const file = input.tool_input?.file_path || input.tool_input?.notebook_path;
-  if (brain.exists() && process.env.NEUROLANE_GATE !== 'off') {
-    const rel = relPath(brain, file);
-    if (rel && !isExempt(brain, rel)) laneFor(brain);
-  }
-  return gate(brain, file);
+  beat(brain, 'PreToolUse');
+  const files = editedFiles(input);
+  if (brain.exists() && process.env.NEUROLANE_GATE !== 'off' && files.some((f) => { const rel = relPath(brain, f); return rel && !isExempt(brain, rel); })) laneFor(brain);
+  let code = 0;
+  for (const f of files) code = Math.max(code, gate(brain, f));
+  return code;
 }
 
-// PostToolUse: fire neurons that own the edited file and record it in the lane.
+// PostToolUse: fire neurons that own the edited files and record them in the lane.
 export async function onPostEdit(brain) {
   const input = await readStdin();
   brain.session = input.session_id;
+  beat(brain, 'PostToolUse');
   if (!brain.exists()) return;
-  const rel = relPath(brain, input.tool_input?.file_path || input.tool_input?.notebook_path);
-  if (!rel || rel.startsWith('..')) return;
-  const eco = rel.match(/^brain\/ecosystem\/(socket|plug)s\/(.+)\.ya?ml$/);
-  if (eco) {
-    const l = currentLane(brain);
-    if (l) { l.edges = [...new Set([...(l.edges || []), `${eco[1]}/${eco[2]}`])]; brain.saveLane(l); }
-    return;
-  }
-  if (rel.startsWith('brain/')) return;
+  const rels = editedFiles(input).map((f) => relPath(brain, f)).filter((r) => r && !r.startsWith('..'));
   const lane = currentLane(brain);
-  const first = lane && !lane.files.includes(rel);
-  if (first) { lane.files.push(rel); brain.saveLane(lane); }
-  // Warn once, right after the edit that created a file no neuron covers.
-  const advice = first && (lane.created || []).includes(rel) ? newFileAdvice(brain, rel) : '';
+  const code = [], advice = [], src = [];
+  for (const rel of rels) {
+    const eco = rel.match(/^brain\/ecosystem\/(socket|plug)s\/(.+)\.ya?ml$/);
+    if (eco) { if (lane) { lane.edges = [...new Set([...(lane.edges || []), `${eco[1]}/${eco[2]}`])]; brain.saveLane(lane); } continue; }
+    if (rel.startsWith('brain/')) continue;
+    src.push(rel);
+    const first = lane && !lane.files.includes(rel);
+    if (first) { lane.files.push(rel); brain.saveLane(lane); }
+    // Warn once, right after the edit that created a file no neuron covers.
+    if (first && (lane.created || []).includes(rel)) advice.push(newFileAdvice(brain, rel));
+  }
+  if (!src.length) return;
   const ti = input.tool_input || {};
-  const code = [ti.new_string, ti.content, ti.new_source, ...(ti.edits || []).map((e) => e.new_string)].filter(Boolean).join('\n');
-  const res = ignite(brain, { files: [rel], code, signal: 'code-change', brief: true });
+  code.push(ti.new_string, ti.content, ti.new_source, ...(ti.edits || []).map((e) => e.new_string));
+  // A patch (Codex apply_patch): its added lines are the new code.
+  for (const v of Object.values(ti)) if (typeof v === 'string' && v.includes('*** Begin Patch')) code.push(v.split('\n').filter((l) => l.startsWith('+')).map((l) => l.slice(1)).join('\n'));
+  const res = ignite(brain, { files: src, code: code.filter(Boolean).join('\n'), signal: 'code-change', brief: true });
   const st = brain.loadState(); st.edit_at = Date.now(); brain.saveState(st);
-  const peers = peerNotice(brain, { lane, files: [rel] });
-  emit('PostToolUse', [advice, formatIgnition(res), peers, safe(() => ecoNudge(brain, rel))].filter(Boolean).join('\n\n'));
+  const peers = peerNotice(brain, { lane, files: src });
+  emit('PostToolUse', [...advice, formatIgnition(res), peers, ...src.map((rel) => safe(() => ecoNudge(brain, rel)))].filter(Boolean).join('\n\n'));
 }
 
 // PostToolUse (Bash): a command may have written code (sed, a script, a generator) that the
@@ -198,6 +343,7 @@ export async function onPostEdit(brain) {
 export async function onPostBash(brain) {
   const input = await readStdin();
   brain.session = input.session_id;
+  beat(brain, 'PostToolUse');
   if (!brain.exists()) return;
   const st = brain.loadState();
   const ask = lastAsk(brain);
@@ -252,6 +398,7 @@ export function finishRules(brain, lane, ask = '') {
 export async function onStop(brain) {
   const input = await readStdin();
   brain.session = input.session_id;
+  beat(brain, 'Stop');
   if (!brain.exists() || input.stop_hook_active) return;
   const ask = lastAsk(brain);
   const changed = ask ? changedSince(brain, ask.at) : [];
@@ -280,7 +427,7 @@ export async function onStop(brain) {
   // A rule pinned to this kind of ask comes in full; the others as their one-line summary.
   const list = unseen.map((n) => `- ${n.id}: ${n.summary || n.title}${n.on_fire && n.pin_on?.length && !shown[n.id] ? `\n    now: ${n.on_fire}` : ''}${missing(n).length ? `\n    not changed yet: ${missing(n).join(', ')}` : ''}`).join('\n');
   process.stdout.write(JSON.stringify({
-    decision: 'block',
+    decision: AGENTS[agent].block,
     reason: `[brain] Project rules that are new to you or not followed yet apply to your change (${lane.files.length} changed file(s)):\n${list}\nIf your change already follows them, finish now without comment. Otherwise fix only what breaks them.`,
   }));
 }

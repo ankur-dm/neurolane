@@ -2,6 +2,8 @@
 
 This repo keeps a neural knowledge graph in `brain/`: neurons (vision → domains → epics → stories → tasks → frontend/backend/integration code, plus facets such as git, CI/CD and code) joined by weighted synapses. Use it to keep your context small: read summaries first and open deeper only where you need to.
 
+**Use it on every task, without being asked.** Questions, reviews, plans, fixes and features all start here: neurolane was installed so nobody has to say "use the brain". Before your first code search or file read, read the brain's notes for the ask (hooks inject them) or run `node brain/neurolane.mjs ignite --text "<the ask>"` yourself. When you hand exploration to a subagent, tell it to start from the brain too.
+
 All commands below run with `node brain/neurolane.mjs <command>`. Run `help` to see them all. If the `[brain]` hook messages never appear, the hooks are not installed yet: ask the user to run `node brain/neurolane.mjs install` and restart Claude Code.
 
 ## 1. Start from the brain, not the codebase

@@ -86,7 +86,7 @@ sequenceDiagram
     A->>A: open only the files under code:
 ```
 
-In Claude Code, hooks do this on every prompt and every edit. Other agents run `ignite` themselves, as the protocol tells them to.
+In Claude Code, Codex, Gemini CLI and Copilot CLI, hooks do this without being asked: a short brain map when a session starts, notes on every prompt, edit and subagent, and the brain's answer next to a code search it already covers. Agents with no hooks run `ignite` themselves, as the protocol tells them to. `doctor` shows whether each agent's hooks really run.
 
 ### Change lanes: the map changes with the code
 
@@ -285,15 +285,18 @@ On Windows, download `neurolane-$V.zip` instead and copy its `brain/` folder int
 
 ### Agent platforms
 
-`install --target` takes a comma-separated list. The default is `claude,agents`.
+`install --target` takes a comma-separated list. The default is `claude,codex,agents`.
 
 | Target | For | Protocol goes into | Skills go into | Hooks |
 | --- | --- | --- | --- | --- |
-| `claude` | Claude Code | `CLAUDE.md` | `.claude/commands/` (as `/brain-*`) | yes: ignition on every prompt and edit, and the pre-edit lane gate |
-| `agents` | OpenAI Codex, Cursor, OpenCode, Amp, Jules, Kiro, Goose, Aider and other `AGENTS.md` agents | `AGENTS.md` | `.agents/skills/` | none: the protocol tells the agent to run `ignite` and `gate` |
-| `gemini` | Gemini CLI | `GEMINI.md` | `.gemini/skills/` | none |
-| `copilot` | GitHub Copilot | `AGENTS.md` | `.github/skills/` | none |
+| `claude` | Claude Code | `CLAUDE.md` | `.claude/commands/` (as `/brain-*`) | `.claude/settings.json`: session map, prompt, subagent, search notes, edit gate and notes, shell edits, finish check |
+| `codex` | OpenAI Codex | `AGENTS.md` | `.agents/skills/` | `.codex/hooks.json`: the same set. Codex runs project hooks once you trust them in `/hooks` |
+| `agents` | Cursor, OpenCode, Amp, Jules, Kiro, Goose, Aider and other `AGENTS.md` agents | `AGENTS.md` | `.agents/skills/` | none: the protocol tells the agent to run `ignite` and `gate` |
+| `gemini` | Gemini CLI | `GEMINI.md` | `.gemini/skills/` | `.gemini/settings.json`: the same set, with search notes after the search |
+| `copilot` | GitHub Copilot | `AGENTS.md` | `.github/skills/` | `.claude/settings.json`, which Copilot CLI reads too |
 | `all` | every target above | | | |
+
+After installing, restart the agents, send one prompt, and run `node brain/neurolane.mjs doctor`. It lists each wired agent and says when its hooks last ran, or why they have not (agent not restarted, Codex hooks not trusted yet, hooks from an older version).
 
 Skills use the [Agent Skills](https://agentskills.io) `SKILL.md` format. For an agent that reads none of these files, put `brain/setup/protocol.md` in its system prompt.
 

@@ -1,5 +1,5 @@
 ---
-description: Turn a story or task neuron into frontend, backend and integration implementation neurons
+description: Use when a story or task is about to be built and has no implementation neurons yet. It turns it into frontend, backend and integration neurons
 argument-hint: <story or task id>
 ---
 You are the brain's Implementation Planner for `$ARGUMENTS`.

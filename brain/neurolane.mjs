@@ -10,8 +10,8 @@ import { buildIndex, loadIndex, overview, expand, pathTo, readNode, links, searc
 import { ignite, formatIgnition } from './engine/ignite.mjs';
 import { openLane, currentLane, currentLane as laneOf, markRemoval, mergeLane, syncMain, promoteLane, promoteMerged, dropLane, laneStatus } from './engine/lanes.mjs';
 import { check, rollup } from './engine/maintenance.mjs';
-import { onPrompt, onPreEdit, onPostEdit, onPostBash, onStop, gate } from './engine/hooks.mjs';
-import { install, parseTargets } from './engine/install.mjs';
+import { onPrompt, onPreEdit, onPostEdit, onPostBash, onStop, onSession, onPreSearch, onSubagent, gate, setAgent } from './engine/hooks.mjs';
+import { install, parseTargets, doctor } from './engine/install.mjs';
 import { writeViewer } from './engine/viewer.mjs';
 import { analyzeLayout, formatLayout, repoFiles, writeLayout, LAYOUT_ID } from './engine/layout.mjs';
 import { VERSION } from './engine/version.mjs';
@@ -125,13 +125,15 @@ Lifecycle and health
   view                                  write brain/viewer.html (open it in a browser)
 
 Setup
-  install [--target claude,agents,gemini,copilot|all]
+  install [--target claude,codex,agents,gemini,copilot|all]
                                         wire the protocol, skills and hooks into your agents
-                                        (default: claude,agents). Rerun after every upgrade.
+                                        (default: claude,codex,agents). Rerun after every upgrade.
+  doctor                                check each installed agent: instructions, skills, hooks,
+                                        and whether its hooks have actually run
   version                               print the installed neurolane version
 
-Hooks (called by .claude/settings.json)
-  hook prompt | hook pre-edit | hook post-edit | hook post-bash | hook stop`;
+Hooks (called by the agents' hook configs that install writes)
+  hook session | prompt | pre-search | subagent | pre-edit | post-edit | post-bash | stop [--agent claude|codex|gemini]`;
 
 function parseArgs(argv) {
   const pos = [], flags = {};
@@ -391,15 +393,20 @@ async function main() {
   if (cmd === 'version' || cmd === '--version' || cmd === '-v') return console.log(VERSION);
   if (!cmd || cmd === 'help' || flags.help) return console.log(HELP);
   if (cmd === 'hook') {
+    setAgent(brain, flags.agent);
+    if (pos[0] === 'session') return onSession(brain);
+    if (pos[0] === 'pre-search') return onPreSearch(brain);
+    if (pos[0] === 'subagent') return onSubagent(brain);
     if (pos[0] === 'prompt') return onPrompt(brain);
     if (pos[0] === 'pre-edit') { process.exitCode = await onPreEdit(brain); return; }
     if (pos[0] === 'post-edit') return onPostEdit(brain);
     if (pos[0] === 'post-bash') return onPostBash(brain);
     if (pos[0] === 'stop') return onStop(brain);
-    throw new UserError('hook prompt | pre-edit | post-edit | post-bash | stop');
+    throw new UserError('hook session | prompt | pre-search | subagent | pre-edit | post-edit | post-bash | stop [--agent claude|codex|gemini]');
   }
   if (cmd === 'init') return console.log(init(brain, flags));
   if (cmd === 'install') return console.log(install(brain, parseTargets(flags.target)));
+  if (cmd === 'doctor') { const r = doctor(brain); console.log(r.text); if (!r.ok) process.exitCode = 1; return; }
   if (cmd === 'gate') {
     if (!pos[0]) throw new UserError('Usage: neurolane gate <path>');
     process.exitCode = gate(brain, pos[0], { advise: true });

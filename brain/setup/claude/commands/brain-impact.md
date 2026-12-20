@@ -1,5 +1,5 @@
 ---
-description: Assess what a proposed change touches, using spreading activation
+description: Use before a risky or wide change, or when asked what a change would touch or break. It spreads activation through the brain to list affected neurons, rules and migrations
 argument-hint: <neuron id or description of the change>
 ---
 1. If "$ARGUMENTS" is not a neuron id, run `node brain/neurolane.mjs ignite --text "$ARGUMENTS" --dry` and take the strongest neurons.

@@ -160,8 +160,86 @@ test('install wires every agent platform and is idempotent', () => {
     assert.doesNotMatch(skill, /\$ARGUMENTS/);
   }
   assert.ok(fs.existsSync(path.join(s.dir, '.claude/commands/brain-map.md')));
-  assert.equal(JSON.parse(fs.readFileSync(path.join(s.dir, '.claude/settings.json'), 'utf8')).hooks.PreToolUse.length, 1);
+  const claude = JSON.parse(fs.readFileSync(path.join(s.dir, '.claude/settings.json'), 'utf8')).hooks;
+  assert.deepEqual(claude.PreToolUse.map((e) => e.matcher), ['Edit|Write|MultiEdit|NotebookEdit', 'Grep|Glob'], 'edit gate and search notes, once each');
+  for (const ev of ['SessionStart', 'UserPromptSubmit', 'SubagentStart', 'Stop']) assert.equal(claude[ev].length, 1, ev);
+  const codex = JSON.parse(fs.readFileSync(path.join(s.dir, '.codex/hooks.json'), 'utf8')).hooks;
+  assert.match(JSON.stringify(codex.PreToolUse), /apply_patch.*hook pre-edit --agent codex/);
+  assert.match(JSON.stringify(codex.SessionStart), /git rev-parse --show-toplevel/);
+  const gemini = JSON.parse(fs.readFileSync(path.join(s.dir, '.gemini/settings.json'), 'utf8')).hooks;
+  assert.deepEqual(Object.keys(gemini).sort(), ['AfterAgent', 'AfterTool', 'BeforeAgent', 'BeforeTool', 'SessionStart']);
+  assert.match(JSON.stringify(gemini.BeforeTool), /write_file\|replace.*--agent gemini/);
+  assert.ok(fs.existsSync(path.join(s.dir, '.agents/skills/brain-ask/SKILL.md')), 'the ask-the-brain-first skill');
   assert.throws(() => s.neurolane('install', '--target', 'nope'), /Unknown install target/);
+});
+
+// Run a hook as another agent would: `hook <name> --agent <agent>`.
+const hookAs = (s, agent, name, input) => spawnSync('node', ['brain/neurolane.mjs', 'hook', name, '--agent', agent], { cwd: s.dir, input: JSON.stringify(input), encoding: 'utf8' });
+const ctx = (r) => (r.stdout ? JSON.parse(r.stdout).hookSpecificOutput.additionalContext : '');
+
+test('a session starts with the brain map, and a subagent gets the request\'s neurons', () => {
+  const s = sandbox();
+  assert.equal(s.hook('session', { session_id: 'a' }).stdout, '', 'no brain, no primer');
+  seed(s);
+  const start = ctx(s.hook('session', { session_id: 'a', source: 'startup' }));
+  assert.match(start, /neurolane brain: \d+ neurons/);
+  assert.match(start, /every task/);
+  assert.match(start, /domain\.accounts/);
+  s.hook('prompt', { session_id: 'a', prompt: 'make signup validation stricter' });
+  const sub = ctx(s.hook('subagent', { session_id: 'a', agent_type: 'Explore' }));
+  assert.match(sub, /be\.signup-validator/);
+  assert.match(sub, /code: src\/server\/validators/);
+  assert.match(ctx(s.hook('subagent', { session_id: 'a', agent_type: 'Explore' })), /be\.signup-validator/, 'every subagent, not once');
+});
+
+test('a code search the brain covers gets its notes; other commands stay silent', async () => {
+  const { searchWords } = await import('../engine/hooks.mjs');
+  assert.equal(searchWords({ tool_input: { pattern: 'validateSignup', glob: '**/*.ts' } }), 'validateSignup validate signup');
+  assert.equal(searchWords({ tool_input: { command: 'rg -n "signup" src/' } }), 'signup');
+  assert.equal(searchWords({ tool_input: { command: 'npm test' } }), '');
+  const s = sandbox(); seed(s);
+  const grep = ctx(s.hook('pre-search', { session_id: 'b', tool_name: 'Grep', tool_input: { pattern: 'validateSignup' } }));
+  assert.match(grep, /already covers "validateSignup/);
+  assert.match(grep, /be\.signup-validator/);
+  assert.equal(s.hook('pre-search', { session_id: 'b', tool_name: 'Grep', tool_input: { pattern: 'validateSignup' } }).stdout, '', 'not twice in a row');
+  assert.equal(s.hook('pre-search', { session_id: 'b', tool_name: 'Grep', tool_input: { pattern: 'zebra' } }).stdout, '', 'nothing covers it');
+  assert.match(ctx(hookAs(s, 'codex', 'pre-search', { session_id: 'c', tool_name: 'Bash', tool_input: { command: 'grep -rn signup src' } })), /story\.signup|be\.signup-validator/);
+  assert.equal(hookAs(s, 'codex', 'pre-search', { session_id: 'c', tool_name: 'Bash', tool_input: { command: 'ls -la' } }).stdout, '');
+});
+
+test('Codex patches go through the gate and the lane; Gemini gets its own event names', () => {
+  const s = sandbox(); seed(s);
+  const patch = (f) => ({ session_id: 'x', tool_name: 'apply_patch', tool_input: { command: `*** Begin Patch\n*** Update File: ${f}\n@@\n+export function validateSignup() {}\n*** End Patch` } });
+  assert.equal(hookAs(s, 'codex', 'pre-edit', patch('src/server/validators/signup.ts')).status, 2, 'no ask, no lane: blocked');
+  hookAs(s, 'codex', 'prompt', { session_id: 'x', prompt: 'make signup validation stricter' });
+  assert.equal(hookAs(s, 'codex', 'pre-edit', patch('src/server/validators/signup.ts')).status, 0, 'the lane opens from the ask');
+  fs.mkdirSync(path.join(s.dir, 'src/server/validators'), { recursive: true }); fs.writeFileSync(path.join(s.dir, 'src/server/validators/signup.ts'), 'x');
+  assert.match(ctx(hookAs(s, 'codex', 'post-edit', patch('src/server/validators/signup.ts'))), /be\.signup-validator/);
+  assert.match(s.neurolane('lane', 'status'), /src\/server\/validators\/signup\.ts/);
+  const g = sandbox(); seed(g);
+  const out = JSON.parse(hookAs(g, 'gemini', 'prompt', { session_id: 'g', prompt: 'make signup validation stricter' }).stdout);
+  assert.equal(out.hookSpecificOutput.hookEventName, 'BeforeAgent');
+  const named = JSON.parse(hookAs(g, 'gemini', 'pre-search', { session_id: 'g2', hook_event_name: 'AfterTool', tool_name: 'search_file_content', tool_input: { pattern: 'validateSignup' } }).stdout);
+  assert.equal(named.hookSpecificOutput.hookEventName, 'AfterTool', 'answers in the event that ran it');
+});
+
+test('doctor tells installed hooks from hooks that run', () => {
+  const s = sandbox(); seed(s);
+  const doc = () => spawnSync('node', ['brain/neurolane.mjs', 'doctor'], { cwd: s.dir, encoding: 'utf8' });
+  assert.match(doc().stdout, /No agent is wired yet/);
+  s.neurolane('install', '--target', 'claude,codex');
+  const before = doc();
+  assert.equal(before.status, 1);
+  assert.match(before.stdout, /Claude Code: NEEDS ATTENTION: its hooks have never run/);
+  assert.match(before.stdout, /OpenAI Codex: NEEDS ATTENTION: .*trust the hooks with \/hooks/);
+  s.hook('session', { session_id: 'd' });
+  hookAs(s, 'codex', 'session', { session_id: 'e' });
+  const after = doc();
+  assert.equal(after.status, 0, after.stdout);
+  assert.match(after.stdout, /Claude Code: ok\. CLAUDE\.md, skills, hooks in \.claude\/settings\.json, hooks last ran just now \(SessionStart\)/);
+  const settings = path.join(s.dir, '.claude/settings.json');
+  const cur = JSON.parse(fs.readFileSync(settings, 'utf8')); delete cur.hooks.SubagentStart; fs.writeFileSync(settings, JSON.stringify(cur));
+  assert.match(doc().stdout, /older version \(missing subagent\)/);
 });
 
 test('gate blocks code edits for agents without hooks', () => {
@@ -897,7 +975,7 @@ test('install over an older version keeps every neurolane hook and the project\'
   fs.writeFileSync(file, JSON.stringify({ model: 'x', hooks: { PostToolUse: [{ matcher: 'Edit|Write', hooks: [old('post-edit'), { type: 'command', command: 'npm run lint' }] }], Stop: [{ hooks: [{ type: 'command', command: 'say done' }] }] } }));
   s.neurolane('install'); s.neurolane('install');
   const cur = JSON.parse(fs.readFileSync(file, 'utf8')), all = JSON.stringify(cur);
-  for (const h of ['prompt', 'pre-edit', 'post-edit', 'post-bash', 'stop']) assert.equal(all.split(`hook ${h} `).length - 1, 1, `one ${h} hook`);
+  for (const h of ['session', 'prompt', 'subagent', 'pre-search', 'pre-edit', 'post-edit', 'post-bash', 'stop']) assert.equal(all.split(`hook ${h} `).length - 1, 1, `one ${h} hook`);
   assert.match(all, /npm run lint/); assert.match(all, /say done/); assert.equal(cur.model, 'x');
 });
 

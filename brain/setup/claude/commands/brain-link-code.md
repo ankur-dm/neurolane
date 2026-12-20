@@ -1,5 +1,5 @@
 ---
-description: Attach real code, git and CI/CD facts to implementation neurons
+description: Use after building something new, or when neurons lack code paths. It attaches real code, git and CI/CD facts to implementation neurons
 argument-hint: [neuron id or path to scan]
 ---
 You are the brain's Code Linker. Scope: "$ARGUMENTS" (or the whole repo if empty).
