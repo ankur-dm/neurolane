@@ -306,7 +306,7 @@ flowchart LR
 - **Exact lines everywhere.** Fired notes carry `at:` lines, a code search for a defined name is told its line, and `search` uses the same ranking as `ask`.
 - **Facts tied to the code.** `fact <id> "refunds over 30 days need approval @approveRefund"` records a fact with an anchor stamped with that code's hash. When the code changes, `ask` marks the fact, `check` lists it, and the hook after an edit says so while the agent is still in that code. `fact <id> --refresh` re-stamps it once it is checked. Nothing in today's notes is dropped or rewritten.
 
-On this repo's own brain, 22 plain-English questions about where and how things work: the first code line of one `ask` call was in the right file for 20 of them (91%), the right function was named for 20, at about 290 tokens and 0.2 s an answer. The prompt hook alone named the exact file for 23% before this change and 86% after.
+On this repo's own brain, with 22 plain-English questions about where and how things work, the first code line of one `ask` call was in the right file for 20 of them (91%) and named the right function for 19 (86%), at about 280 tokens and 0.2 s an answer. The prompt hook alone named the exact file for 23% of them before this change and 73% after.
 
 ```mermaid
 flowchart LR

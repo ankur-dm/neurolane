@@ -5,7 +5,7 @@ title: "Ask: one-call answers from notes and code"
 parent: vision
 lifecycle: provisional
 lane: claude-project-thread-y23b4w
-version: 6
+version: 7
 created: 2026-12-20
 updated: 2026-12-20
 summary: "One call per question: ask ranks neuron sentences, receptors and a code index of every symbol together and answers with exact file:line, the owning neuron, the sentences that answer, rules and links. Facts anchored to code get flagged when that code changes."
@@ -17,18 +17,16 @@ facts:
   - "the cache rescans a file only when its size or mtime changed @loadCodeIndex#6842006a"
 receptors:
   terms:
-    - ask
-    - question
-    - answer
+    - ask command
     - code index
-    - symbol
+    - symbol index
     - fact
     - facts
     - anchor
-    - stale
+    - anchored
+    - stale fact
     - "file:line"
-    - where is
-    - lookup
+    - one call
   symbols:
     - ask
     - formatAnswer
@@ -50,6 +48,7 @@ changelog:
   - "2026-12-20 v4: added a fact"
   - "2026-12-20 v5: added a fact"
   - "2026-12-20 v6: facts re-checked against the code"
+  - "2026-12-20 v7: narrower terms: generic question words fired it on every ask"
 ---
 
 ## Digest
