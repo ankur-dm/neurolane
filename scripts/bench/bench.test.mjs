@@ -247,6 +247,15 @@ test('patches replay one workspace\'s work in another', () => {
   assert.equal(fs.readFileSync(path.join(y.dir, 'src', 'calc.js'), 'utf8'), 'export const rate = 2;\n');
   assert.ok(fs.existsSync(path.join(y.dir, 'src', 'new.js')));
   assert.deepEqual(changedFiles(x.dir).map((c) => c.path).sort(), ['src/calc.js', 'src/new.js'], 'diffing leaves the source as it was');
+  // Both changed the same file in different places: it merges.
+  const z = prepare({ target, dir: path.join(work, 'z'), version: NONE, neurolaneRepo: ROOT });
+  const w = prepare({ target, dir: path.join(work, 'w'), version: NONE, neurolaneRepo: ROOT });
+  const lines = (a, b) => `export const a = ${a};\n\n// one\n// two\n// three\n// four\n\nexport const b = ${b};\n`;
+  for (const d of [z.dir, w.dir]) { fs.writeFileSync(path.join(d, 'src', 'm.js'), lines(1, 1)); execFileSync('git', ['add', '-A'], { cwd: d }); execFileSync('git', ['-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-qm', 'm'], { cwd: d }); }
+  fs.writeFileSync(path.join(z.dir, 'src', 'm.js'), lines(2, 1));
+  fs.writeFileSync(path.join(w.dir, 'src', 'm.js'), lines(1, 2));
+  assert.equal(applyPatches(z.dir, diffPatches(w.dir)), true, 'edits to different lines of one file merge');
+  assert.equal(fs.readFileSync(path.join(z.dir, 'src', 'm.js'), 'utf8'), lines(2, 2));
   fs.writeFileSync(path.join(y.dir, 'src', 'calc.js'), 'export const rate = 3;\n');
   fs.writeFileSync(path.join(x.dir, 'src', 'calc.js'), 'export const rate = 4;\n');
   assert.equal(applyPatches(y.dir, diffPatches(x.dir)), false, 'a textual conflict');
