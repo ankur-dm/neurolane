@@ -5,18 +5,18 @@ title: "Ask: one-call answers from notes and code"
 parent: vision
 lifecycle: provisional
 lane: claude-project-thread-y23b4w
-version: 14
+version: 15
 created: 2026-12-20
 updated: 2026-12-20
 summary: "One call per question: ask ranks neuron sentences, receptors and a code index of every symbol together and answers with exact file:line, the owning neuron, the sentences that answer, rules and links. Facts anchored to code get flagged when that code changes."
 on_fire: "brain/engine/codeindex.mjs scans code and config files (regex definitions per language, bracket-balanced ranges, comment above, calls, comment-free body hash; config keys only) into brain/.index/code.json, rescanning by size+mtime, cache format = scanner source hash; prompt hook builds a cold index in the background (index command). ask.mjs: terms.json postings, BM25 over sentences and symbols, notes pick code lines, intent from first words, low confidence when owner, notes and margin disagree. fact stamps @name, @Class.method, @file, @file:name; factNudge on edits. Regex, not a parser."
 facts:
-  - "a where-question puts code lines first; a note with no matching code yields to one that has some @ask#v2.3440a04f"
-  - "under half the question's words covered means the answer says low confidence @ask#v2.3440a04f"
+  - "a where-question puts code lines first; a note with no matching code yields to one that has some @ask#v2.79ddf04e"
+  - "under half the question's words covered means the answer says low confidence @ask#v2.79ddf04e"
   - "the cache rescans a file only when its size or mtime changed @loadCodeIndex#v2.3f145a61"
   - "a brace-language definition ends where its braces balance (braces inside the parameter list don't count), an arrow body at its closing semicolon, Python at the next line back at its indent @braceEnd#v2.61b9b4f5"
-  - "a stamp from an older hash version (no v2. prefix) reads as unverified, never as changed, until fact --refresh @anchorState#v2.6277d668"
-  - "body hashes keep string contents and drop comments and whitespace, so a changed rate in quotes is a change and a re-wrapped call is not @codeOnly#v2.1d6dc110"
+  - "a stamp from an older hash version (no v2. prefix) reads as unverified, never as changed, until fact --refresh @anchorState#v2.ef497efc"
+  - "body hashes keep string contents and drop comments and whitespace, so a changed rate in quotes is a change and a re-wrapped call is not @codeOnly#v2.96113581"
 receptors:
   terms:
     - ask command
@@ -58,6 +58,7 @@ changelog:
   - "2026-12-20 v12: facts re-checked against the code"
   - "2026-12-20 v13: added a fact"
   - "2026-12-20 v14: added a fact"
+  - "2026-12-20 v15: facts re-checked against the code"
 ---
 
 ## Digest

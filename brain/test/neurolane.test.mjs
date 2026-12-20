@@ -1211,3 +1211,14 @@ test('pre-search keeps a dotted config key whole', async () => {
   assert.match(searchWords({ tool_input: { pattern: 'jwt\\.expiration' } }), /(^| )jwt\.expiration( |$)/);
   assert.doesNotMatch(searchWords({ tool_input: { pattern: 'Policy.java' } }), /Policy\.java/);
 });
+
+test('in Python, moving a line in or out of a block changes the hash; a bare file name finds its key', async () => {
+  const { scanText } = await import('../engine/codeindex.mjs');
+  const h = (src) => scanText(src, 'a.py').find((x) => x.name === 'a').hash;
+  const base = h('def a(x):\n    if x:\n        one()\n        two()\n    return 1\n');
+  assert.notEqual(h('def a(x):\n    if x:\n        one()\n    two()\n    return 1\n'), base);
+  assert.equal(h('def a(x):\n    if x:  # when set\n        one()\n        two()\n    return 1\n'), base, 'comment only');
+  const s = sandbox(); seedCode(s);
+  fs.writeFileSync(path.join(s.dir, 'src/server/application.properties'), 'jwt.expiration=86400000\n');
+  assert.doesNotMatch(s.neurolane('fact', 'be.signup-validator', 'tokens last a day @application.properties:jwt.expiration'), /Not found/);
+});

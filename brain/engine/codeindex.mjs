@@ -123,8 +123,9 @@ function defAt(line, ext) {
 // on a copy, to find where comments start. Whitespace outside strings is dropped, so re-indenting
 // or wrapping a call over two lines leaves the hash alone.
 export const HASH_V = 2; // bump when what the hash covers changes: older stamps read as unverified
-function codeOnly(body) {
-  const out = [];
+// Where indentation is syntax (Python), each line keeps its indent relative to the first.
+function codeOnly(body, indented = false) {
+  const out = [], base = indented ? indentOf(body[0] || '') : 0;
   let block = false;
   for (const orig of body) {
     let mask = stripStrings(orig), start = 0;
@@ -137,7 +138,7 @@ function codeOnly(body) {
     if (lc) cut = Math.min(cut, lc.index + lc[1].length);
     let l = '';
     for (let k = start; k < cut; k++) if (mask[k] !== '\0' && !/\s/.test(mask[k])) l += orig[k];
-    if (l) out.push(l);
+    if (l) out.push(indented ? `${Math.max(0, indentOf(orig) - base)}|${l}` : l);
   }
   return out;
 }
@@ -245,7 +246,7 @@ export function scanText(text, file) {
     s.end = end;
     const body = lines.slice(s.line - 1, s.end);
     // The hash is of the code alone: a comment edit doesn't make a fact about it stale.
-    s.hash = hash(codeOnly(body).join(''));
+    s.hash = hash(codeOnly(body, py).join(py ? '\n' : ''));
     s.doc = docAbove(lines, s.line - 1);
     const calls = new Set(), words = new Set();
     for (const b of body.slice(1)) {

@@ -270,7 +270,7 @@ export function ask(brain, question, { limit = 3, idx, code } = {}) {
   const linked = (a, b) => idx.synapses.some((x) => (x.from === a && x.to === b) || (x.from === b && x.to === a));
   const agrees = first && top[0] && owners.some((o) => top.some((t) => t.n.id === o) || linked(o, top[0].n.id));
   const backed = first && (fromNotes.has(first) || named.includes(first) || (symCover.get(first) || 0) >= 0.5);
-  const margin = !rival || scoreOf(first) >= 1.05 * scoreOf(rival);
+  const margin = !rival || scoreOf(first) >= 1.15 * scoreOf(rival); // 1.05 let 15 of 70 wrong answers through on DheeMoney
   const best = Math.max(0, ...factHits.slice(0, 5).map((h) => cover(h.hit)), first ? symCover.get(first) || 0 : 0, named.length ? 1 : 0);
   const confident = Boolean(named.length && first && named.includes(first)) || Boolean(agrees && backed && margin && best >= 0.5);
   return { question, intent, q, top, lines, confident, coverage: best, why: confident ? '' : !first ? 'no code line matched' : !agrees ? 'the first code line belongs to none of the neurons named here' : !backed ? 'no note names the first code line and it covers few of the words' : !margin ? 'another file scores almost as high' : 'few of the question\'s words matched', idx, code, nodes, rank };
@@ -303,7 +303,11 @@ export function anchorState(brain, code, n, a) {
   };
   const colon = a.name.lastIndexOf(':');
   if (colon > 0) { // path/File.java:method or path/File.java:Class.method
-    const file = a.name.slice(0, colon), sym = a.name.slice(colon + 1);
+    let file = a.name.slice(0, colon); const sym = a.name.slice(colon + 1);
+    if (!exists(file) && !file.includes('/')) { // a bare file name: the one file of that name in the code
+      const same = [...new Set(allSymbols(code).filter((x) => x.kind === 'file' && x.name === file).map((x) => x.file))];
+      if (same.length === 1) file = same[0];
+    }
     if (!exists(file)) return { ...a, state: 'gone' };
     const pool = inFile(file), parts = sym.split('.');
     // An exact name first: a config key is dotted itself (app.properties:jwt.expiration).

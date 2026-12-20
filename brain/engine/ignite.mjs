@@ -170,8 +170,6 @@ export function ignite(brain, { text = '', files = [], code = '', signal, rememb
   const at = (c) => {
     // The best note only: more lines cost context on every prompt for little gain.
     if (!text || brief || !(cfg.code_lines ?? 2) || atShown >= (cfg.code_notes ?? 1)) return '';
-    // A rule's code is the guard that enforces it, not the code the ask is about.
-    if (brain.get(c.id)?.kind === 'concept') return '';
     try {
       // The first build of a big repo's index takes seconds: never in a prompt's path. It is built
       // in the background, and the lines appear from the next prompt on.
