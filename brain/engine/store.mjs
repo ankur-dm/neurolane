@@ -253,7 +253,15 @@ export function section(body, name) {
 }
 
 // Glob matcher supporting **, *, ? (path separators normalised to /).
+// Compiled once per glob: hooks match every file against every neuron's paths, and compiling the
+// same pattern thousands of times made a prompt on a big repo take seconds.
+const GLOB_CACHE = new Map();
 export function globToRegex(glob) {
+  let hit = GLOB_CACHE.get(glob);
+  if (!hit) { hit = compileGlob(glob); if (GLOB_CACHE.size > 5000) GLOB_CACHE.clear(); GLOB_CACHE.set(glob, hit); }
+  return hit;
+}
+function compileGlob(glob) {
   let re = '';
   for (let i = 0; i < glob.length; i++) {
     const c = glob[i];

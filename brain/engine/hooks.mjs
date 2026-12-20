@@ -353,7 +353,11 @@ export async function onPostEdit(brain) {
 // Facts that describe code in these files and no longer match it: said right after the edit, while
 // the agent knows what it changed, so notes stay true without a separate pass.
 export function factNudge(brain, files) {
-  const stale = staleFacts(brain, loadCodeIndex(brain)).filter((f) => f.bad.some((b) => b.at && files.includes(b.at.replace(/:\d+$/, '')) || b.state === 'gone'));
+  // Changed: its code is in a file just edited. Gone: the name left the code in this very edit
+  // (a fact about code deleted long ago is check's business, not every later edit's).
+  const code = loadCodeIndex(brain);
+  const gone = (b) => b.state === 'gone' && [b.name, b.name.split(/[.:]/).pop(), b.name.split(':')[0]].some((x) => code.removed?.has(x) || files.includes(x));
+  const stale = staleFacts(brain, code).filter((f) => f.bad.some((b) => b.at && files.includes(b.at.replace(/:\d+$/, '')) || gone(b)));
   if (!stale.length) return '';
   const lines = stale.slice(0, 4).map((f) => `- ${f.id}: "${f.text}" (${f.bad.map((b) => `${b.name} ${b.state}`).join(', ')})`);
   return `[brain] Facts about code you just changed no longer match it:\n${lines.join('\n')}\nIf a fact still holds, run \`node brain/neurolane.mjs fact <id> --refresh\`; if not, fix it with \`fact <id> --remove N\` and add the new one.`;

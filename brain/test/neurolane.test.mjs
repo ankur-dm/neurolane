@@ -1075,3 +1075,75 @@ test('a code search for a defined name gets its exact line, once per request', (
   assert.match(out, /Exact lines: src\/server\/validators\/signup\.ts:11 checkPassword/);
   assert.equal(s.hook('pre-search', { session_id: 'x', tool_name: 'Grep', tool_input: { pattern: 'checkPassword' } }).stdout, '', 'not twice for one request');
 });
+
+test('definitions end where their brackets close, however long, and comments never change a hash', async () => {
+  const { scanText } = await import('../engine/codeindex.mjs');
+  const range = (t, f, name) => { const x = scanText(t, f).find((s) => s.name === name); return x && [x.line, x.end]; };
+  assert.deepEqual(range('Future<void> save(\n  String id, {\n  int? n,\n}) async {\n  await put(id, 1);\n}\n', 'a.dart', 'save'), [1, 6]);
+  assert.deepEqual(range('class A {\n  Future<Map> revise(\n    String id, {\n    double? amount,\n  }) => _goal(\n    patch(\'/goals/$id\'),\n  );\n}\n', 'b.dart', 'revise'), [2, 7]);
+  assert.deepEqual(range('export function Rec({\n  lotId,\n}) {\n  const [e] = useState(false)\n  return e\n}\n', 'c.jsx', 'Rec'), [1, 6]);
+  const long = `public class Big {\n${Array.from({ length: 900 }, (_, i) => `  int f${i}() { return ${i}; }`).join('\n')}\n}\n`;
+  const big = scanText(long, 'Big.java').find((s) => s.name === 'Big');
+  assert.equal(big.end, 902, 'no cap on long classes');
+  assert.notEqual(scanText(long.replace('return 899;', 'return -1;'), 'Big.java').find((s) => s.name === 'Big').hash, big.hash, 'an edit near the end changes the hash');
+  const f = 'int add(int a) {\n  return a + 1;\n}\n';
+  assert.equal(scanText(f.replace('return', '// pick\n  return'), 'x.c')[1]?.hash ?? scanText(f, 'x.java').find((s) => s.name === 'add').hash, scanText(f, 'x.c')[1]?.hash ?? scanText(f, 'x.java').find((s) => s.name === 'add').hash);
+  assert.equal(scanText(f.replace('return', '// pick by year\n  return'), 'x.java').find((s) => s.name === 'add').hash, scanText(f, 'x.java').find((s) => s.name === 'add').hash);
+  assert.deepEqual(scanText("v = r.get('monthly')\n", 'x.py').filter((s) => s.kind === 'route'), [], 'a dict read is not a route');
+  const dart = scanText('extension Responsive on BuildContext {\n  double get textScale => 1.0;\n}\nenum _Renew { ok }\nfinal themeProvider = Provider((ref) => 1);\nclass Ev {\n  const Ev._();\n  factory Ev.fromJson(Map j) => Ev._();\n}\n', 'f.dart').map((s) => s.name);
+  for (const n of ['Responsive', 'textScale', '_Renew', 'themeProvider', 'Ev._', 'Ev.fromJson']) assert.ok(dart.includes(n), n);
+  const java = scanText('public interface Rule {\n  ActionIntent intent();\n}\npublic class S {\n  public static final int MAX_TRIES = 3;\n  public S(Repo r) {\n    this.r = r;\n  }\n}\n', 'g.java').map((s) => `${s.kind}:${s.name}`);
+  for (const n of ['method:intent', 'const:MAX_TRIES', 'constructor:S']) assert.ok(java.includes(n), n);
+  assert.deepEqual(scanText('app:\n  jwt:\n    expiry-ms: 86400000\n', 'application.yml').filter((s) => s.kind === 'key').map((s) => s.name), ['app.jwt.expiry-ms']);
+});
+
+test('facts anchor to a file, a file:method or a Class.method, and a deleted anchor is said once, where it was deleted', () => {
+  const s = sandbox(); seedCode(s);
+  fs.writeFileSync(path.join(s.dir, 'src/server/validators/Policy.java'), 'public class Policy {\n  public int minLength() {\n    return 12;\n  }\n  public int maxLength() {\n    return 64;\n  }\n}\n');
+  const add = (t) => s.neurolane('fact', 'be.signup-validator', t);
+  assert.match(add('signup rules live here @src/server/validators/signup.ts.'), /@src\/server\/validators\/signup\.ts#[0-9a-f]{8}\./);
+  assert.match(add('minimum is 12 @src/server/validators/Policy.java:minLength'), /Policy\.java:minLength#[0-9a-f]{8}/);
+  assert.match(add('maximum is 64 @Policy.maxLength()'), /@Policy\.maxLength#[0-9a-f]{8}/);
+  const p = path.join(s.dir, 'src/server/validators/Policy.java');
+  fs.writeFileSync(p, fs.readFileSync(p, 'utf8').replace('return 64', 'return 80'));
+  const list = s.neurolane('fact', 'be.signup-validator', '--list');
+  assert.match(list, /maximum is 64 @Policy\.maxLength#\w+  STALE: Policy\.maxLength changed/);
+  assert.doesNotMatch(list, /minimum is 12 [^\n]*STALE/, 'the other method of the class is untouched');
+  // delete checkPassword's anchor target: said on the edit that deleted it, not on later edits elsewhere
+  add('passwords need 12 @checkPassword');
+  s.neurolane('lane', 'open', '--ask', 'drop the password rule');
+  const f = path.join(s.dir, 'src/server/validators/signup.ts');
+  fs.writeFileSync(f, fs.readFileSync(f, 'utf8').replace(/\/\/ Password length[\s\S]*$/, ''));
+  assert.match(s.hook('post-edit', { tool_name: 'Edit', tool_input: { file_path: f, new_string: '' } }).stdout, /passwords need 12 @checkPassword\\?" \(checkPassword gone\)/);
+  assert.doesNotMatch(s.hook('post-edit', { tool_name: 'Edit', tool_input: { file_path: p, new_string: 'x' } }).stdout, /checkPassword gone/, 'not on an edit of another file');
+  assert.match(s.neurolane('check'), /checkPassword gone/, 'check still lists it');
+});
+
+test('asks are read by their shape: may, can and what-else questions', async () => {
+  const { askIntent } = await import('../engine/ask.mjs');
+  assert.equal(askIntent('may a list of family members include someone who died'), 'rule');
+  assert.equal(askIntent('can a loss on my account lower the tax of my wife'), 'rule');
+  assert.equal(askIntent('what else is touched if the statement parser changes'), 'impact');
+  assert.equal(askIntent('what happens to other goals while the fund is refilled'), 'impact');
+  assert.equal(askIntent('where is the minimum password length checked'), 'where');
+  assert.equal(askIntent('how long does an access token stay valid'), 'how');
+});
+
+test('the prompt hook stays fast on a big repo, and builds a cold code index in the background', () => {
+  const s = sandbox(); seed(s);
+  for (let m = 0; m < 60; m++) {
+    fs.mkdirSync(path.join(s.dir, `src/m${m}`), { recursive: true });
+    for (let f = 0; f < 85; f++) fs.writeFileSync(path.join(s.dir, `src/m${m}/order${f}.ts`), `// order total\nexport function orderTotal${f}(x) {\n  return x + ${f};\n}\n`);
+    s.neurolane('add', `be.m${m}`, '--kind', 'impl-be', '--parent', 'vision', '--summary', `Orders part ${m}`, '--terms', 'order total', '--paths', `src/m${m}/**,src/m${m}/*.ts,lib/m${m}/**`);
+  }
+  const prompt = { session_id: 'p', prompt: 'change how the order total is computed' };
+  let t0 = Date.now();
+  s.hook('prompt', prompt);
+  assert.ok(Date.now() - t0 < 4000, `cold prompt took ${Date.now() - t0} ms`);
+  for (let i = 0; i < 100 && fs.existsSync(path.join(s.dir, 'brain/.index/building')); i++) execFileSync('sleep', ['0.2']);
+  s.neurolane('index');
+  t0 = Date.now();
+  const out = s.hook('prompt', { ...prompt, session_id: 'q' }).stdout;
+  assert.ok(Date.now() - t0 < 3000, `warm prompt took ${Date.now() - t0} ms`);
+  assert.match(out, /at: src\/m\d+\/order\d+\.ts:2 orderTotal\d+/);
+});

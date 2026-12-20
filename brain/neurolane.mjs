@@ -8,7 +8,7 @@ import { Brain, UserError, DEFAULT_SCHEMA, today, findBrain } from './engine/sto
 import { stringifyYaml } from './engine/yaml.mjs';
 import { buildIndex, loadIndex, overview, expand, pathTo, readNode, links, search, impact, pack } from './engine/graph.mjs';
 import { ignite, formatIgnition } from './engine/ignite.mjs';
-import { ask, formatAnswer, answerJson, staleFacts, stampFact, parseFact } from './engine/ask.mjs';
+import { ask, formatAnswer, answerJson, staleFacts, stampFact, parseFact, buildCodeIndex } from './engine/ask.mjs';
 import { loadCodeIndex } from './engine/codeindex.mjs';
 import { openLane, currentLane, currentLane as laneOf, markRemoval, mergeLane, syncMain, promoteLane, promoteMerged, dropLane, laneStatus } from './engine/lanes.mjs';
 import { check, rollup } from './engine/maintenance.mjs';
@@ -51,6 +51,8 @@ Write
                                         are stamped with the code's hash, so ask and check flag
                                         the fact when that code changes
   fact <id> --list | --refresh [N] | --remove N
+  index                                 build or refresh the code index now (ask and hooks do it
+                                        by themselves; the prompt hook builds a cold one in the background)
   link <from> <to> --type T [--weight 0.8] [--note "..."] [--direction both|forward] [--conducts a,b]
   unlink <from> <to> --type T
 
@@ -488,6 +490,7 @@ async function main() {
       return console.log(flags.json ? JSON.stringify(answerJson(res), null, 1) : formatAnswer(brain, res));
     }
     case 'fact': return console.log(factCmd(brain, pos, flags));
+    case 'index': { const r = buildCodeIndex(brain); if (!flags.quiet) console.log(`Code index: ${r.files} files, ${r.symbols} symbols, ${r.ms} ms (brain/.index/).`); return; }
     case 'impact': return console.log(impact(brain, idx(), pos[0], { threshold: num(flags.threshold, 0.2), signal: flags.signal }));
     case 'pack': return console.log(pack(brain, idx(), pos[0], { budget: num(flags.budget, 4000) }));
     case 'ignite': {

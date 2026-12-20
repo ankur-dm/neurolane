@@ -4,7 +4,7 @@ import path from 'node:path';
 import { hasEco, loadOwn, edgeLine } from './ecosystem.mjs';
 import { isLive, globMatch, approxTokens } from './store.mjs';
 import { loadIndex, spread, stemmedLine, lightLine, lightStem, tokens, codeLine, codeOf } from './graph.mjs';
-import { loadCodeIndex } from './codeindex.mjs';
+import { loadCodeIndex, hasCodeIndex, buildCodeIndexInBackground } from './codeindex.mjs';
 import { codeHits } from './ask.mjs';
 
 const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -166,12 +166,17 @@ export function ignite(brain, { text = '', files = [], code = '', signal, rememb
   try { card = hasEco(brain) ? loadOwn(brain) : null; } catch { card = null; }
   // For a question or request, the exact lines in each full note's code that fit it best, so the
   // agent opens the function instead of grepping the folder. Never breaks ignition.
-  let codeIdx = null;
+  let codeIdx = null, atShown = 0;
   const at = (c) => {
-    if (!text || brief || !(cfg.code_lines ?? 2)) return '';
+    // The best note only: more lines cost context on every prompt for little gain.
+    if (!text || brief || !(cfg.code_lines ?? 2) || atShown >= (cfg.code_notes ?? 1)) return '';
     try {
+      // The first build of a big repo's index takes seconds: never in a prompt's path. It is built
+      // in the background, and the lines appear from the next prompt on.
+      if (!codeIdx && !hasCodeIndex(brain)) { buildCodeIndexInBackground(brain); return ''; }
       codeIdx ||= loadCodeIndex(brain);
       const hits = codeHits(brain, idx, codeIdx, text, c.id, cfg.code_lines ?? 2);
+      if (hits.length) atShown += 1;
       return hits.length ? `\n    at: ${hits.map((s) => `${s.file}:${s.line} ${s.name}`).join(', ')}` : '';
     } catch { return ''; }
   };
