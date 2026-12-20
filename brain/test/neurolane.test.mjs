@@ -1237,3 +1237,15 @@ test('an abbreviation in a question is a word, not a named constant', () => {
   const out = s.neurolane('ask', 'how is the EMI password length checked');
   assert.doesNotMatch(out.split('\n').find((l) => /^\s*at /.test(l)) || '', /RateTest/);
 });
+
+test('a repo whose file list is over 1 MB is listed whole', async () => {
+  const s = sandbox(); seed(s);
+  const dir = path.join(s.dir, 'src/many');
+  fs.mkdirSync(dir, { recursive: true });
+  const long = 'x'.repeat(110);
+  for (let i = 0; i < 9500; i++) fs.writeFileSync(path.join(dir, `${long}${i}.ts`), '');
+  const { repoFiles } = await import('../engine/layout.mjs');
+  const { Brain } = await import('../engine/store.mjs');
+  const files = repoFiles(new Brain(path.join(s.dir, 'brain')));
+  assert.ok(files.filter((f) => f.startsWith('src/many/')).length === 9500, `${files.length} files`);
+});

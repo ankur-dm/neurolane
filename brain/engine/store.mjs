@@ -197,7 +197,8 @@ export class Brain {
 
   // ---------- git ----------
   git(args) {
-    try { return execFileSync('git', args, { cwd: this.root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim(); }
+    // Big repos list more than Node's 1 MiB default buffer (ls-files of 15k files): never cut them off.
+    try { return execFileSync('git', args, { cwd: this.root, encoding: 'utf8', maxBuffer: 256 << 20, stdio: ['ignore', 'pipe', 'ignore'] }).trim(); }
     catch { return null; }
   }
   branch() { return process.env.NEUROLANE_BRANCH || this.git(['symbolic-ref', '--short', 'HEAD']) || this.git(['rev-parse', '--abbrev-ref', 'HEAD']) || 'local'; }

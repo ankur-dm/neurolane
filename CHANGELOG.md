@@ -16,6 +16,7 @@ All notable changes to neurolane are recorded here. The format follows [Keep a C
 
 - `search` uses the same ranking as `ask` (notes, receptors and code) and shows each neuron's best code line. `search --all` keeps the old word match, including retired neurons.
 - No `git config` call for submodules when the repo has no `.gitmodules`.
+- Git output over 1 MiB is read whole: a big submodule's file list was silently dropped (its code missing from the index, layout and new-file advice). A submodule git can't list is walked on disk instead of treated as empty.
 - Finding other branches' open lanes takes one git call instead of one per branch (0.7 s on a repo with many branches).
 
 ## [0.6.0] - 2026-12-20

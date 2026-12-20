@@ -26,7 +26,7 @@ export const inferredDir = (repo) => path.join(linkDir(repo), 'inferred');
 const SHA = /^[0-9a-f]{7,40}$/;
 
 const git = (args, cwd) => execFileSync('git', args, {
-  cwd, encoding: 'utf8', timeout: 120000, stdio: ['ignore', 'pipe', 'pipe'],
+  cwd, encoding: 'utf8', timeout: 120000, maxBuffer: 256 << 20, stdio: ['ignore', 'pipe', 'pipe'],
   env: { ...process.env, GIT_TERMINAL_PROMPT: '0' },
 }).trim();
 
