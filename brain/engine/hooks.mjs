@@ -10,8 +10,8 @@ import { loadIndex, codeOf, tokens } from './graph.mjs';
 import { currentLane, openLane } from './lanes.mjs';
 import { newFileAdvice, covers, submodulePaths } from './layout.mjs';
 import { relatedPeers, formatPeers, unseen } from './peers.mjs';
-import { staleFacts } from './ask.mjs';
-import { loadCodeIndex } from './codeindex.mjs';
+import { ask, staleFacts } from './ask.mjs';
+import { loadCodeIndex, ownersOf } from './codeindex.mjs';
 
 // Related lanes from other sessions not shown yet. Never lets a peer lookup break a hook.
 function peerNotice(brain, opts) {
@@ -256,8 +256,19 @@ export async function onPreSearch(brain) {
   // Only neurons the searched words match themselves: a neighbour reached by spreading is
   // context for a request, not an answer to this search.
   const hits = (res?.fired || []).filter((f) => f.seed && !(shown[f.id] >= since));
-  if (!hits.length) return;
-  emit('PreToolUse', `[brain] The brain already covers "${words}". These notes may answer it without a search; their \`code:\` files are where it lives:\n${hits.map((f) => f.text).join('\n')}`);
+  // Where the searched names are defined, and the lines of the matching notes' code that fit the
+  // words best: often the line the search was looking for.
+  const at = safe(() => {
+    const r = ask(brain, words, { limit: 3 });
+    const mine = new Set(hits.map((f) => f.id));
+    const idx = r.idx;
+    return r.lines.filter((x) => r.q.length && (words.split(' ').includes(x.name) || ownersOf(idx, x.file).some((o) => mine.has(o)))).slice(0, 3).map((x) => `${x.file}:${x.line} ${x.name}`).join(', ');
+  });
+  const key = `at:${words}`;
+  if (!hits.length && (!at || shown[key] >= since)) return;
+  if (at) { const st = brain.loadState(); st.shown = { ...(st.shown || {}), [key]: Date.now() }; brain.saveState(st); }
+  const notes = hits.length ? `These notes may answer it without a search; their \`code:\` files are where it lives:\n${hits.map((f) => f.text).join('\n')}` : '';
+  emit('PreToolUse', `[brain] The brain already covers "${words}". ${notes}${at ? `${notes ? '\n' : ''}Exact lines: ${at}` : ''}`);
 }
 
 // SubagentStart: a subagent never sees the prompt hook's notes. Give it the primer and the

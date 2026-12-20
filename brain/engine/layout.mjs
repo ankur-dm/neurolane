@@ -12,6 +12,7 @@ const TEST_RE = /(^|\/)(__tests__|tests?|spec|specs)\/|[._-](test|spec)\.[^./]+$
 
 // Checked-out git submodules of the repo, as paths from its root.
 export function submodulePaths(brain) {
+  if (!fs.existsSync(path.join(brain.root, '.gitmodules'))) return []; // no submodules: skip a git call
   return (brain.git(['config', '-f', '.gitmodules', '--get-regexp', '^submodule\\..*\\.path$']) || '')
     .split('\n').map((l) => l.split(/\s+/).slice(1).join(' '))
     .filter((d) => d && fs.existsSync(path.join(brain.root, d, '.git')));

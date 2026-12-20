@@ -1033,11 +1033,15 @@ test('ask answers a where-question in one call with the owning neuron and file:l
   assert.match(out, /^1 be\.signup-validator/m);
   assert.match(out, /at {3}src\/server\/validators\/signup\.ts:11 checkPassword\(\)/);
   assert.match(out, /open src\/server\/validators\/signup\.ts:\d+-\d+/);
+  assert.equal(s.git('status', '--porcelain', '--', 'brain/.index'), '', 'the code index ignores itself');
   const json = JSON.parse(s.neurolane('ask', 'what does validateSignup call', '--json'));
   assert.equal(json.answers[0].id, 'be.signup-validator');
   assert.equal(json.answers[0].code[0].name, 'validateSignup');
   assert.match(s.neurolane('ask', 'what depends on the signup validator'), /\[impact\][\s\S]*link (implements ->|<- about)/);
   assert.match(s.neurolane('ask', 'zebra quantum teleport'), /No neuron or code matched|low confidence/);
+  // Words that are also object keys in JavaScript are ordinary words.
+  fs.writeFileSync(path.join(s.dir, 'src/server/validators/form.ts'), 'class Form {\n  constructor() {\n    this.hasOwnProperty = 1;\n  }\n  toString() { return "__proto__"; }\n}\n');
+  assert.match(s.neurolane('ask', 'where is the form constructor'), /at {3}src\/server\/validators\/form\.ts:\d+ (constructor\(\)|Form \(class\))/);
   // search shares the ranking and names the best code line
   assert.match(s.neurolane('search', 'password', 'length'), /be\.signup-validator[\s\S]*at src\/server\/validators\/signup\.ts:11 checkPassword/);
   // the prompt hook's full notes point at the lines too
@@ -1062,4 +1066,12 @@ test('a fact anchored to code is flagged when that code changes, and refresh re-
   assert.doesNotMatch(s.neurolane('ask', 'how long must passwords be'), /code changed since/);
   assert.match(s.neurolane('fact', 'be.signup-validator', 'renamed thing @nope'), /Not found in the code: nope/);
   assert.match(s.neurolane('fact', 'be.signup-validator', '--remove', '2'), /Removed fact 2/);
+});
+
+test('a code search for a defined name gets its exact line, once per request', () => {
+  const s = sandbox(); seedCode(s);
+  s.hook('prompt', { session_id: 'x', prompt: 'tidy the password code' });
+  const out = s.hook('pre-search', { session_id: 'x', tool_name: 'Grep', tool_input: { pattern: 'checkPassword' } }).stdout;
+  assert.match(out, /Exact lines: src\/server\/validators\/signup\.ts:11 checkPassword/);
+  assert.equal(s.hook('pre-search', { session_id: 'x', tool_name: 'Grep', tool_input: { pattern: 'checkPassword' } }).stdout, '', 'not twice for one request');
 });

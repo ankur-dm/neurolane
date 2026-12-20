@@ -8,7 +8,7 @@ import path from 'node:path';
 import { isLive, section, hash } from './store.mjs';
 import { loadIndex, tokens, lightStem, pathTo } from './graph.mjs';
 import { matchSeeds, contentScores } from './ignite.mjs';
-import { loadCodeIndex, allSymbols, symbolsNamed, ownersOf, symbolParts, splitWords } from './codeindex.mjs';
+import { loadCodeIndex, allSymbols, symbolsNamed, ownersOf, symbolParts, splitWords, indexDir } from './codeindex.mjs';
 
 // Words that say what kind of question it is, not what it is about.
 const STOP = new Set(('a an and any are as at be by can could do does did for from get has have how i if in into is it its me my of on or our should so that the their them then there these this those to us was we were what when where which who why will with would you your '
@@ -74,12 +74,51 @@ const tf = (parts) => {
 };
 
 // Symbols scored against the question. Test files count for less unless the question is about tests.
-function scoreSymbols(code, q, qText, syms = allSymbols(code)) {
+// Postings for every symbol (word -> symbol numbers and weights), built once per change of the code
+// index and kept beside it, so a question reads only the lists of its own words.
+function postings(brain, code) {
+  if (code._post) return code._post;
+  const file = path.join(brain.dir, '.index', 'terms.json');
+  let p = null;
+  try { p = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { /* build it */ }
+  if (!p || p.gen !== code.gen) {
+    const all = allSymbols(code), post = Object.create(null), len = new Array(all.length); // words like "constructor" are keys too
+    let total = 0;
+    all.forEach((sym, i) => {
+      const t = tf(symbolParts(sym));
+      len[i] = t.len; total += t.len;
+      for (const [w, v] of t.tf) (post[w] ||= []).push(i, Math.round(v * 100) / 100);
+    });
+    p = { gen: code.gen, n: all.length, avg: total / (all.length || 1), len, post };
+    try { indexDir(brain); fs.writeFileSync(file, JSON.stringify(p)); } catch { /* read-only: keep it in memory */ }
+  }
+  Object.defineProperty(code, '_post', { value: p, enumerable: false, configurable: true });
+  return p;
+}
+
+function bm25All(brain, code, q) {
+  const p = postings(brain, code), all = allSymbols(code), acc = new Map();
+  for (const w of q) {
+    const list = Object.hasOwn(p.post, w) ? p.post[w] : null;
+    if (!list) continue;
+    const df = list.length / 2, idf = Math.log(1 + (p.n - df + 0.5) / (df + 0.5));
+    for (let k = 0; k < list.length; k += 2) {
+      const i = list[k], t = list[k + 1];
+      const r = acc.get(i) || { s: 0, hit: new Set() };
+      r.s += idf * (t * 2.2) / (t + 1.2 * (0.25 + 0.75 * p.len[i] / p.avg));
+      r.hit.add(w);
+      acc.set(i, r);
+    }
+  }
+  return [...acc].map(([i, r]) => ({ d: { s: all[i] }, s: r.s, hit: r.hit }));
+}
+
+function scoreSymbols(brain, code, q, qText, syms) {
   const aboutTests = /\btests?\b|\bspec\b/i.test(qText);
-  const docs = syms.map((s) => ({ s, ...tf(symbolParts(s)) }));
   const testy = (f) => /(^|\/)(test|tests|spec|__tests__)\/|[._-](test|spec)\.\w+$|Test\.\w+$/.test(f);
+  const raw = syms ? bm25(syms.map((s) => ({ s, ...tf(symbolParts(s)) })), q) : bm25All(brain, code, q);
   // Covering more of the question's words beats repeating one of them.
-  return bm25(docs, q).map((r) => ({ ...r, s: r.s * (testy(r.d.s.file) && !aboutTests ? 0.4 : 1) * (r.d.s.nested ? 0.3 : 1) * (r.d.s.kind === 'file' ? 0.7 : 1) * (0.5 + r.hit.size / Math.max(1, q.length)) }));
+  return raw.map((r) => ({ ...r, s: r.s * (testy(r.d.s.file) && !aboutTests ? 0.4 : 1) * (r.d.s.nested ? 0.3 : 1) * (r.d.s.kind === 'file' ? 0.7 : 1) * (0.5 + r.hit.size / Math.max(1, q.length)) }));
 }
 
 // Exact identifiers the question names (finishRules, OrderService.place, /api/orders).
@@ -106,7 +145,7 @@ export function ask(brain, question, { limit = 3, idx, code } = {}) {
   const facts = [];
   for (const n of nodes.values()) for (const f of factsOf(brain, n)) facts.push({ ...f, id: n.id, ...tf([[`${n.title} ${f.text}`, 1]]) });
   const factHits = bm25(facts, q).sort((a, b) => b.s - a.s);
-  const symHits = scoreSymbols(code, q, question).sort((a, b) => b.s - a.s);
+  const symHits = scoreSymbols(brain, code, q, question).sort((a, b) => b.s - a.s);
   const named = namedSymbols(code, question);
   const seeds = matchSeeds(brain, idx, { text: question });
   const content = contentScores(idx, question);
@@ -215,7 +254,8 @@ export function stampFact(brain, code, n, raw) {
   return { text, anchors: f.anchors.map((a) => a.name), missing };
 }
 
-function lastCommitDay(brain, file) { return brain.git(['log', '-1', '--format=%cs', '--', file]) || null; }
+// The day of the last commit that touched any of these files: one git call.
+function lastCommitDay(brain, files) { return brain.git(['log', '-1', '--format=%cs', '--', ...files]) || null; }
 
 // ---------- output ----------
 const shortSig = (s) => `${s.name}${['function', 'method'].includes(s.kind) ? '()' : ` (${s.kind})`}`;
@@ -256,8 +296,8 @@ export function formatAnswer(brain, res) {
     }
     // A note is only as current as the code it describes.
     const files = [...new Set(showLines.filter((s) => owner(s) === n.id).map((s) => s.file))].slice(0, 3);
-    const newer = n.updated ? files.map((f) => [f, lastCommitDay(brain, f)]).filter(([, d]) => d && d > String(n.updated)) : [];
-    if (newer.length) out.push(`  note updated ${n.updated}; ${newer.map(([f, d]) => `${path.basename(f)} changed ${d}`).join(', ')}: where they differ, trust the code`);
+    const day = n.updated && files.length ? lastCommitDay(brain, files) : null;
+    if (day && day > String(n.updated)) out.push(`  note updated ${n.updated}; its code (${files.map((f) => path.basename(f)).join(', ')}) changed ${day}: where they differ, trust the code`);
     if (intent !== 'where') {
       const syn = idx.synapses.filter((s) => (s.from === n.id || s.to === n.id) && idx.nodes[s.from] && idx.nodes[s.to] && isLive(idx.nodes[s.from]) && isLive(idx.nodes[s.to]));
       for (const s of syn.slice(0, intent === 'impact' ? 8 : 2)) {
@@ -292,7 +332,7 @@ export function codeHits(brain, idx, code, text, id, k = 2) {
   const listed = new Set((brain.get(id)?.receptors?.symbols || []).map((x) => String(x).split(':')[0]));
   const mine = allSymbols(code).filter((s) => ownersOf(idx, s.file).includes(id) || listed.has(s.name));
   if (!mine.length) return [];
-  return scoreSymbols(code, q, text, mine).filter((r) => r.hit.size >= Math.min(2, q.length)).sort((a, b) => b.s - a.s).slice(0, k).map((r) => r.d.s);
+  return scoreSymbols(brain, code, q, text, mine).filter((r) => r.hit.size >= Math.min(2, q.length)).sort((a, b) => b.s - a.s).slice(0, k).map((r) => r.d.s);
 }
 
 export function answerJson(res) {

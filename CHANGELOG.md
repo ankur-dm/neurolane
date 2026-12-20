@@ -4,6 +4,19 @@ All notable changes to neurolane are recorded here. The format follows [Keep a C
 
 ## [Unreleased]
 
+### Added
+
+- `ask "<question>"`: one call per question. It answers with the code lines (`at file:line`, what they call, their comment), the neuron that owns them, the one or two sentences of its notes that answer, rules and links, and an `open` range. The question's shape (where, how, why, what depends) decides what comes first. Says when it is low confidence, and when the code changed after the neuron was last updated. `--json` for scripts.
+- A code index in `brain/.index/` (gitignored): every function, class, method, route and SQL table in the repo, with line range, comment, calls and body hash, for JavaScript/TypeScript, Python, Java, Kotlin, Dart, Go, Rust, Swift, C# and SQL. Rescans only files whose size or mtime changed.
+- `fact <id> "<text> @symbol"`: facts tied to the code they describe. Anchors are stamped with the code's hash; `ask`, `check` and the post-edit and post-bash hooks flag a fact when that code changes or disappears. `fact <id> --list | --refresh [N] | --remove N`.
+- Fired notes carry `at:` lines with the best matching code lines, and the code-search hook names where a searched identifier is defined.
+- Engine tier of the benchmark scores one `ask` call per scenario (right neuron, right file first, answer size, latency) and exact `at:` files in the prompt hook's context.
+
+### Changed
+
+- `search` uses the same ranking as `ask` (notes, receptors and code) and shows each neuron's best code line. `search --all` keeps the old word match, including retired neurons.
+- No `git config` call for submodules when the repo has no `.gitmodules`.
+
 ## [0.6.0] - 2026-12-20
 
 ### Added

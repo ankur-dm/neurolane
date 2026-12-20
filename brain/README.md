@@ -17,6 +17,7 @@ brain/
   _archive/          retired neurons (ids are never reused)
   ecosystem/         this service's sockets, plugs and ops (optional; `eco` commands)
   index.json, receptors.json   generated indexes (rebuilt automatically)
+  .index/            the code index: symbols with lines, comments, calls, hashes (not committed)
   .state/            short-term activation memory (not committed)
   engine/            implementation
   test/              node --test brain/test/neurolane.test.mjs
@@ -25,7 +26,7 @@ brain/
 
 ## Neuron fields
 
-`id`, `kind`, `title`, `parent`, `lifecycle` (provisional, active, deprecated, obsolete, archived), `status`, `lane`, `version`, `created`, `updated`, `summary` (about 40 words), `on_fire` (current-state note, about 60 words), `receptors` (`terms`, `symbols`, `paths`), `fires_on`, `threshold`, `facets`, `refs`, `tags`, `owner`, `superseded_by`, `replaces`, `deprecation_reason`, `children_hash`, `changelog`. Unknown fields are kept as they are.
+`id`, `kind`, `title`, `parent`, `lifecycle` (provisional, active, deprecated, obsolete, archived), `status`, `lane`, `version`, `created`, `updated`, `summary` (about 40 words), `on_fire` (current-state note, about 60 words), `facts` (short lines tied to code with `@symbol#hash` anchors, written by `fact`), `receptors` (`terms`, `symbols`, `paths`), `fires_on`, `threshold`, `facets`, `refs`, `tags`, `owner`, `superseded_by`, `replaces`, `deprecation_reason`, `children_hash`, `changelog`. Unknown fields are kept as they are.
 
 ## How self-ignition works
 
@@ -37,6 +38,12 @@ A Claude Code hook feeds every prompt (and every edited file) to `neurolane igni
 4. The fired neurons, each with why it fired and its `on_fire` note, are injected into the agent's context.
 
 All tuning values live in `schema.yaml` under `ignition`.
+
+## Questions and the code index
+
+`ask "<question>"` answers in one call. It cuts every live neuron's `summary`, `on_fire`, digest and `facts` into sentences, and reads `brain/.index/code.json`: every function, class, method, route and SQL table in the repo's code files with its line range, the comment above it, the names it calls and a hash of its body (rescanned per file when its size or mtime changes; `terms.json` beside it holds the word lists). One BM25 ranking over sentences and symbols, plus the neurons' receptors, picks the neuron and the lines. The question's first words choose the shape: `where` (code lines first), `how`, `why`/rules (concept neurons first), `what depends` (links and callers). An answer whose best match covers under half the question's words says it is low confidence.
+
+A fact's anchors (`@name`, a function, class or a file path) are stamped with the hash of what they name when the fact is added. When that hash no longer matches, `ask` marks the fact, `check` warns, and the post-edit and post-bash hooks name it. For notes without anchors, `ask` compares the neuron's `updated` date with the last commit to the files it shows.
 
 ## Change lanes
 

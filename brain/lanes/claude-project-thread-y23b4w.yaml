@@ -1,0 +1,36 @@
+name: claude-project-thread-y23b4w
+branch: claude/project-thread-y23b4w
+status: open
+opened: 2026-12-20
+ask: "Make brain lookups fast for agents: code index, one-call ask, code-anchored facts"
+validation:
+  fired:
+    - id: concept.extend-first
+      charge: 0.34
+      why: "about (reverse) from impl-be.cli: ignite/impact/pack print each neuron's code locations"
+    - id: concept.any-agent
+      charge: 0.34
+      why: "about (reverse) from impl-be.ecosystem: open format and card.json let any agent or tool read a service's edges"
+    - id: impl-be.ecosystem
+      charge: 0.5
+      why: its text fits the ask
+    - id: impl-be.cli
+      charge: 0.5
+      why: its text fits the ask
+    - id: impl-be.skills
+      charge: 0.5
+      why: its text fits the ask
+    - id: concept.parallel-lanes
+      charge: 0.34
+      why: "about (reverse) from impl-be.ecosystem: lanes scoped to a connection; peers.mjs relates lanes on the same connection or socket"
+    - id: impl-infra.bench
+      charge: 0.3
+      why: "depends_on (reverse) from impl-be.cli: drives each version's CLI (hook prompt, gate, lane peers, eco join) and parses its output"
+    - id: impl-infra.release
+      charge: 0.3
+      why: "depends_on (reverse) from impl-be.cli: packages the CLI and stamps its VERSION"
+nodes: [impl-be.ask]
+links: ["impl-be.ask|depends_on|impl-be.cli", "concept.extend-first|about|impl-be.ask"]
+removals: []
+files: []
+updates: [impl-be.cli]
