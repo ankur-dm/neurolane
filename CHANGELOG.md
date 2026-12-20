@@ -4,6 +4,8 @@ All notable changes to neurolane are recorded here. The format follows [Keep a C
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-20
+
 ### Added
 
 - `ask "<question>"`: one call per question. It answers with the code lines (`at file:line`, what they call, their comment), the neuron that owns them, the one or two sentences of its notes that answer, rules and links, and an `open` range. The question's shape (where, how, why, what depends) decides what comes first. Says when it is low confidence, and when the code changed after the neuron was last updated. `--json` for scripts.
@@ -134,7 +136,8 @@ First tagged release.
 - `version` (also `--version`) prints the installed release.
 - Versioned releases: `scripts/release/bump.mjs` and `scripts/release/build.mjs`, and a GitHub Actions workflow that publishes `.tar.gz` and `.zip` archives with `SHA256SUMS` as soon as a new version lands on main (or a `vX.Y.Z` tag is pushed).
 
-[Unreleased]: https://github.com/ankur-dm/neurolane/compare/v0.6.0...HEAD
+[Unreleased]: https://github.com/ankur-dm/neurolane/compare/v0.7.0...HEAD
+[0.7.0]: https://github.com/ankur-dm/neurolane/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/ankur-dm/neurolane/compare/v0.5.1...v0.6.0
 [0.5.1]: https://github.com/ankur-dm/neurolane/compare/v0.5.0...v0.5.1
 [0.5.0]: https://github.com/ankur-dm/neurolane/compare/v0.4.1...v0.5.0

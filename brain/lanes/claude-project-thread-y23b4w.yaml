@@ -1,6 +1,6 @@
 name: claude-project-thread-y23b4w
 branch: claude/project-thread-y23b4w
-status: open
+status: promoted
 opened: 2026-12-20
 ask: "Make brain lookups fast for agents: code index, one-call ask, code-anchored facts"
 validation:
@@ -34,3 +34,5 @@ links: ["impl-be.ask|depends_on|impl-be.cli", "concept.extend-first|about|impl-b
 removals: []
 files: []
 updates: [impl-be.cli]
+merged: 2026-12-20
+promoted: 2026-12-20
