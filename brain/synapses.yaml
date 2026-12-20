@@ -70,3 +70,17 @@ synapses:
     type: depends_on
     weight: 0.8
     note: drives each version's CLI (hook prompt, gate, lane peers, eco join) and parses its output
+  - from: impl-be.ask
+    to: impl-be.cli
+    type: depends_on
+    weight: 0.8
+    note: "ask, search and fact are CLI commands; ignite and hooks call codeHits, staleFacts and factNudge"
+    provisional: true
+    lane: claude-project-thread-y23b4w
+  - from: concept.extend-first
+    to: impl-be.ask
+    type: about
+    weight: 0.9
+    note: answers point at the exact lines to extend
+    provisional: true
+    lane: claude-project-thread-y23b4w

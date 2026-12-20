@@ -197,7 +197,8 @@ export class Brain {
 
   // ---------- git ----------
   git(args) {
-    try { return execFileSync('git', args, { cwd: this.root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim(); }
+    // Big repos list more than Node's 1 MiB default buffer (ls-files of 15k files): never cut them off.
+    try { return execFileSync('git', args, { cwd: this.root, encoding: 'utf8', maxBuffer: 256 << 20, stdio: ['ignore', 'pipe', 'ignore'] }).trim(); }
     catch { return null; }
   }
   branch() { return process.env.NEUROLANE_BRANCH || this.git(['symbolic-ref', '--short', 'HEAD']) || this.git(['rev-parse', '--abbrev-ref', 'HEAD']) || 'local'; }
@@ -225,7 +226,7 @@ function normalizeNode(data, body, archived) {
 }
 
 const ORDER = ['id', 'kind', 'title', 'parent', 'lifecycle', 'status', 'lane', 'provisional', 'pending_removal', 'version',
-  'created', 'updated', 'summary', 'on_fire', 'receptors', 'fires_on', 'pin_on', 'must_change', 'threshold', 'facets', 'refs', 'tags', 'owner',
+  'created', 'updated', 'summary', 'on_fire', 'facts', 'receptors', 'fires_on', 'pin_on', 'must_change', 'threshold', 'facets', 'refs', 'tags', 'owner',
   'metrics', 'superseded_by', 'replaces', 'deprecation_reason', 'children_hash', 'changelog'];
 function orderNode(d) {
   const out = {};
@@ -253,7 +254,15 @@ export function section(body, name) {
 }
 
 // Glob matcher supporting **, *, ? (path separators normalised to /).
+// Compiled once per glob: hooks match every file against every neuron's paths, and compiling the
+// same pattern thousands of times made a prompt on a big repo take seconds.
+const GLOB_CACHE = new Map();
 export function globToRegex(glob) {
+  let hit = GLOB_CACHE.get(glob);
+  if (!hit) { hit = compileGlob(glob); if (GLOB_CACHE.size > 5000) GLOB_CACHE.clear(); GLOB_CACHE.set(glob, hit); }
+  return hit;
+}
+function compileGlob(glob) {
   let re = '';
   for (let i = 0; i < glob.length; i++) {
     const c = glob[i];

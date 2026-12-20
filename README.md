@@ -19,6 +19,8 @@ Every change also goes through the brain first, in a **change lane** tied to the
   - [v0.3.0: parallel sessions see each other](#v030-parallel-sessions-see-each-other)
   - [v0.4.0: plugs and sockets between services (alpha)](#v040-plugs-and-sockets-between-services-alpha)
   - [v0.5.0: the right rules at the right moment, at less cost](#v050-the-right-rules-at-the-right-moment-at-less-cost)
+  - [v0.6.0: agents use the brain without being asked](#v060-agents-use-the-brain-without-being-asked)
+  - [Next: one call answers, tied to the code](#next-one-call-answers-tied-to-the-code)
 - [Install a release](#install-a-release)
 - [Using it](#using-it)
 - [Docs](#docs)
@@ -293,6 +295,32 @@ flowchart LR
     D["doctor"] -.->|"checks"| M
 ```
 
+### Next: one call answers, tied to the code
+
+**The problem.** The brain told agents which part of the system a question was about, but stopped one step short of the answer: a note named a folder like `src/orders/**`, and the agent still had to grep and read to find the function and check what it really does. `search` used a weaker ranking than the hooks and often put the wrong neuron first. And a note could quietly go out of date when the code changed, with nothing to say so.
+
+**What we built.**
+
+- **A code index.** Every function, class, method, route and table in the repo, with its line, the comment above it and what it calls, joined to the neuron that owns its file. It lives in `brain/.index/` (never committed) and only rescans files that changed. Language-neutral patterns cover JavaScript and TypeScript, Python, Java, Kotlin, Dart, Go, Rust, Swift, C# and SQL.
+- **`ask "<question>"`: one call per question.** It reads the question's shape (where, how, why, what depends) and answers in short labelled lines: the code lines that answer (`at file:line`), the owning neuron, the one or two sentences of its notes that answer, rules and links, and the range to `open`. It says when it isn't sure instead of guessing, and when the code changed after the note was written, so the agent trusts the code there. `--json` gives the same answer to scripts.
+- **Exact lines everywhere.** Fired notes carry `at:` lines, a code search for a defined name is told its line, and `search` uses the same ranking as `ask`.
+- **Facts tied to the code.** `fact <id> "refunds over 30 days need approval @approveRefund"` records a fact with an anchor stamped with that code's hash. When the code changes, `ask` marks the fact, `check` lists it, and the hook after an edit says so while the agent is still in that code. `fact <id> --refresh` re-stamps it once it is checked. Nothing in today's notes is dropped or rewritten.
+
+**Measured.** On this repo's own brain, with 22 plain-English questions, the first code line of one `ask` call was in the right file for 20 (91%), at about 280 tokens and 0.2 s an answer. On a real multi-repo app (web, mobile and backend) it finds code the notes describe far better than code they don't mention: for 40 questions about randomly picked classes, the right note came first for 17 (7 with v0.6.0's `search`) but the right file came first only once. So treat `at:` lines as a strong hint where the notes name the code, and write notes that name each area's main classes. Building this also found and fixed a bug where a large submodule was left out of the brain's view.
+
+In a full benchmark on that app (26 coding, change-request, bug, edge-case, decision and question tasks, one run each), this version, v0.5.1 and v0.1.0 all got 26 of 26 right; a plain agent got 22, missing four tasks that depend on unwritten owner decisions. This version cost about the same as v0.5.1 ($45 against $44), made fewer searches and reads than a plain agent (170 against 275), and was the only one whose agents warned that a parallel session was editing the same files. Its prompt hook takes about 0.36 s on that app, against 0.21 s for v0.5.1.
+
+```mermaid
+flowchart LR
+    Q["Question"] --> A["ask"]
+    N["Neurons: notes, facts"] --> A
+    C["Code index: symbols, lines, calls"] --> A
+    A --> L["at file:line + owning neuron"]
+    A --> F["The sentences that answer"]
+    A --> S{"Code changed since the note?"}
+    S -->|"yes"| T["Flag it: trust the code, refresh the fact"]
+```
+
 ## Install a release
 
 Pick a version from [Releases](https://github.com/ankur-dm/neurolane/releases) and pin it. From the root of the repo you want to map:
@@ -349,7 +377,9 @@ Commands you will use most (all run as `node brain/neurolane.mjs <command>`):
 | Command | What it does |
 | --- | --- |
 | `overview` | The vision and top branches, summaries only. |
-| `search <words>` | Find neurons. |
+| `ask "<question>"` | One call for a question: the code lines, the owning neuron and the notes that answer. |
+| `search <words>` | Find neurons, with their best code line. |
+| `fact <id> "... @symbol"` | Record a fact tied to code, flagged when that code changes. |
 | `pack <id> --budget 4000` | The smallest useful context for a job. |
 | `impact <id>` | What a change to this neuron would reach. |
 | `lane open --ask "..."` | Check an ask and open a lane for this branch. |

@@ -11,6 +11,7 @@ All commands below run with `node brain/neurolane.mjs <command>` from the repo r
 - **With hooks** (Claude Code, Codex, Gemini CLI, Copilot CLI): a short brain map arrives when the session starts, a `[brain] Neurons fired` block when your prompt or a file edit matches neurons, notes next to a code search the brain already covers, and the same notes for subagents. Read them before searching code. `doctor` shows whether the hooks really run.
 - **Without hooks** (any other agent): at the start of every ask run `ignite --text "<the ask>"`, and after editing a file run `ignite --files <path>`. The output is the same block.
 - Each fired line says why the neuron fired and what exists today (`now:`). If nothing fired, run `overview`, `search <words>` or `expand <id>`. Use `pack <id> --budget 4000` to load the context for a job, and `read <id> --tier full` only for the neuron you're actually changing.
+- **A question gets one call:** `ask "<question>"` (where is, how does, why, what depends on). It returns the exact code lines (`at file:line`, what they call), the neuron that owns them, the sentences of its notes that answer, rules and links, and an `open` range. It says when the code changed after the note was written (trust the code there) and when it isn't sure. Fired notes carry the same `at:` lines. Open those lines instead of grepping.
 - Don't read whole directories to orient yourself. Fired neurons list their files under `code:`: open those. If the brain lacks something you needed, add it (step 3), so the next session finds it.
 
 ## 2. Every change goes through a change lane (mandatory)
@@ -55,6 +56,7 @@ Commit the `brain/` changes with the code they describe.
   - `--terms` for the words people use, with optional weights (`validation,validate:0.9`).
   - `--symbols` for code identifiers.
   - `--paths` for file globs. These are also the `code:` list agents edit, so point them at the real files a neuron owns today, never at files you hope to create.
+- When a note says how a specific function, class or file behaves, record it as a fact tied to that code: `fact <id> "refunds over 30 days need approval @approveRefund"`. The anchor is stamped with the code's hash; when that code changes, `ask`, `check` and the post-edit hook flag the fact, and you refresh it (`fact <id> --refresh`) or correct it. Notes without anchors still work, but nothing can tell when they go stale.
 - Put cross-cutting ideas such as validation, auth, payments or notifications in a `concept` neuron, linked with `about` to every neuron that implements them. A rule that applies to a whole kind of ask (every bug fix must be logged, say) gets `pin_on: [bugfix]` so it always fires for those asks. If following it always means touching a certain file, add `must_change: ["**/docs/fixed-bugs.txt"]`: the finish check then speaks up when that file wasn't changed.
 - `kind`, facet types, synapse types and signals are registered in `brain/schema.yaml`. Add a new one there instead of misusing an existing one.
 - Never reuse an id. Never delete neuron files by hand: use lanes, then `archive` (only with the user's approval).

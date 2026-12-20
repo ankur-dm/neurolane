@@ -4,6 +4,8 @@ import path from 'node:path';
 import { hasEco, loadOwn, edgeLine } from './ecosystem.mjs';
 import { isLive, globMatch, approxTokens } from './store.mjs';
 import { loadIndex, spread, stemmedLine, lightLine, lightStem, tokens, codeLine, codeOf } from './graph.mjs';
+import { loadCodeIndex, hasCodeIndex, buildCodeIndexInBackground } from './codeindex.mjs';
+import { codeHits } from './ask.mjs';
 
 const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
@@ -162,11 +164,27 @@ export function ignite(brain, { text = '', files = [], code = '', signal, rememb
   const still = [];
   let card;
   try { card = hasEco(brain) ? loadOwn(brain) : null; } catch { card = null; }
+  // For a question or request, the exact lines in each full note's code that fit it best, so the
+  // agent opens the function instead of grepping the folder. Never breaks ignition.
+  let codeIdx = null, atShown = 0;
+  const at = (c) => {
+    // The best note only: more lines cost context on every prompt for little gain.
+    if (!text || brief || !(cfg.code_lines ?? 2) || atShown >= (cfg.code_notes ?? 1)) return '';
+    try {
+      // The first build of a big repo's index takes seconds: never in a prompt's path. It is built
+      // in the background, and the lines appear from the next prompt on.
+      if (!codeIdx && !hasCodeIndex(brain)) { buildCodeIndexInBackground(brain); return ''; }
+      codeIdx ||= loadCodeIndex(brain, { quick: true });
+      const hits = codeHits(brain, idx, codeIdx, text, c.id, cfg.code_lines ?? 2);
+      if (hits.length) atShown += 1;
+      return hits.length ? `\n    at: ${hits.map((s) => `${s.file}:${s.line} ${s.name}`).join(', ')}` : '';
+    } catch { return ''; }
+  };
   const take = (c) => {
     const mem = st.nodes[c.id];
     const recent = mem && mem.injected != null && st.turn - mem.injected <= cfg.refractory_turns && c.charge <= (mem.peak ?? 0) + 0.1;
     if (recent) { still.push(c.id); return null; }
-    return fmt(c, card);
+    return fmt(c, card, at);
   };
   // Rules (concept neurons) get their own slots and budget, so notes about screens and code
   // never crowd them out.
@@ -211,13 +229,13 @@ export function ignite(brain, { text = '', files = [], code = '', signal, rememb
   return { signal, fired, still, seeds: seeds.size };
 }
 
-function fmt(c, card) {
+function fmt(c, card, at = () => '') {
   const n = c.n;
   const flight = n.lifecycle === 'provisional' ? `\n    IN FLIGHT on lane ${n.lane} (not live yet)` : '';
   const dep = n.lifecycle === 'deprecated' ? `\n    DEPRECATED${n.pending_removal ? `, removal pending in lane ${n.pending_removal}` : ''}: plan migration` : '';
   const code = codeLine(n, '\n    ');
   const edges = card ? edgeLine(card, n) : '';
-  return `- ${n.id} (${n.kind}) ${c.charge.toFixed(2)} ${c.why}\n    ${n.summary || n.title}${n.on_fire ? `\n    now: ${n.on_fire}` : ''}${code}${edges}${flight}${dep}`;
+  return `- ${n.id} (${n.kind}) ${c.charge.toFixed(2)} ${c.why}\n    ${n.summary || n.title}${n.on_fire ? `\n    now: ${n.on_fire}` : ''}${code}${at(c)}${edges}${flight}${dep}`;
 }
 
 // One line: what it is and where its code starts.
@@ -230,7 +248,7 @@ function fmtShort(c) {
 export function formatIgnition(res, { header = true } = {}) {
   if (!res.fired.length && !res.still.length) return '';
   const out = [];
-  if (header) out.push(`[brain] Neurons fired (signal: ${res.signal}). Look here before searching the codebase; deep dive with \`node brain/neurolane.mjs read <id> --tier digest|full\` or \`pack <id>\`. To change code, extend the files under \`code:\` and follow their layout and naming; create a new file only when none of them is a natural home.`);
+  if (header) out.push(`[brain] Neurons fired (signal: ${res.signal}). Look here before searching the codebase; a question gets a one-call answer with file:line from \`node brain/neurolane.mjs ask "..."\`; deep dive with \`read <id> --tier digest|full\` or \`pack <id>\`. To change code, extend the files under \`code:\` and follow their layout and naming; create a new file only when none of them is a natural home.`);
   for (const f of res.fired) out.push(f.text);
   if (res.still.length) out.push(`Still active from earlier turns: ${res.still.join(', ')}`);
   return out.join('\n');

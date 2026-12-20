@@ -241,6 +241,9 @@ export function diffPatches(dir) {
 export function applyPatches(dir, patches) {
   let ok = true;
   for (const [r, p] of Object.entries(patches)) {
+    // --3way works through the index: stage this workspace's own changes first, or every file
+    // both sessions touched reads "does not match index" and the merge fails without trying.
+    git(path.join(dir, r), ['add', '-A', '--', '.', ':(exclude)brain', ':(exclude).claude', ':(exclude)CLAUDE.md']);
     const res = spawnSync('git', ['apply', '--3way', '--whitespace=nowarn', '-'], { cwd: path.join(dir, r), input: p, encoding: 'utf8' });
     if (res.status !== 0) ok = false;
   }

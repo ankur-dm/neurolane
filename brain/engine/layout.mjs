@@ -12,6 +12,7 @@ const TEST_RE = /(^|\/)(__tests__|tests?|spec|specs)\/|[._-](test|spec)\.[^./]+$
 
 // Checked-out git submodules of the repo, as paths from its root.
 export function submodulePaths(brain) {
+  if (!fs.existsSync(path.join(brain.root, '.gitmodules'))) return []; // no submodules: skip a git call
   return (brain.git(['config', '-f', '.gitmodules', '--get-regexp', '^submodule\\..*\\.path$']) || '')
     .split('\n').map((l) => l.split(/\s+/).slice(1).join(' '))
     .filter((d) => d && fs.existsSync(path.join(brain.root, d, '.git')));
@@ -23,23 +24,27 @@ export function submodulePaths(brain) {
 export function repoFiles(brain) {
   const exempt = (f) => f.startsWith('brain/') || /^\.(claude|agents|gemini)\//.test(f) || f.startsWith('.github/skills/');
   const list = (dir) => brain.git(['-C', path.join(brain.root, dir), 'ls-files', '--cached', '--others', '--exclude-standard']);
-  const out = list('');
-  if (out != null) {
-    const subs = submodulePaths(brain);
-    const files = out.split('\n').filter((f) => f && !subs.includes(f));
-    for (const s of subs) files.push(...(list(s) || '').split('\n').filter(Boolean).map((f) => `${s}/${f}`));
-    return [...new Set(files)].filter((f) => !exempt(f));
-  }
-  const files = [];
-  const walk = (dir, rel) => {
-    for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+  // Without git (or when git fails for one submodule): the files on disk, minus build folders.
+  const walk = (dir, rel, files) => {
+    let entries = [];
+    try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return files; }
+    for (const e of entries) {
       if (SKIP_DIRS.has(e.name)) continue;
       const r = rel ? `${rel}/${e.name}` : e.name;
-      if (e.isDirectory()) walk(path.join(dir, e.name), r); else if (e.isFile()) files.push(r);
+      if (e.isDirectory()) walk(path.join(dir, e.name), r, files); else if (e.isFile()) files.push(r);
     }
+    return files;
   };
-  walk(brain.root, '');
-  return files.filter((f) => !exempt(f));
+  const out = list('');
+  if (out == null) return walk(brain.root, '', []).filter((f) => !exempt(f));
+  const subs = submodulePaths(brain);
+  const files = out.split('\n').filter((f) => f && !subs.includes(f));
+  for (const s of subs) {
+    const sub = list(s);
+    if (sub != null) files.push(...sub.split('\n').filter(Boolean).map((f) => `${s}/${f}`));
+    else walk(path.join(brain.root, s), s, files); // never an empty submodule because git failed
+  }
+  return [...new Set(files)].filter((f) => !exempt(f));
 }
 
 const dirOf = (f) => (f.includes('/') ? f.slice(0, f.lastIndexOf('/')) : '.');

@@ -247,6 +247,15 @@ test('patches replay one workspace\'s work in another', () => {
   assert.equal(fs.readFileSync(path.join(y.dir, 'src', 'calc.js'), 'utf8'), 'export const rate = 2;\n');
   assert.ok(fs.existsSync(path.join(y.dir, 'src', 'new.js')));
   assert.deepEqual(changedFiles(x.dir).map((c) => c.path).sort(), ['src/calc.js', 'src/new.js'], 'diffing leaves the source as it was');
+  // Both changed the same file in different places: it merges.
+  const z = prepare({ target, dir: path.join(work, 'z'), version: NONE, neurolaneRepo: ROOT });
+  const w = prepare({ target, dir: path.join(work, 'w'), version: NONE, neurolaneRepo: ROOT });
+  const lines = (a, b) => `export const a = ${a};\n\n// one\n// two\n// three\n// four\n\nexport const b = ${b};\n`;
+  for (const d of [z.dir, w.dir]) { fs.writeFileSync(path.join(d, 'src', 'm.js'), lines(1, 1)); execFileSync('git', ['add', '-A'], { cwd: d }); execFileSync('git', ['-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-qm', 'm'], { cwd: d }); }
+  fs.writeFileSync(path.join(z.dir, 'src', 'm.js'), lines(2, 1));
+  fs.writeFileSync(path.join(w.dir, 'src', 'm.js'), lines(1, 2));
+  assert.equal(applyPatches(z.dir, diffPatches(w.dir)), true, 'edits to different lines of one file merge');
+  assert.equal(fs.readFileSync(path.join(z.dir, 'src', 'm.js'), 'utf8'), lines(2, 2));
   fs.writeFileSync(path.join(y.dir, 'src', 'calc.js'), 'export const rate = 3;\n');
   fs.writeFileSync(path.join(x.dir, 'src', 'calc.js'), 'export const rate = 4;\n');
   assert.equal(applyPatches(y.dir, diffPatches(x.dir)), false, 'a textual conflict');
@@ -302,7 +311,7 @@ test('a guard the setup hides comes back for the checks from the target', async 
 
 test('notes shown as one line count as fired, with their code', async () => {
   const { parseFired } = await import('./score.mjs');
-  assert.deepEqual(parseFired('- be.a (impl-be) 1.00 matched "x"\n    A\n    code: src/a/**\n- be.b (impl-be): Does b. [src/b.js, src/c/**]\n- concept.r (concept): A rule.'), { ids: ['be.a', 'be.b', 'concept.r'], code: ['src/a/**', 'src/b.js', 'src/c/**'] });
+  assert.deepEqual(parseFired('- be.a (impl-be) 1.00 matched "x"\n    A\n    code: src/a/**\n- be.b (impl-be): Does b. [src/b.js, src/c/**]\n- concept.r (concept): A rule.'), { ids: ['be.a', 'be.b', 'concept.r'], code: ['src/a/**', 'src/b.js', 'src/c/**'], at: [] });
 });
 
 test('a workspace holds only the snapshot: no newer branches, tags, remotes or reflog', async () => {
@@ -318,4 +327,13 @@ test('a workspace holds only the snapshot: no newer branches, tags, remotes or r
   assert.doesNotMatch(g(dir, 'log', '--all', '--format=%s'), /later decision/);
   assert.equal(g(dir, 'merge-base', 'HEAD', snap), snap);
   fs.rmSync(work, { recursive: true, force: true });
+});
+
+test('engine tier reads exact at: lines and one ask answer', async () => {
+  const { parseFired, parseAnswer, exactRecall } = await import('./score.mjs');
+  const { at } = parseFired('- impl-be.cli (impl-be) 0.9 matched "x"\n    summary\n    code: brain/engine/**\n    at: brain/engine/hooks.mjs:238 finishRules, brain/engine/ask.mjs:20 askIntent');
+  assert.deepEqual(at, ['brain/engine/hooks.mjs', 'brain/engine/ask.mjs']);
+  const a = parseAnswer('? where  [where]\n1 impl-be.cli (impl-be)  CLI\n  at   brain/engine/hooks.mjs:252 onStop()\n  open brain/engine/hooks.mjs:252-286\n2 x (concept)  X\n  at   a/b.mjs:3 f()');
+  assert.deepEqual(a, { top: 'impl-be.cli', files: ['brain/engine/hooks.mjs', 'a/b.mjs'], lowConfidence: false });
+  assert.equal(exactRecall(a.files, ['a/b.mjs', 'c.mjs']), 0.5);
 });

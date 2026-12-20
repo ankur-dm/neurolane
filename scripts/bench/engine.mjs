@@ -8,7 +8,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { NONE, FLAT, addWorktree, git } from './workspace.mjs';
-import { approxTokens, parseFired, scoreIgnition, fileRecall } from './score.mjs';
+import { approxTokens, parseFired, scoreIgnition, fileRecall, exactRecall, parseAnswer } from './score.mjs';
 
 const unsupported = (r) => r.status !== 0 && /unknown (command|subcommand)|usage:|Unknown/i.test(`${r.stderr}${r.stdout}`);
 
@@ -30,13 +30,30 @@ function promptHook(dir, sc) {
   const r = cli(dir, ['hook', 'prompt', '--brain', path.join(dir, 'brain')], JSON.stringify({ prompt: sc.ask, cwd: dir, hook_event_name: 'UserPromptSubmit' }));
   let context = '';
   try { context = JSON.parse(r.stdout || '{}').hookSpecificOutput?.additionalContext || ''; } catch { context = r.stdout || ''; }
-  const { ids, code } = parseFired(context);
+  const { ids, code, at } = parseFired(context);
   const ign = scoreIgnition(ids, sc.expect?.neurons || []);
   return {
     hookMs: Math.round(r.ms), contextTokens: approxTokens(context), neuronsFired: ids.length, fired: ids,
     precision: ign.precision, recall: ign.recall, f1: ign.f1,
     codeFiles: code.length, fileRecall: fileRecall(code, sc.expect?.files || []),
+    exactFileRecall: sc.expect?.files?.length ? exactRecall(at, sc.expect.files) : null,
     lanePrompt: /No change lane is open/.test(context),
+  };
+}
+
+// One `ask` call for the scenario's ask (v0.7+): is the top neuron right, and does the answer
+// name the right files with exact lines? Null for versions without the command.
+function askProbe(dir, sc) {
+  const r = cli(dir, ['ask', sc.ask]);
+  if (r.status !== 0) return { askNeuronRight: null };
+  const a = parseAnswer(r.stdout);
+  const want = sc.expect?.neurons || [];
+  return {
+    askMs: Math.round(r.ms), askTokens: approxTokens(r.stdout),
+    askNeuronRight: want.length ? want.includes(a.top) : null,
+    askFileRecall: exactRecall(a.files, sc.expect?.files || []),
+    askFirstFileRight: sc.expect?.files?.length ? sc.expect.files.includes(a.files[0]) : null,
+    askLowConfidence: a.lowConfidence,
   };
 }
 
@@ -97,6 +114,8 @@ export function runEngine({ ws, scenarios, target, work }) {
     if (ws.version === FLAT) { rows.push({ version: FLAT, scenario: sc.id, kind: sc.kind, contextTokens: approxTokens(fs.readFileSync(path.join(ws.dir, 'CLAUDE.md'), 'utf8')), neuronsFired: 0 }); continue; }
     reset(ws.dir);
     const row = { version: ws.version, scenario: sc.id, kind: sc.kind, ...promptHook(ws.dir, sc) };
+    reset(ws.dir);
+    Object.assign(row, askProbe(ws.dir, sc));
     reset(ws.dir);
     Object.assign(row, gateAdvice(ws.dir, sc));
     reset(ws.dir);
