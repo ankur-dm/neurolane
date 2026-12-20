@@ -297,12 +297,14 @@ export function indexDir(brain) {
 }
 
 // The repo's code index, rescanning only files that changed. { files: { rel: { size, mtime, syms } } }
-export function loadCodeIndex(brain, { files } = {}) {
+// quick: re-check only the files already indexed (no listing of the repo: git ls-files across
+// submodules costs ~100 ms on a big repo). For the prompt hook; new files join at the next full load.
+export function loadCodeIndex(brain, { files, quick = false } = {}) {
   if (brain._code) return brain._code;
   let cache;
   try { cache = JSON.parse(fs.readFileSync(cacheFile(brain), 'utf8')); } catch { cache = null; }
   if (!cache || cache.format !== FORMAT) cache = { format: FORMAT, files: {} };
-  const list = (files || codeFiles(brain)).filter((f) => CODE_EXT.test(f));
+  const list = (files || (quick && Object.keys(cache.files).length ? Object.keys(cache.files) : codeFiles(brain))).filter((f) => CODE_EXT.test(f));
   const keep = {};
   // Names that left the code, with when this checkout noticed: kept a few hours, so a hook that
   // runs after some other command already rescanned still sees what the last edit removed.

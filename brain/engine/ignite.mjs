@@ -174,7 +174,7 @@ export function ignite(brain, { text = '', files = [], code = '', signal, rememb
       // The first build of a big repo's index takes seconds: never in a prompt's path. It is built
       // in the background, and the lines appear from the next prompt on.
       if (!codeIdx && !hasCodeIndex(brain)) { buildCodeIndexInBackground(brain); return ''; }
-      codeIdx ||= loadCodeIndex(brain);
+      codeIdx ||= loadCodeIndex(brain, { quick: true });
       const hits = codeHits(brain, idx, codeIdx, text, c.id, cfg.code_lines ?? 2);
       if (hits.length) atShown += 1;
       return hits.length ? `\n    at: ${hits.map((s) => `${s.file}:${s.line} ${s.name}`).join(', ')}` : '';
