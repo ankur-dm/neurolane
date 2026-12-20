@@ -8,7 +8,7 @@ import path from 'node:path';
 import { isLive, section, hash, globMatch } from './store.mjs';
 import { loadIndex, tokens, lightStem, pathTo } from './graph.mjs';
 import { matchSeeds, contentScores } from './ignite.mjs';
-import { loadCodeIndex, allSymbols, symbolsNamed, ownersOf, symbolParts, splitWords, indexDir } from './codeindex.mjs';
+import { loadCodeIndex, allSymbols, symbolsNamed, ownersOf, symbolParts, splitWords, indexDir, HASH_V } from './codeindex.mjs';
 
 // Words that say what kind of question it is, not what it is about.
 const STOP = new Set(('a an and any are as at be by can could do does did for from get has have how i if in into is it its me my of on or our should so that the their them then there these this those to us was we were what when where which who why will with would you your '
@@ -30,13 +30,20 @@ export function askIntent(q) {
   return 'how';
 }
 
+const TESTY = (f) => /(^|\/)(test|tests|spec|__tests__|integration_test)\/|[._-](test|spec)\.\w+$|Tests?\.\w+$/.test(f);
+
 // ---------- facts: the notes cut into sentences, each findable on its own ----------
 // An anchor: @name (a function, class, constant or config key), @Class.method, @path/File.ext,
-// @path/File.ext:name, each with an optional #hash stamp; "()" after it is allowed and dropped.
-const ANCHOR = /(^|[\s([])@([A-Za-z_$][\w$]*(?:[./:-][\w$]+)*)(?:\(\))?(?:#([0-9a-f]{6,12}))?/g;
+// @path/File.ext:name, @Class#method (Javadoc style, same as @Class.method), each with an
+// optional stamp: #v2.1a2b3c4d (hash version 2), or a bare #1a2b3c (version 1, before 0.7.0).
+// "()" after the name is allowed and dropped.
+const ANCHOR = /(^|[\s([])@([A-Za-z_$][\w$]*(?:[./:-][\w$]+)*)(#(?!(?:v\d+\.)?[0-9a-f]{6,12}(?![\w$]))[A-Za-z_$][\w$]*)?(?:\(\))?(?:#(?:v(\d+)\.)?([0-9a-f]{6,12})(?![\w$]))?/g;
 export function parseFact(raw) {
   const anchors = [];
-  const text = String(raw).replace(ANCHOR, (m, pre, name, h) => { anchors.push({ name, hash: h || null }); return `${pre}@${name}`; }).trim();
+  const text = String(raw).replace(ANCHOR, (m, pre, name, member, v, h) => {
+    anchors.push({ name: member ? `${name}.${member.slice(1)}` : name, written: name + (member || ''), hash: h || null, v: h ? Number(v || 1) : null });
+    return `${pre}@${name}${member || ''}`;
+  }).trim();
   return { text, anchors };
 }
 const sentences = (s) => String(s || '').split(/(?<!\b(?:e\.g|i\.e|etc|vs|approx))(?<=[.!?])\s+(?=[A-Za-z0-9`(])|(?<=;)\s+/).map((x) => x.trim()).filter((x) => x.length > 12);
@@ -128,7 +135,7 @@ function bm25All(brain, code, q) {
 
 function scoreSymbols(brain, code, q, qText, syms) {
   const aboutTests = /\btests?\b|\bspec\b/i.test(qText);
-  const testy = (f) => /(^|\/)(test|tests|spec|__tests__)\/|[._-](test|spec)\.\w+$|Test\.\w+$/.test(f);
+  const testy = TESTY;
   const raw = syms ? bm25(syms.map((s) => ({ s, ...tf(symbolParts(s)) })), q) : bm25All(brain, code, q);
   // Covering more of the question's words beats repeating one of them.
   return raw.map((r) => ({ ...r, s: r.s * (testy(r.d.s.file) && !aboutTests ? 0.4 : 1) * (r.d.s.nested ? 0.3 : 1) * (r.d.s.kind === 'file' ? 0.7 : 1) * (0.5 + r.hit.size / Math.max(1, q.length)) }));
@@ -141,6 +148,8 @@ function namedSymbols(code, qText) {
     if (!/[A-Z_]/.test(m[0].slice(1)) && !/\(/.test(qText.slice(m.index + m[0].length, m.index + m[0].length + 1))) continue; // plain words aren't identifiers
     out.push(...symbolsNamed(code, m[0]));
   }
+  // Dotted names (config keys like jwt.expiration, Class.method) that the code has exactly.
+  for (const m of qText.matchAll(/[A-Za-z_$][\w$-]*(?:\.[A-Za-z_$][\w$-]*)+/g)) out.push(...symbolsNamed(code, m[0]).filter((s) => !out.includes(s)));
   for (const m of qText.matchAll(/\/[\w{}:/-]+/g)) for (const s of allSymbols(code)) if (s.kind === 'route' && s.name.endsWith(` ${m[0]}`)) out.push(s);
   return out;
 }
@@ -246,6 +255,9 @@ export function ask(brain, question, { limit = 3, idx, code } = {}) {
     }
   }
   for (const sym of named) bump(sym, 3 + ownerRank(sym));
+  // A test (a guard that scans the source, a spec) is rarely the line asked for: it ranks below
+  // the code unless the question is about tests or names it.
+  if (!/\btests?\b|\bspec\b|\bguard\b/i.test(question)) for (const [sym, v] of lineScore) if (TESTY(sym.file) && !named.includes(sym)) lineScore.set(sym, v * 0.5);
   const lines = [...lineScore].sort((a, b) => b[1] - a[1]).map(([sym]) => sym)
     .filter((sym, i, all) => all.findIndex((o) => o.file === sym.file && o.line === sym.line) === i).slice(0, 4);
   // Confident only when the signals agree: the first line belongs to the first neuron, it is
@@ -258,7 +270,7 @@ export function ask(brain, question, { limit = 3, idx, code } = {}) {
   const linked = (a, b) => idx.synapses.some((x) => (x.from === a && x.to === b) || (x.from === b && x.to === a));
   const agrees = first && top[0] && owners.some((o) => top.some((t) => t.n.id === o) || linked(o, top[0].n.id));
   const backed = first && (fromNotes.has(first) || named.includes(first) || (symCover.get(first) || 0) >= 0.5);
-  const margin = !rival || scoreOf(first) >= 1.15 * scoreOf(rival);
+  const margin = !rival || scoreOf(first) >= 1.05 * scoreOf(rival);
   const best = Math.max(0, ...factHits.slice(0, 5).map((h) => cover(h.hit)), first ? symCover.get(first) || 0 : 0, named.length ? 1 : 0);
   const confident = Boolean(named.length && first && named.includes(first)) || Boolean(agrees && backed && margin && best >= 0.5);
   return { question, intent, q, top, lines, confident, coverage: best, why: confident ? '' : !first ? 'no code line matched' : !agrees ? 'the first code line belongs to none of the neurons named here' : !backed ? 'no note names the first code line and it covers few of the words' : !margin ? 'another file scores almost as high' : 'few of the question\'s words matched', idx, code, nodes, rank };
@@ -277,6 +289,9 @@ export function anchorState(brain, code, n, a) {
     const own = pick(cands);
     const where = at || `${own.file}:${own.line}`;
     if (!a.hash) return { ...a, at: where, now: own.hash, state: 'unstamped' };
+    // A stamp from an older hash (before 0.7.0 strings were blanked) can't be compared: neither
+    // ok nor changed until someone checks the fact and refreshes it.
+    if ((a.v || 1) !== HASH_V) return { ...a, at: where, now: own.hash, state: 'unverified' };
     return { ...a, at: where, now: own.hash, state: cands.some((x) => x.hash.startsWith(a.hash)) ? 'ok' : 'changed' };
   };
   const inFile = (file) => allSymbols(code).filter((x) => x.file === file);
@@ -291,7 +306,9 @@ export function anchorState(brain, code, n, a) {
     const file = a.name.slice(0, colon), sym = a.name.slice(colon + 1);
     if (!exists(file)) return { ...a, state: 'gone' };
     const pool = inFile(file), parts = sym.split('.');
-    return verdict(parts.length > 1 ? member(parts[parts.length - 2], parts[parts.length - 1], pool) : pool.filter((x) => x.name === sym));
+    // An exact name first: a config key is dotted itself (app.properties:jwt.expiration).
+    const exact = pool.filter((x) => x.name === sym);
+    return verdict(exact.length || parts.length < 2 ? exact : member(parts[parts.length - 2], parts[parts.length - 1], pool));
   }
   if (/\//.test(a.name) || /\.[a-z]{1,6}$/i.test(a.name) && exists(a.name)) { // a whole file
     if (!exists(a.name)) return { ...a, state: 'gone' };
@@ -303,6 +320,16 @@ export function anchorState(brain, code, n, a) {
   if (exact.length || !a.name.includes('.')) return verdict(exact);
   const parts = a.name.split('.'); // Class.method
   return verdict(member(parts[parts.length - 2], parts[parts.length - 1], symbolsNamed(code, parts[parts.length - 1]).concat(symbolsNamed(code, parts[parts.length - 2]))));
+}
+
+// Facts stamped by an older hash version: they need a look and a refresh, not a warning each edit.
+export function unverifiedFacts(brain, code, nodes = [...brain.loadNodes().values()].filter(isLive)) {
+  const out = [];
+  for (const n of nodes) for (const raw of n.facts || []) {
+    const f = parseFact(raw);
+    if (f.anchors.some((a) => a.hash && (a.v || 1) !== HASH_V)) out.push({ id: n.id, text: f.text });
+  }
+  return out;
 }
 
 export function staleFacts(brain, code, nodes = [...brain.loadNodes().values()].filter(isLive)) {
@@ -320,10 +347,11 @@ export function staleFacts(brain, code, nodes = [...brain.loadNodes().values()].
 export function stampFact(brain, code, n, raw) {
   const f = parseFact(raw);
   const missing = [];
-  let text = String(raw).replace(ANCHOR, (m, pre, name) => {
-    const st = anchorState(brain, code, n, { name, hash: null });
-    if (st.state === 'gone') { missing.push(name); return `${pre}@${name}`; }
-    return `${pre}@${name}#${st.now.slice(0, 8)}`;
+  let text = String(raw).replace(ANCHOR, (m, pre, name, member) => {
+    const written = name + (member || '');
+    const st = anchorState(brain, code, n, { name: member ? `${name}.${member.slice(1)}` : name, hash: null });
+    if (st.state === 'gone') { missing.push(written); return `${pre}@${written}`; }
+    return `${pre}@${written}#v${HASH_V}.${st.now.slice(0, 8)}`;
   }).trim();
   return { text, anchors: f.anchors.map((a) => a.name), missing };
 }
@@ -410,7 +438,8 @@ export function codeHits(brain, idx, code, text, id, k = 2) {
   const q = [...new Set(words(text))];
   if (!q.length) return [];
   const listed = new Set((brain.get(id)?.receptors?.symbols || []).map((x) => String(x).split(':')[0]));
-  const mine = allSymbols(code).filter((s) => ownersOf(idx, s.file).includes(id) || listed.has(s.name));
+  const tests = /\btests?\b|\bspec\b/i.test(text);
+  const mine = allSymbols(code).filter((s) => (ownersOf(idx, s.file).includes(id) || listed.has(s.name)) && (tests || !TESTY(s.file)));
   if (!mine.length) return [];
   return scoreSymbols(brain, code, q, text, mine).filter((r) => r.hit.size >= Math.min(2, q.length)).sort((a, b) => b.s - a.s).slice(0, k).map((r) => r.d.s);
 }

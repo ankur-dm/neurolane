@@ -100,7 +100,8 @@ function relPath(brain, p) {
 
 // Code files changed since a moment, from git: the root repo and its submodules. Sees shell
 // edits (sed, scripts) that never go through the Edit and Write hooks.
-export function changedSince(brain, since) {
+// Deleted files have no time: each is listed once (`seen` holds those already reported).
+export function changedSince(brain, since, seen = null) {
   const subs = submodulePaths(brain);
   const out = [];
   for (const dir of ['', ...subs]) {
@@ -108,7 +109,10 @@ export function changedSince(brain, since) {
     // brain.git trims, so the first entry can have lost a leading space.
     for (const e of (st || '').split('\0').filter(Boolean)) {
       const rel = path.posix.join(dir, e.replace(/^\s?[ MADRCUT?!]{1,2} /, ''));
-      let st1; try { st1 = fs.statSync(path.join(brain.root, rel)); } catch { continue; }
+      let st1; try { st1 = fs.statSync(path.join(brain.root, rel)); } catch {
+        if (seen && /^\s?[ MARCU]?D|^\s?D/.test(e) && !seen.has(rel) && !isExempt(brain, rel)) { seen.add(rel); out.push(rel); }
+        continue;
+      }
       if (st1.isFile() && st1.mtimeMs >= since && !isExempt(brain, rel)) out.push(rel); // a nested repo shows up as a folder
     }
   }
@@ -235,7 +239,9 @@ export function searchWords(input) {
     q = m[1].split(/\s+/).filter((a) => !a.startsWith('-') && !/^[./~]/.test(a)).join(' ');
   }
   // Identifiers stay whole (they match neurons' symbols) and are also split into words (terms).
-  const ids = (q.match(/[A-Za-z_][A-Za-z0-9_]{2,}/g) || []).filter((w) => /[a-z][A-Z]|_/.test(w));
+  // Dotted names (a config key such as jwt.expiration, grepped as jwt\.expiration) stay whole too.
+  const dotted = (q.replace(/\\\./g, '.').match(/[A-Za-z_][\w-]*(?:\.[A-Za-z_][\w-]*)+/g) || []).filter((w) => !/\.(java|kt|dart|m?[jt]sx?|py|go|rb|md|ya?ml|json|properties|xml|gradle|sh)$/i.test(w));
+  const ids = [...dotted, ...(q.match(/[A-Za-z_][A-Za-z0-9_]{2,}/g) || []).filter((w) => /[a-z][A-Z]|_/.test(w))];
   const words = tokens(q.replace(/([a-z])([A-Z])/g, '$1 $2')).filter((w) => w.length > 2 && !SEARCH_NOISE.has(w) && !/^\d+$/.test(w));
   return [...new Set([...ids, ...words])].slice(0, 12).join(' ');
 }
@@ -353,10 +359,12 @@ export async function onPostEdit(brain) {
 // Facts that describe code in these files and no longer match it: said right after the edit, while
 // the agent knows what it changed, so notes stay true without a separate pass.
 export function factNudge(brain, files) {
+  const st = brain.loadState(), since = st.facts_at || lastAsk(brain)?.at || 0;
   // Changed: its code is in a file just edited. Gone: the name left the code in this very edit
   // (a fact about code deleted long ago is check's business, not every later edit's).
   const code = loadCodeIndex(brain);
-  const gone = (b) => b.state === 'gone' && [b.name, b.name.split(/[.:]/).pop(), b.name.split(':')[0]].some((x) => code.removed?.has(x) || files.includes(x));
+  st.facts_at = Date.now() + 1; brain.saveState(st); // after the rescan: what it removed is told now, once
+  const gone = (b) => b.state === 'gone' && [b.name, b.name.split(/[.:]/).pop(), b.name.split(':')[0]].some((x) => Object.hasOwn(code.removed || {}, x) && code.removed[x] >= since || files.includes(x));
   const stale = staleFacts(brain, code).filter((f) => f.bad.some((b) => b.at && files.includes(b.at.replace(/:\d+$/, '')) || gone(b)));
   if (!stale.length) return '';
   const lines = stale.slice(0, 4).map((f) => `- ${f.id}: "${f.text}" (${f.bad.map((b) => `${b.name} ${b.state}`).join(', ')})`);
@@ -375,8 +383,9 @@ export async function onPostBash(brain) {
   const ask = lastAsk(brain);
   if (!ask) return;
   const since = Math.max(ask.at, st.bash_at || 0, st.edit_at || 0);
-  const files = changedSince(brain, since).filter((f) => !f.startsWith('brain/'));
-  st.bash_at = Date.now(); brain.saveState(st);
+  const seen = new Set(st.deleted_seen || []);
+  const files = changedSince(brain, since, seen).filter((f) => !f.startsWith('brain/'));
+  st.bash_at = Date.now(); st.deleted_seen = [...seen].slice(-200); brain.saveState(st);
   if (!files.length) return;
   const lane = laneFor(brain);
   if (lane) { lane.files = [...new Set([...(lane.files || []), ...files])]; brain.saveLane(lane); }

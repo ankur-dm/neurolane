@@ -1051,8 +1051,8 @@ test('ask answers a where-question in one call with the owning neuron and file:l
 test('a fact anchored to code is flagged when that code changes, and refresh re-stamps it', () => {
   const s = sandbox(); seedCode(s);
   const added = s.neurolane('fact', 'be.signup-validator', 'passwords need 12 or more characters @checkPassword');
-  assert.match(added, /@checkPassword#[0-9a-f]{8}/);
-  assert.match(s.read('be.signup-validator'), /facts:\s+(- |\[)"?passwords need 12 or more characters @checkPassword#[0-9a-f]{8}/);
+  assert.match(added, /@checkPassword#v2\.[0-9a-f]{8}/);
+  assert.match(s.read('be.signup-validator'), /facts:\s+(- |\[)"?passwords need 12 or more characters @checkPassword#v2\.[0-9a-f]{8}/);
   assert.doesNotMatch(s.neurolane('ask', 'how long must passwords be'), /code changed since/);
   const f = path.join(s.dir, 'src/server/validators/signup.ts');
   fs.writeFileSync(f, fs.readFileSync(f, 'utf8').replace('>= 12', '>= 8'));
@@ -1101,13 +1101,13 @@ test('facts anchor to a file, a file:method or a Class.method, and a deleted anc
   const s = sandbox(); seedCode(s);
   fs.writeFileSync(path.join(s.dir, 'src/server/validators/Policy.java'), 'public class Policy {\n  public int minLength() {\n    return 12;\n  }\n  public int maxLength() {\n    return 64;\n  }\n}\n');
   const add = (t) => s.neurolane('fact', 'be.signup-validator', t);
-  assert.match(add('signup rules live here @src/server/validators/signup.ts.'), /@src\/server\/validators\/signup\.ts#[0-9a-f]{8}\./);
-  assert.match(add('minimum is 12 @src/server/validators/Policy.java:minLength'), /Policy\.java:minLength#[0-9a-f]{8}/);
-  assert.match(add('maximum is 64 @Policy.maxLength()'), /@Policy\.maxLength#[0-9a-f]{8}/);
+  assert.match(add('signup rules live here @src/server/validators/signup.ts.'), /@src\/server\/validators\/signup\.ts#v2\.[0-9a-f]{8}\./);
+  assert.match(add('minimum is 12 @src/server/validators/Policy.java:minLength'), /Policy\.java:minLength#v2\.[0-9a-f]{8}/);
+  assert.match(add('maximum is 64 @Policy.maxLength()'), /@Policy\.maxLength#v2\.[0-9a-f]{8}/);
   const p = path.join(s.dir, 'src/server/validators/Policy.java');
   fs.writeFileSync(p, fs.readFileSync(p, 'utf8').replace('return 64', 'return 80'));
   const list = s.neurolane('fact', 'be.signup-validator', '--list');
-  assert.match(list, /maximum is 64 @Policy\.maxLength#\w+  STALE: Policy\.maxLength changed/);
+  assert.match(list, /maximum is 64 @Policy\.maxLength#[\w.]+  STALE: Policy\.maxLength changed/);
   assert.doesNotMatch(list, /minimum is 12 [^\n]*STALE/, 'the other method of the class is untouched');
   // delete checkPassword's anchor target: said on the edit that deleted it, not on later edits elsewhere
   add('passwords need 12 @checkPassword');
@@ -1146,4 +1146,68 @@ test('the prompt hook stays fast on a big repo, and builds a cold code index in 
   const out = s.hook('prompt', { ...prompt, session_id: 'q' }).stdout;
   assert.ok(Date.now() - t0 < 3000, `warm prompt took ${Date.now() - t0} ms`);
   assert.match(out, /at: src\/m\d+\/order\d+\.ts:2 orderTotal\d+/);
+});
+
+// ---------- fixes from the second DheeMoney trial ----------
+test('a body hash sees a change inside quotes, and ignores comments, indents and wrapping', async () => {
+  const { scanText } = await import('../engine/codeindex.mjs');
+  const h = (src) => scanText(src, 'a.ts').find((x) => x.name === 'rate').hash;
+  const base = h('export function rate() {\n  return parse("1.02"); // the rate\n}\n');
+  assert.notEqual(h('export function rate() {\n  return parse("1.50"); // the rate\n}\n'), base, 'same length, other text in quotes');
+  assert.equal(h('export function rate() {\n  return parse("1.02"); // another comment\n}\n'), base, 'comment only');
+  assert.equal(h('export function rate() {\n    return parse(\n      "1.02");\n}\n'), base, 'wrapped and re-indented');
+  assert.notEqual(h('export function rate() {\n  return parse("1. 02");\n}\n'), base, 'whitespace inside a string counts');
+});
+
+test('a long parameter list still finds its body; package-private Java constructors; Dart calls are not definitions', async () => {
+  const { scanText } = await import('../engine/codeindex.mjs');
+  const params = Array.from({ length: 20 }, (_, i) => `    required this.p${i},`).join('\n');
+  const dart = scanText(`class Card {\n  const Card({\n${params}\n  }) : super();\n  final int p0;\n}\nclass _AddOption {\n  const _AddOption();\n}\nclass Sheet {\n  Widget build(BuildContext c) {\n    return Column(children: [\n  const _AddOption(),\n    ]);\n  }\n}\n`, 'lib/card.dart');
+  const card = dart.find((x) => x.name === 'Card' && x.kind === 'class');
+  assert.ok(card.end >= 25, `class range ${card.line}-${card.end}`);
+  assert.ok(!dart.some((x) => x.name === '_AddOption' && x.kind !== 'class' && x.line > 30), 'the call inside build is not a definition');
+  assert.ok(dart.some((x) => x.name === 'build' && x.end === 34));
+  const java = scanText('public class OrderService {\n  OrderService(Repo r) {\n    this.r = r;\n  }\n}\n', 'OrderService.java');
+  assert.ok(java.some((x) => x.kind === 'constructor' && x.name === 'OrderService' && x.end === 4));
+});
+
+test('old stamps read as unverified, @Class#method anchors, dotted config keys', () => {
+  const s = sandbox(); seedCode(s);
+  fs.writeFileSync(path.join(s.dir, 'src/server/validators/Policy.java'), 'public class Policy {\n  public int compute() {\n    return 12;\n  }\n}\n');
+  fs.writeFileSync(path.join(s.dir, 'src/server/application.properties'), 'jwt.expiration=86400000\nserver.port=8080\n');
+  const add = (t) => s.neurolane('fact', 'be.signup-validator', t);
+  assert.match(add('twelve is the minimum @Policy#compute'), /@Policy#compute#v2\.[0-9a-f]{8}(\s|$)/, 'member kept whole, stamped once');
+  assert.match(add('tokens last a day @src/server/application.properties:jwt.expiration'), /:jwt\.expiration#v2\.[0-9a-f]{8}/);
+  assert.doesNotMatch(add('x @src/server/application.properties:jwt.expiration'), /Not found/);
+  // A stamp from before 0.7.0 (no version) is neither ok nor stale.
+  const f = path.join(s.dir, 'brain/nodes/be.signup-validator.md');
+  fs.writeFileSync(f, fs.readFileSync(f, 'utf8').replace(/@Policy#compute#v2\.[0-9a-f]{8}/, '@Policy#compute#abcdef12'));
+  const list = s.neurolane('fact', 'be.signup-validator', '--list');
+  assert.match(list, /@Policy#compute#abcdef12  UNVERIFIED/);
+  const check = s.neurolane('check');
+  assert.doesNotMatch(check, /twelve is the minimum[^\n]*may be out of date/);
+  assert.match(check, /1 fact\(s\) were stamped by an older neurolane/);
+  s.neurolane('fact', 'be.signup-validator', '--refresh');
+  assert.doesNotMatch(s.neurolane('fact', 'be.signup-validator', '--list'), /UNVERIFIED|STALE/);
+  // a value change in the properties file makes that key's fact stale
+  fs.writeFileSync(path.join(s.dir, 'src/server/application.properties'), 'jwt.expiration=3600000\nserver.port=8080\n');
+  assert.match(s.neurolane('fact', 'be.signup-validator', '--list'), /tokens last a day[^\n]*STALE/);
+});
+
+test('a file deleted by a shell command tells the facts about it, once', () => {
+  const s = sandbox(); seedCode(s);
+  s.neurolane('fact', 'be.signup-validator', 'passwords need 12 @checkPassword');
+  s.git('add', '-A'); s.git('commit', '-qm', 'init');
+  s.hook('prompt', { prompt: 'drop the signup validator' });
+  s.neurolane('ask', 'where is the password length checked'); // a rescan before the hook must not hide the removal
+  fs.rmSync(path.join(s.dir, 'src/server/validators/signup.ts'));
+  s.neurolane('ask', 'where is the password length checked');
+  assert.match(s.hook('post-bash', {}).stdout, /checkPassword gone/);
+  assert.doesNotMatch(s.hook('post-bash', {}).stdout, /checkPassword gone/, 'said once');
+});
+
+test('pre-search keeps a dotted config key whole', async () => {
+  const { searchWords } = await import('../engine/hooks.mjs');
+  assert.match(searchWords({ tool_input: { pattern: 'jwt\\.expiration' } }), /(^| )jwt\.expiration( |$)/);
+  assert.doesNotMatch(searchWords({ tool_input: { pattern: 'Policy.java' } }), /Policy\.java/);
 });

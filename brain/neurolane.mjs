@@ -9,7 +9,7 @@ import { stringifyYaml } from './engine/yaml.mjs';
 import { buildIndex, loadIndex, overview, expand, pathTo, readNode, links, search, impact, pack } from './engine/graph.mjs';
 import { ignite, formatIgnition } from './engine/ignite.mjs';
 import { ask, formatAnswer, answerJson, staleFacts, stampFact, parseFact, buildCodeIndex } from './engine/ask.mjs';
-import { loadCodeIndex } from './engine/codeindex.mjs';
+import { loadCodeIndex, HASH_V } from './engine/codeindex.mjs';
 import { openLane, currentLane, currentLane as laneOf, markRemoval, mergeLane, syncMain, promoteLane, promoteMerged, dropLane, laneStatus } from './engine/lanes.mjs';
 import { check, rollup } from './engine/maintenance.mjs';
 import { onPrompt, onPreEdit, onPostEdit, onPostBash, onStop, onSession, onPreSearch, onSubagent, gate, setAgent } from './engine/hooks.mjs';
@@ -246,7 +246,8 @@ function factCmd(brain, pos, f) {
   const show = () => facts.length ? facts.map((x, i) => `${i + 1}. ${x}`).join('\n') : `${id} has no facts yet.`;
   if (f.list) {
     const bad = new Map(staleFacts(brain, code, [n]).map((s) => [s.text, s]));
-    return facts.length ? facts.map((x, i) => { const s = bad.get(parseFact(x).text); return `${i + 1}. ${x}${s ? `  STALE: ${s.bad.map((b) => `${b.name} ${b.state}`).join(', ')}` : ''}`; }).join('\n') : `${id} has no facts yet.`;
+    const old = (x) => parseFact(x).anchors.some((a) => a.hash && (a.v || 1) !== HASH_V);
+    return facts.length ? facts.map((x, i) => { const s = bad.get(parseFact(x).text); return `${i + 1}. ${x}${s ? `  STALE: ${s.bad.map((b) => `${b.name} ${b.state}`).join(', ')}` : old(x) ? '  UNVERIFIED: stamped by an older neurolane; check it, then --refresh' : ''}`; }).join('\n') : `${id} has no facts yet.`;
   }
   let msg, note;
   if (f.remove !== undefined) {

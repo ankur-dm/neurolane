@@ -130,7 +130,11 @@ function fromRefs(brain) {
   for (const k of Object.keys(cache)) if (!live.has(k)) delete cache[k];
   try { fs.mkdirSync(brain.stateDir, { recursive: true }); fs.writeFileSync(cacheFile, JSON.stringify(cache)); } catch { /* cache is optional */ }
   // A branch already contained in this checkout is read from the tree (fromTree), not twice.
-  const peers = refs.filter((r) => cache[r.sha] && brain.git(['merge-base', '--is-ancestor', r.sha, 'HEAD']) === null)
+  // One git call for all of them: a merge-base per branch cost ~0.7 s on a repo with many branches.
+  const merged = refs.some((r) => cache[r.sha])
+    ? new Set((brain.git(['for-each-ref', '--merged', 'HEAD', '--format=%(objectname)', 'refs/heads', 'refs/remotes']) || '').split('\n'))
+    : new Set();
+  const peers = refs.filter((r) => cache[r.sha] && !merged.has(r.sha))
     .map((r) => ({ ...cache[r.sha], source: r.source }));
   return { peers, branches: new Set(refs.map((r) => r.branch)) };
 }

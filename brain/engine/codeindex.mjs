@@ -102,6 +102,10 @@ function defAt(line, ext) {
   if (/\.(java|cs|dart|kt|kts|scala|groovy|swift)$/i.test(ext)) {
     for (const [re, kind] of TYPED) { const m = line.match(re); if (m && !KEYWORDS.has(m[1])) return [m[1], kind]; }
   }
+  if (/\.(java|cs)$/i.test(ext)) { // a package-private constructor: OrderService(Repo r) {
+    const m = line.match(/^\s{1,4}(?:@\w+(?:\([^)]*\))?\s+)*([A-Z]\w*)\s*\([^;]*\)\s*(?:throws\s+[\w.,\s]+)?\{\s*$/);
+    if (m) return [m[1], 'constructor'];
+  }
   if (/\.(java|cs|dart|kt|scala|groovy|cpp|cc|c|hpp|h)$/i.test(ext)) {
     const m = line.match(METHOD);
     if (m && !KEYWORDS.has(m[1]) && !/^\s*(return|new|else|throw|await)\b/.test(line) && !/[=]\s*[^=]/.test(line.split('(')[0])) return [m[1], 'method'];
@@ -114,22 +118,31 @@ function defAt(line, ext) {
   return null;
 }
 
-// Lines without comments or blank lines, trimmed: what a body hash is taken over.
+// The code of these lines without comments or whitespace: what a body hash is taken over. String
+// contents are kept (a changed rate inside quotes is a changed behaviour); they are only blanked
+// on a copy, to find where comments start. Whitespace outside strings is dropped, so re-indenting
+// or wrapping a call over two lines leaves the hash alone.
+export const HASH_V = 2; // bump when what the hash covers changes: older stamps read as unverified
 function codeOnly(body) {
   const out = [];
   let block = false;
-  for (let l of body) {
-    if (block) { const e = l.indexOf('*/'); if (e < 0) continue; l = l.slice(e + 2); block = false; }
-    l = stripStrings(l).replace(/\/\*.*?\*\//g, '');
-    const b = l.indexOf('/*');
-    if (b >= 0) { block = true; l = l.slice(0, b); }
-    l = l.replace(/(^|\s)(\/\/|#(?![\w{[(!]|include|define)|--\s).*$/, '').trim();
+  for (const orig of body) {
+    let mask = stripStrings(orig), start = 0;
+    if (block) { const e = mask.indexOf('*/'); if (e < 0) continue; start = e + 2; block = false; }
+    mask = ' '.repeat(start) + mask.slice(start).replace(/\/\*.*?\*\//g, (m) => '\0'.repeat(m.length));
+    let cut = mask.length;
+    const b = mask.indexOf('/*', start);
+    if (b >= 0) { block = true; cut = b; }
+    const lc = mask.slice(0, cut).match(/(^|\s)(\/\/|#(?![\w{[(!]|include|define)|--\s)/);
+    if (lc) cut = Math.min(cut, lc.index + lc[1].length);
+    let l = '';
+    for (let k = start; k < cut; k++) if (mask[k] !== '\0' && !/\s/.test(mask[k])) l += orig[k];
     if (l) out.push(l);
   }
   return out;
 }
 // String contents blanked (quotes kept), so braces and comment markers inside them don't count.
-// The hash keeps their text: only brace counting and comment stripping use this.
+// The hash keeps their text: only brace counting and comment finding use this. Same length as l.
 const STR = /"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|`(?:[^`\\]|\\.)*`/g;
 function stripStrings(l) { return l.replace(STR, (m) => `${m[0]}${'_'.repeat(Math.max(0, m.length - 2))}${m[0]}`); }
 
@@ -138,7 +151,7 @@ function stripStrings(l) { return l.replace(STR, (m) => `${m[0]}${'_'.repeat(Mat
 // Braces inside the parameter list (Dart named parameters, JS destructuring) don't count. 0 when
 // neither shows within the first lines (a declaration, or a language without braces).
 function braceEnd(lines, i) {
-  let paren = 0, brace = 0, opened = false, arrow = false, block = false;
+  let paren = 0, brace = 0, flat = 0, opened = false, arrow = false, block = false;
   for (let j = i; j < lines.length; j++) {
     let l = lines[j];
     if (block) { const e = l.indexOf('*/'); if (e < 0) continue; l = l.slice(e + 2); block = false; }
@@ -158,7 +171,9 @@ function braceEnd(lines, i) {
         k++;
       } else if (c === ';' && paren === 0 && brace <= 0 && !opened) return j + 1;
     }
-    if (!opened && !arrow && j - i > 12) return 0;
+    // A long parameter list (one per line) isn't a sign of a declaration: count lines from where
+    // the brackets close, so a constructor with 20 named parameters still finds its body.
+    if (!opened && !arrow) { if (paren === 0) flat++; if (flat > 12 || j - i > 300) return 0; }
   }
   return opened || arrow ? lines.length : 0;
 }
@@ -230,7 +245,7 @@ export function scanText(text, file) {
     s.end = end;
     const body = lines.slice(s.line - 1, s.end);
     // The hash is of the code alone: a comment edit doesn't make a fact about it stale.
-    s.hash = hash(codeOnly(body).join('\n'));
+    s.hash = hash(codeOnly(body).join(''));
     s.doc = docAbove(lines, s.line - 1);
     const calls = new Set(), words = new Set();
     for (const b of body.slice(1)) {
@@ -240,6 +255,13 @@ export function scanText(text, file) {
     }
     s.calls = [...calls].slice(0, 16);
     s.words = [...words].slice(0, 40);
+  }
+  // Inside a method, a line shaped like a constructor is a call to one (Dart's `const _AddOption(`
+  // in a widget tree), not a definition.
+  const inBody = (s) => found.some((o) => o !== s && (o.kind === 'method' || o.kind === 'function') && !classes.has(o.name) && o.line < s.line && o.end >= s.line);
+  for (let k = found.length - 1; k >= 0; k--) {
+    const s = found[k];
+    if ((s.kind === 'constructor' || s.kind === 'method' && classes.has(s.name)) && inBody(s)) found.splice(k, 1);
   }
   // A helper defined inside another function is rarely what a question is about.
   for (const s of found) {
@@ -278,7 +300,11 @@ export function loadCodeIndex(brain, { files } = {}) {
   if (!cache || cache.format !== FORMAT) cache = { format: FORMAT, files: {} };
   const list = (files || codeFiles(brain)).filter((f) => CODE_EXT.test(f));
   const keep = {};
-  const removed = new Set(); // names that left the code in this rescan: a fact about them just went stale
+  // Names that left the code, with when this checkout noticed: kept a few hours, so a hook that
+  // runs after some other command already rescanned still sees what the last edit removed.
+  const now = Date.now(), removedAt = Object.create(null);
+  for (const [k, t] of Object.entries(cache.removed || {})) if (now - t < 6 * 3600_000) removedAt[k] = t;
+  const removed = { add: (k) => { removedAt[k] = now; } };
   let dirty = false;
   for (const rel of new Set(list)) {
     let st;
@@ -294,12 +320,11 @@ export function loadCodeIndex(brain, { files } = {}) {
   }
   for (const [rel, prev] of Object.entries(cache.files)) if (!keep[rel]) { removed.add(rel); for (const x of prev.syms) removed.add(x.name); }
   if (Object.keys(cache.files).length !== Object.keys(keep).length) dirty = true;
-  const out = { format: FORMAT, gen: dirty || !cache.gen ? hash(`${Date.now()}:${Math.random()}`) : cache.gen, files: keep };
+  const out = { format: FORMAT, gen: dirty || !cache.gen ? hash(`${Date.now()}:${Math.random()}`) : cache.gen, files: keep, removed: removedAt };
   if (!cache.gen) dirty = true;
   if (dirty) {
     try { indexDir(brain); fs.writeFileSync(cacheFile(brain), JSON.stringify(out)); } catch { /* read-only checkout: work from memory */ }
   }
-  Object.defineProperty(out, 'removed', { value: removed, enumerable: false });
   Object.defineProperty(brain, '_code', { value: out, writable: true, configurable: true, enumerable: false });
   return out;
 }
