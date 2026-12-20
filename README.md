@@ -119,6 +119,7 @@ stateDiagram-v2
 | **v0.4.0** | Plugs and sockets (alpha): how services connect, so agents can see several services as one system. |
 | **v0.5.0** | The project's own rules reach the agent while it writes the code, with less bookkeeping; cheaper and faster than a plain agent on long chains, a tie on single tasks. |
 | **v0.5.1** | New-file warnings see code inside git submodules and catch near-copies by name (OtpRateLimitFilter beside RateLimitingFilter). |
+| **v0.6.0** | Agents use the brain on every task without being asked: at session start, in subagents and next to code searches, in Claude Code, Codex, Gemini CLI and Copilot CLI. `doctor` shows the hooks really run. |
 
 See [`CHANGELOG.md`](CHANGELOG.md) for the full list.
 
@@ -268,12 +269,36 @@ flowchart LR
 
 **Measured.** We tested on a real multi-repo app (web, mobile and backend) with the benchmark in `scripts/bench`. In coding tasks that depend on unwritten owner decisions, a plain agent got 0 of 6 right. v0.5.0 got 6 of 6, at 28% less cost than putting every note in one big `CLAUDE.md`. On 14 everyday, bug and multi-step tasks it was 8% cheaper and 19% faster than a plain agent. Most of the gain came on long chains of requests. On a second project it was never tuned for, it showed a connected note for every request, up from 85%, with less text.
 
+### v0.6.0: agents use the brain without being asked
+
+**The problem.** Installing neurolane wrote instructions and a few Claude Code hooks, yet agents often worked as if it wasn't there, until someone said "use the brain". Instructions are advice an agent can skip. Nothing reached it where it decides where to look: when a session starts, when it runs its own code search, and inside the subagents that do most of the exploring. Codex, Gemini and Copilot had no hooks at all. And installed hooks that never ran looked the same as working ones.
+
+**What we built.**
+
+- **A brain map at session start**, and again after the context is compacted, saying to start every task there.
+- **Subagents get it too:** the map plus the neurons the request fired.
+- **Notes next to a code search.** When Grep, Glob, `grep` or `rg` looks for something the brain already covers, its notes and their code files appear beside the search. Only direct matches, never twice for one request.
+- **Hooks for every agent that has them.** Claude Code, OpenAI Codex (new default `codex` target) and Gemini CLI get the same set from one table; Copilot CLI reads the Claude Code hooks.
+- **`doctor`** says, per agent, whether its protocol, skills and hooks are current and when the hooks last ran, and how to fix hooks that never ran (restart, or trust them in Codex's `/hooks`).
+- **Clearer triggers.** The protocol opens with "use it on every task", skill descriptions say when to use each skill, and a new `brain-ask` skill answers questions from the brain first.
+
+```mermaid
+flowchart LR
+    S["Session starts"] --> M["Brain map"]
+    Q["Request"] --> N["Fired notes"]
+    N --> Sub["Subagent: map + notes"]
+    N --> G{"Agent searches code"}
+    G -->|"brain covers it"| C["Notes + code: files beside the search"]
+    G -->|"new ground"| X["Search as usual"]
+    D["doctor"] -.->|"checks"| M
+```
+
 ## Install a release
 
 Pick a version from [Releases](https://github.com/ankur-dm/neurolane/releases) and pin it. From the root of the repo you want to map:
 
 ```sh
-V=v0.5.1
+V=v0.6.0
 curl -fsSL https://github.com/ankur-dm/neurolane/releases/download/$V/neurolane-$V.tar.gz \
   | tar -xz --strip-components=1 neurolane-$V/brain
 node brain/neurolane.mjs init --vision "One or two sentences about the product"
@@ -305,7 +330,7 @@ Skills use the [Agent Skills](https://agentskills.io) `SKILL.md` format. For an 
 Upgrades replace only the CLI, engine, skills and hooks. Your neurons, lanes, synapses and `schema.yaml` stay as they are.
 
 ```sh
-V=v0.5.1
+V=v0.6.0
 rm -rf brain/engine brain/setup brain/git-hooks
 curl -fsSL https://github.com/ankur-dm/neurolane/releases/download/$V/neurolane-$V.tar.gz \
   | tar -xz --strip-components=1 neurolane-$V/brain
