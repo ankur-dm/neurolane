@@ -229,9 +229,9 @@ export function ask(brain, question, { limit = 3, idx, code } = {}) {
   const maxRank = ranked[0][1] || 1;
   const ownerRank = (s) => Math.max(0, ...ownersOf(idx, s.file).map((o) => rank.get(o) || 0), rank.get(listed.get(s.name)) || 0) / maxRank;
   // Code-like names (camelCase, PascalCase, snake_case), anchors, and plain words only where at
-  // most two definitions carry that name ("publish"): a common one ("keys", "regime") would lift
+  // most two files define that name ("publish"): a common one ("keys", "regime") would lift
   // every method of that name.
-  const codeLike = (x) => /[a-z][A-Z]|^[A-Z][a-z]+[A-Z]|[a-z]_[a-z]/.test(x) || symbolsNamed(code, x).length <= 2;
+  const codeLike = (x) => /[a-z][A-Z]|^[A-Z][a-z]+[A-Z]|[a-z]_[a-z]/.test(x) || new Set(symbolsNamed(code, x).map((y) => y.file)).size <= 2;
   const topMentioned = new Set(factHits.slice(0, 6).flatMap((h) => [...(h.d.text.match(/[A-Za-z_$][\w$]{3,}/g) || []).filter(codeLike), ...(h.d.anchors || []).map((a) => a.name.split(/[.:]/).pop())]));
   const lineScore = new Map();
   const bump = (sym, v) => lineScore.set(sym, Math.max(lineScore.get(sym) || 0, v));
@@ -260,16 +260,6 @@ export function ask(brain, question, { limit = 3, idx, code } = {}) {
       }
       bump(target, base);
       fromNotes.add(target);
-    }
-  }
-  // When the question's words aren't the code's ("how old" for ageInYears), the notes that
-  // matched still name their code: the names in the first two neurons' notes are candidates too,
-  // below any line whose own words fit.
-  for (const t of top.slice(0, 2)) {
-    const text = [t.n.summary, t.n.on_fire, ...(t.n.facts || [])].join(' ');
-    for (const raw of new Set(text.match(/[A-Z][a-z]+[A-Z]\w*|[a-z]+[A-Z]\w*/g) || [])) {
-      const own = symbolsNamed(code, raw).filter((x) => ownersOf(idx, x.file).includes(t.n.id) || listed.get(x.name) === t.n.id);
-      if (own.length && own.length <= 2) bump(own[0], 0.5 * ownerRank(own[0]) + 0.2);
     }
   }
   for (const sym of named) bump(sym, 3 + ownerRank(sym));
