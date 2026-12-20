@@ -8,7 +8,7 @@ import path from 'node:path';
 import { isLive, section, hash, globMatch } from './store.mjs';
 import { loadIndex, tokens, lightStem, pathTo } from './graph.mjs';
 import { matchSeeds, contentScores } from './ignite.mjs';
-import { loadCodeIndex, allSymbols, symbolsNamed, ownersOf, symbolParts, splitWords, indexDir, HASH_V } from './codeindex.mjs';
+import { loadCodeIndex, allSymbols, symbolsNamed, ownersOf, filesOwnedBy, symbolParts, splitWords, indexDir, HASH_V } from './codeindex.mjs';
 
 // Words that say what kind of question it is, not what it is about.
 const STOP = new Set(('a an and any are as at be by can could do does did for from get has have how i if in into is it its me my of on or our should so that the their them then there these this those to us was we were what when where which who why will with would you your '
@@ -453,7 +453,8 @@ export function codeHits(brain, idx, code, text, id, k = 2) {
   if (!q.length) return [];
   const listed = new Set((brain.get(id)?.receptors?.symbols || []).map((x) => String(x).split(':')[0]));
   const tests = /\btests?\b|\bspec\b/i.test(text);
-  const mine = allSymbols(code).filter((s) => (ownersOf(idx, s.file).includes(id) || listed.has(s.name)) && (tests || !TESTY(s.file)));
+  const owned = filesOwnedBy(idx, code, id);
+  const mine = allSymbols(code).filter((s) => (owned.has(s.file) || listed.has(s.name)) && (tests || !TESTY(s.file)));
   if (!mine.length) return [];
   return scoreSymbols(brain, code, q, text, mine).filter((r) => r.hit.size >= Math.min(2, q.length)).sort((a, b) => b.s - a.s).slice(0, k).map((r) => r.d.s);
 }

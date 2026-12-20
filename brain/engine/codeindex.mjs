@@ -376,20 +376,43 @@ export function symbolsNamed(code, name) {
   return code._byName.get(name) || [];
 }
 
-// Which live neurons own a file: their path receptors and file refs.
-export function ownersOf(idx, rel) {
+// Which live neurons own a file: their path receptors and file refs. Rules are compiled once,
+// exact paths go in a map, and a glob is tried only on paths that start with its literal prefix:
+// a prompt on a 6,000-file repo used to spend 1.5 s here.
+function ownerRules(idx) {
   if (!idx._owners) {
-    const rules = [];
+    const rules = [], exact = new Map(), byId = new Map();
+    const add = (g, id) => {
+      g = String(g).replace(/\\/g, '/');
+      const cut = g.search(/[*?[{]/);
+      if (cut < 0) (exact.get(g) || exact.set(g, new Set()).get(g)).add(id);
+      const r = { g, id, prefix: cut < 0 ? g : g.slice(0, cut) };
+      rules.push(r);
+      (byId.get(id) || byId.set(id, []).get(id)).push(r);
+    };
     for (const n of Object.values(idx.nodes)) {
       if (['obsolete', 'archived'].includes(n.lifecycle)) continue;
-      for (const p of n.receptors?.paths || []) rules.push([parseWeighted(p, 1).term, n.id]);
-      for (const r of n.refs || []) { const p = String(r).split('#')[0]; if (p && !/^[a-z]+:\/\//i.test(p) && !p.startsWith('eco:')) rules.push([p, n.id]); }
+      for (const p of n.receptors?.paths || []) add(parseWeighted(p, 1).term, n.id);
+      for (const r of n.refs || []) { const p = String(r).split('#')[0]; if (p && !/^[a-z]+:\/\//i.test(p) && !p.startsWith('eco:')) add(p, n.id); }
     }
-    Object.defineProperty(idx, '_owners', { value: { rules, memo: new Map() }, enumerable: false });
+    Object.defineProperty(idx, '_owners', { value: { rules, exact, byId, memo: new Map(), files: new Map() }, enumerable: false });
   }
-  const o = idx._owners;
-  if (!o.memo.has(rel)) o.memo.set(rel, [...new Set(o.rules.filter(([g]) => g === rel || globMatch(g, rel)).map(([, id]) => id))]);
+  return idx._owners;
+}
+const ruleHits = (r, rel) => rel.startsWith(r.prefix) && (r.g === rel || globMatch(r.g, rel));
+export function ownersOf(idx, rel) {
+  const o = ownerRules(idx);
+  if (!o.memo.has(rel)) o.memo.set(rel, [...new Set(o.rules.filter((r) => ruleHits(r, rel)).map((r) => r.id))]);
   return o.memo.get(rel);
+}
+// The indexed files one neuron owns: only its own rules, tried on each file.
+export function filesOwnedBy(idx, code, id) {
+  const o = ownerRules(idx);
+  if (!o.files.has(id)) {
+    const mine = o.byId.get(id) || [];
+    o.files.set(id, new Set(mine.length ? Object.keys(code.files).filter((f) => mine.some((r) => ruleHits(r, f))) : []));
+  }
+  return o.files.get(id);
 }
 
 // The text a symbol is found by: its name (split into words, twice), its file's name, its
