@@ -302,7 +302,7 @@ test('a guard the setup hides comes back for the checks from the target', async 
 
 test('notes shown as one line count as fired, with their code', async () => {
   const { parseFired } = await import('./score.mjs');
-  assert.deepEqual(parseFired('- be.a (impl-be) 1.00 matched "x"\n    A\n    code: src/a/**\n- be.b (impl-be): Does b. [src/b.js, src/c/**]\n- concept.r (concept): A rule.'), { ids: ['be.a', 'be.b', 'concept.r'], code: ['src/a/**', 'src/b.js', 'src/c/**'] });
+  assert.deepEqual(parseFired('- be.a (impl-be) 1.00 matched "x"\n    A\n    code: src/a/**\n- be.b (impl-be): Does b. [src/b.js, src/c/**]\n- concept.r (concept): A rule.'), { ids: ['be.a', 'be.b', 'concept.r'], code: ['src/a/**', 'src/b.js', 'src/c/**'], at: [] });
 });
 
 test('a workspace holds only the snapshot: no newer branches, tags, remotes or reflog', async () => {
@@ -318,4 +318,13 @@ test('a workspace holds only the snapshot: no newer branches, tags, remotes or r
   assert.doesNotMatch(g(dir, 'log', '--all', '--format=%s'), /later decision/);
   assert.equal(g(dir, 'merge-base', 'HEAD', snap), snap);
   fs.rmSync(work, { recursive: true, force: true });
+});
+
+test('engine tier reads exact at: lines and one ask answer', async () => {
+  const { parseFired, parseAnswer, exactRecall } = await import('./score.mjs');
+  const { at } = parseFired('- impl-be.cli (impl-be) 0.9 matched "x"\n    summary\n    code: brain/engine/**\n    at: brain/engine/hooks.mjs:238 finishRules, brain/engine/ask.mjs:20 askIntent');
+  assert.deepEqual(at, ['brain/engine/hooks.mjs', 'brain/engine/ask.mjs']);
+  const a = parseAnswer('? where  [where]\n1 impl-be.cli (impl-be)  CLI\n  at   brain/engine/hooks.mjs:252 onStop()\n  open brain/engine/hooks.mjs:252-286\n2 x (concept)  X\n  at   a/b.mjs:3 f()');
+  assert.deepEqual(a, { top: 'impl-be.cli', files: ['brain/engine/hooks.mjs', 'a/b.mjs'], lowConfidence: false });
+  assert.equal(exactRecall(a.files, ['a/b.mjs', 'c.mjs']), 0.5);
 });

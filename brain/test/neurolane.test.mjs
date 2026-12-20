@@ -986,3 +986,80 @@ test('bugfix asks are recognised by what is asked, not by the adjective "fixed"'
   for (const t of ['Fix the login redirect', 'GH-12: totals are off', 'checkout crashes on empty carts', 'was this fixed in the last release?', 'Find the regression in search']) assert.ok(bug(t), t);
   for (const t of ['Show fixed-price plans first', 'Fixed deposits should list their maturity date', 'use a fixed width font', 'add a prefix to ids']) assert.ok(!bug(t), t);
 });
+
+// ---------- ask, code index, code-anchored facts ----------
+function seedCode(s) {
+  seed(s);
+  fs.mkdirSync(path.join(s.dir, 'src/server/validators'), { recursive: true });
+  fs.writeFileSync(path.join(s.dir, 'src/server/validators/signup.ts'), [
+    '// Signup checks run on the server before an account is created.',
+    'import { isEmail } from "./email";',
+    '',
+    '// Rejects a signup whose email is malformed or whose password is shorter than 12 characters.',
+    'export function validateSignup(input) {',
+    '  if (!isEmail(input.email)) throw new Error("email");',
+    '  return checkPassword(input.password);',
+    '}',
+    '',
+    '// Password length rule shared with password reset.',
+    'export const checkPassword = (pw) => pw.length >= 12;',
+    '',
+  ].join('\n'));
+}
+
+test('the code index finds definitions, their lines, comments and calls in several languages', async () => {
+  const { scanText } = await import('../engine/codeindex.mjs');
+  const ts = scanText('// Adds two.\nexport function add(a, b) {\n  return sum(a, b);\n}\n\nclass Cart {\n  total(items) {\n    return items.length;\n  }\n}\n', 'src/a.ts');
+  const add = ts.find((x) => x.name === 'add');
+  assert.deepEqual([add.line, add.end, add.doc, add.calls], [2, 4, 'Adds two.', ['sum']]);
+  assert.ok(ts.find((x) => x.name === 'Cart' && x.kind === 'class'));
+  assert.ok(ts.find((x) => x.name === 'total' && x.kind === 'method' && x.line === 7));
+  assert.ok(ts.find((x) => x.kind === 'file' && x.name === 'a.ts'));
+  const java = scanText('@RestController\npublic class OrderController {\n  /** Places an order. */\n  @PostMapping("/orders")\n  public ResponseEntity<Order> place(@RequestBody Order o) {\n    return service.place(o);\n  }\n}\n', 'src/OrderController.java');
+  assert.ok(java.find((x) => x.name === 'OrderController' && x.kind === 'class'));
+  const place = java.find((x) => x.name === 'place');
+  assert.equal(place.line, 5); assert.equal(place.doc, 'Places an order.');
+  assert.ok(java.find((x) => x.kind === 'route' && x.name === 'POST /orders'));
+  const py = scanText('def load(path):\n    """Read it."""\n    return open(path)\n\nx = 1\n', 'tools/io.py');
+  assert.deepEqual(py.filter((x) => x.kind !== 'file').map((x) => [x.name, x.line, x.end]), [['load', 1, 3]]);
+  const go = scanText('// Run starts it.\nfunc (s *Server) Run(ctx context.Context) error {\n\treturn nil\n}\n', 'cmd/main.go');
+  assert.equal(go.find((x) => x.name === 'Run').doc, 'Run starts it.');
+});
+
+test('ask answers a where-question in one call with the owning neuron and file:line', () => {
+  const s = sandbox(); seedCode(s);
+  const out = s.neurolane('ask', 'where is the password length rule for signup checked?');
+  assert.match(out, /\[where\]/);
+  assert.match(out, /^1 be\.signup-validator/m);
+  assert.match(out, /at {3}src\/server\/validators\/signup\.ts:11 checkPassword\(\)/);
+  assert.match(out, /open src\/server\/validators\/signup\.ts:\d+-\d+/);
+  const json = JSON.parse(s.neurolane('ask', 'what does validateSignup call', '--json'));
+  assert.equal(json.answers[0].id, 'be.signup-validator');
+  assert.equal(json.answers[0].code[0].name, 'validateSignup');
+  assert.match(s.neurolane('ask', 'what depends on the signup validator'), /\[impact\][\s\S]*link (implements ->|<- about)/);
+  assert.match(s.neurolane('ask', 'zebra quantum teleport'), /No neuron or code matched|low confidence/);
+  // search shares the ranking and names the best code line
+  assert.match(s.neurolane('search', 'password', 'length'), /be\.signup-validator[\s\S]*at src\/server\/validators\/signup\.ts:11 checkPassword/);
+  // the prompt hook's full notes point at the lines too
+  assert.match(s.neurolane('ignite', '--text', 'change the password length rule on signup validation', '--dry'), /at: src\/server\/validators\/signup\.ts:11 checkPassword/);
+});
+
+test('a fact anchored to code is flagged when that code changes, and refresh re-stamps it', () => {
+  const s = sandbox(); seedCode(s);
+  const added = s.neurolane('fact', 'be.signup-validator', 'passwords need 12 or more characters @checkPassword');
+  assert.match(added, /@checkPassword#[0-9a-f]{8}/);
+  assert.match(s.read('be.signup-validator'), /facts:\s+(- |\[)"?passwords need 12 or more characters @checkPassword#[0-9a-f]{8}/);
+  assert.doesNotMatch(s.neurolane('ask', 'how long must passwords be'), /code changed since/);
+  const f = path.join(s.dir, 'src/server/validators/signup.ts');
+  fs.writeFileSync(f, fs.readFileSync(f, 'utf8').replace('>= 12', '>= 8'));
+  assert.match(s.neurolane('ask', 'how long must passwords be'), /fact passwords need 12 or more characters @checkPassword\s+\(code changed since this was written: checkPassword changed at src\/server\/validators\/signup\.ts:11\)/);
+  assert.match(s.neurolane('check'), /be\.signup-validator: fact "passwords need 12 or more characters @?checkPassword" may be out of date/);
+  assert.match(s.neurolane('fact', 'be.signup-validator', '--list'), /STALE: checkPassword changed/);
+  s.neurolane('lane', 'open', '--ask', 'shorter passwords');
+  const r = s.hook('post-edit', { tool_name: 'Edit', tool_input: { file_path: f, new_string: '>= 8' } });
+  assert.match(r.stdout, /Facts about code you just changed no longer match it/);
+  s.neurolane('fact', 'be.signup-validator', '--refresh');
+  assert.doesNotMatch(s.neurolane('ask', 'how long must passwords be'), /code changed since/);
+  assert.match(s.neurolane('fact', 'be.signup-validator', 'renamed thing @nope'), /Not found in the code: nope/);
+  assert.match(s.neurolane('fact', 'be.signup-validator', '--remove', '2'), /Removed fact 2/);
+});

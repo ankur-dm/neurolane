@@ -1,0 +1,216 @@
+// What the code itself says: every function, class, method, route and table in the repo's files,
+// with its line, the comment above it, what it calls and a hash of its body. The neurons say what
+// a part of the system is for; this says where each piece lives and whether it changed since a note
+// about it was written. Cached in brain/.index/code.json (never committed) and rescanned per file
+// when its size or mtime changes, so a lookup after an edit only reads that file again.
+import fs from 'node:fs';
+import path from 'node:path';
+import { hash, globMatch } from './store.mjs';
+import { repoFiles } from './layout.mjs';
+import { parseWeighted, lightStem, tokens } from './graph.mjs';
+
+const FORMAT = 3;
+const MAX_BYTES = 400_000; // generated or minified files say nothing useful and cost a lot to scan
+const CODE_EXT = /\.(m?[jt]sx?|cjs|py|java|kt|kts|scala|groovy|dart|go|rs|rb|php|cs|swift|c|cc|cpp|h|hpp|sql|gradle)$/i;
+
+// Words that look like a call or a definition but never are.
+const KEYWORDS = new Set('if for while switch catch return function typeof new else do try throw await yield super this import export from case delete void sizeof synchronized assert print println elif lambda with match'.split(' '));
+
+// Definition patterns, most specific first. Each returns [name, kind] or null for one line.
+const DEFS = [
+  // JS/TS
+  [/^\s*(?:export\s+)?(?:default\s+)?(?:async\s+)?function\s*\*?\s*([A-Za-z_$][\w$]*)\s*\(/, 'function'],
+  [/^\s*(?:export\s+)?(?:default\s+)?(?:abstract\s+)?class\s+([A-Za-z_$][\w$]*)/, 'class'],
+  [/^\s*(?:export\s+)?(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:async\s+)?(?:function\b|\([^)]*\)\s*=>|[A-Za-z_$][\w$]*\s*=>)/, 'function'],
+  [/^\s*(?:export\s+)?(?:interface|type|enum)\s+([A-Z][\w$]*)/, 'type'],
+  // Python
+  [/^\s*(?:async\s+)?def\s+([A-Za-z_]\w*)\s*\(/, 'function'],
+  [/^\s*class\s+([A-Za-z_]\w*)\s*[(:]/, 'class'],
+  // Go
+  [/^func\s+(?:\([^)]*\)\s*)?([A-Za-z_]\w*)\s*[([]/, 'function'],
+  [/^type\s+([A-Z]\w*)\s+(?:struct|interface)\b/, 'type'],
+  // Rust, Kotlin, Swift
+  [/^\s*(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?fn\s+([A-Za-z_]\w*)/, 'function'],
+  [/^\s*(?:(?:public|private|protected|internal|open|override|suspend|inline|operator|static|final)\s+)*fun\s+(?:<[^>]*>\s*)?(?:[\w.]+\.)?([A-Za-z_]\w*)\s*\(/, 'function'],
+  [/^\s*(?:(?:public|private|internal|open|fileprivate)\s+)*func\s+([A-Za-z_]\w*)/, 'function'],
+  // Java, C#, Kotlin, Dart, Scala classes
+  [/^\s*(?:@\w+(?:\([^)]*\))?\s+)*(?:(?:public|private|protected|internal|abstract|final|sealed|static|open|data|partial)\s+)*(?:class|interface|enum|record|object|struct|mixin|trait)\s+([A-Z]\w*)/, 'class'],
+  // SQL
+  [/^\s*create\s+(?:or\s+replace\s+)?(?:table|view|function|procedure)\s+(?:if\s+not\s+exists\s+)?[`"[]?([\w.]+)/i, 'table'],
+];
+// A method in a C-like language: modifiers or a return type, then name(...), not ending in ";".
+const METHOD = /^\s*(?:@\w+(?:\([^)]*\))?\s+)*(?:(?:public|private|protected|internal|static|final|abstract|override|async|synchronized|virtual|Future<[^>]*>|Stream<[^>]*>|[A-Za-z_][\w.]*(?:<[^()]*>)?(?:\[\])*\??)\s+)+([a-z_]\w*)\s*\([^;]*$/;
+// A JS class method or object method: name(args) {
+const JS_METHOD = /^\s+(?:static\s+)?(?:async\s+)?(?:get\s+|set\s+)?\*?([A-Za-z_$][\w$]*)\s*\([^)]*\)\s*\{\s*$/;
+// Routes: Spring, JAX-RS, Express/Fastify/Koa, Flask/FastAPI, Gin/Echo.
+const ROUTES = [
+  /@(Get|Post|Put|Delete|Patch|Request)Mapping\s*\(\s*(?:value\s*=\s*|path\s*=\s*)?["']([^"']*)["']/,
+  /\b(?:app|router|server|api|r|e|g)\.(get|post|put|delete|patch|all)\s*\(\s*["'`]([^"'`]+)["'`]/i,
+  /@(?:app|router|bp|api)\.(get|post|put|delete|patch|route)\s*\(\s*["']([^"']+)["']/i,
+];
+
+const lineComment = /^\s*(?:\/\/+|#(?!include|define|!)|\*|\/\*\*?|--|"""|''')\s?(.*?)\s*(?:\*\/)?$/;
+
+function docAbove(lines, i) {
+  const out = [];
+  for (let j = i - 1; j >= 0 && out.length < 8; j--) {
+    const l = lines[j];
+    if (/^\s*@\w+/.test(l)) continue; // annotations / decorators sit between the comment and the definition
+    const m = l.match(lineComment);
+    if (!m || !l.trim()) break;
+    if (m[1]) out.unshift(m[1].replace(/^\*\s?/, ''));
+  }
+  return out.join(' ').replace(/\s+/g, ' ').trim().slice(0, 300);
+}
+
+const indentOf = (l) => l.match(/^\s*/)[0].replace(/\t/g, '    ').length;
+const splitWords = (s) => s.replace(/([a-z0-9])([A-Z])/g, '$1 $2').replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2').replace(/[_$-]/g, ' ');
+
+function defAt(line, ext) {
+  for (const [re, kind] of DEFS) { const m = line.match(re); if (m && !KEYWORDS.has(m[1])) return [m[1], kind]; }
+  if (/\.(java|cs|dart|kt|scala|groovy|cpp|cc|c|hpp|h)$/i.test(ext)) {
+    const m = line.match(METHOD);
+    if (m && !KEYWORDS.has(m[1]) && !/^\s*(return|new|else|throw|await)\b/.test(line) && !/[=]\s*[^=]/.test(line.split('(')[0])) return [m[1], 'method'];
+  }
+  if (/\.(m?[jt]sx?|cjs)$/i.test(ext)) { const m = line.match(JS_METHOD); if (m && !KEYWORDS.has(m[1])) return [m[1], 'method']; }
+  for (const re of ROUTES) { const m = line.match(re); if (m) return [`${m[1].toUpperCase().replace(/MAPPING$/, '')} ${m[2] || '/'}`, 'route']; }
+  return null;
+}
+
+// The definitions in one file's text.
+export function scanText(text, file) {
+  const lines = text.split('\n');
+  const found = [];
+  for (let i = 0; i < lines.length; i++) {
+    const l = lines[i];
+    if (l.length > 400 || !l.trim() || lineComment.test(l) && !/^\s*create\s/i.test(l)) continue;
+    const d = defAt(l, file);
+    if (d) found.push({ name: d[0], kind: d[1], line: i + 1, indent: indentOf(l) });
+  }
+  // A definition runs until the code returns to its indent: a closing brace there ends it (C-like
+  // languages), any other line there ends it just before (Python, or top-level code after it).
+  const py = /\.py$/i.test(file);
+  for (let k = 0; k < found.length; k++) {
+    const s = found[k];
+    let end = lines.length;
+    if (/;\s*$/.test(lines[s.line - 1]) && !py) end = s.line;
+    else for (let j = s.line; j < lines.length; j++) {
+      const l = lines[j];
+      if (!l.trim() || indentOf(l) > s.indent || lineComment.test(l) && indentOf(l) >= s.indent) continue;
+      if (!py && /^\s*[}\])]/.test(l)) { end = j + 1; break; }
+      if (/^\s*(else|elif|except|finally|catch)\b/.test(l)) continue;
+      end = j; break;
+    }
+    while (end > s.line && !lines[end - 1].trim()) end--;
+    s.end = Math.min(end, s.line + 400);
+    const body = lines.slice(s.line - 1, s.end);
+    s.hash = hash(body.map((x) => x.trim()).filter(Boolean).join('\n'));
+    s.doc = docAbove(lines, s.line - 1);
+    const calls = new Set(), words = new Set();
+    for (const b of body.slice(1)) {
+      if (lineComment.test(b)) continue;
+      for (const m of b.matchAll(/([A-Za-z_$][\w$]*)\s*\(/g)) if (!KEYWORDS.has(m[1]) && m[1] !== s.name) calls.add(m[1]);
+      for (const m of b.matchAll(/[A-Za-z_$][\w$]{3,}/g)) for (const w of tokens(splitWords(m[0]))) if (w.length > 2) words.add(lightStem(w));
+    }
+    s.calls = [...calls].slice(0, 24);
+    s.words = [...words].slice(0, 60);
+  }
+  // A helper defined inside another function is rarely what a question is about.
+  for (const s of found) {
+    if (found.some((o) => o !== s && o.line < s.line && o.end >= s.line && o.kind !== 'class' && s.kind !== 'method')) s.nested = true;
+  }
+  for (const s of found) delete s.indent;
+  // The file itself, for code outside any definition (scripts, configs, migrations): found by its
+  // name and the comment at its top.
+  const head = [];
+  for (const l of lines.slice(0, 30)) { if (/^#!/.test(l) || !l.trim() && !head.length) continue; const m = l.match(lineComment); if (!m) break; if (m[1]) head.push(m[1]); }
+  const inDefs = new Set();
+  for (const s of found) for (let i = s.line; i <= s.end; i++) inDefs.add(i);
+  const words = new Set();
+  lines.forEach((l, i) => { if (inDefs.has(i + 1) || lineComment.test(l)) return; for (const m of l.matchAll(/[A-Za-z_$][\w$]{3,}/g)) for (const w of tokens(splitWords(m[0]))) if (w.length > 2) words.add(lightStem(w)); });
+  found.unshift({ name: path.basename(file), kind: 'file', line: 1, end: lines.length, hash: hash(text), doc: head.join(' ').replace(/\s+/g, ' ').slice(0, 300), calls: [], words: [...words].slice(0, 60) });
+  return found;
+}
+
+const cacheFile = (brain) => path.join(brain.dir, '.index', 'code.json');
+
+// The repo's code index, rescanning only files that changed. { files: { rel: { size, mtime, syms } } }
+export function loadCodeIndex(brain, { files } = {}) {
+  if (brain._code) return brain._code;
+  let cache;
+  try { cache = JSON.parse(fs.readFileSync(cacheFile(brain), 'utf8')); } catch { cache = null; }
+  if (!cache || cache.format !== FORMAT) cache = { format: FORMAT, files: {} };
+  const list = (files || repoFiles(brain).concat(ownCodeFiles(brain))).filter((f) => CODE_EXT.test(f));
+  const keep = {};
+  let dirty = false;
+  for (const rel of new Set(list)) {
+    let st;
+    try { st = fs.statSync(path.join(brain.root, rel)); } catch { continue; }
+    if (!st.isFile() || st.size > MAX_BYTES) continue;
+    const prev = cache.files[rel];
+    if (prev && prev.size === st.size && prev.mtime === Math.floor(st.mtimeMs)) { keep[rel] = prev; continue; }
+    let syms = [];
+    try { syms = scanText(fs.readFileSync(path.join(brain.root, rel), 'utf8'), rel); } catch { /* unreadable: no symbols */ }
+    keep[rel] = { size: st.size, mtime: Math.floor(st.mtimeMs), syms };
+    dirty = true;
+  }
+  if (Object.keys(cache.files).length !== Object.keys(keep).length) dirty = true;
+  const out = { format: FORMAT, files: keep };
+  if (dirty) {
+    try { fs.mkdirSync(path.dirname(cacheFile(brain)), { recursive: true }); fs.writeFileSync(cacheFile(brain), JSON.stringify(out)); } catch { /* read-only checkout: work from memory */ }
+  }
+  Object.defineProperty(brain, '_code', { value: out, writable: true, configurable: true, enumerable: false });
+  return out;
+}
+
+// repoFiles leaves brain/ out (it is the brain, not the product), but a neuron may own code there:
+// neurolane's own engine does. Those files count when a neuron's paths name them.
+function ownCodeFiles(brain) {
+  const globs = [];
+  for (const n of brain.loadNodes().values()) for (const p of n.receptors?.paths || []) { const g = parseWeighted(p, 1).term; if (g.startsWith('brain/')) globs.push(g); }
+  if (!globs.length) return [];
+  const out = (brain.git(['ls-files', '--cached', '--others', '--exclude-standard', 'brain']) || '').split('\n').filter(Boolean);
+  return out.filter((f) => globs.some((g) => globMatch(g, f)));
+}
+
+// Every symbol as a flat list: { name, kind, file, line, end, doc, calls, words, hash }.
+export function allSymbols(code) {
+  if (code._all) return code._all;
+  const all = [];
+  for (const [file, f] of Object.entries(code.files)) for (const s of f.syms) all.push({ ...s, file });
+  Object.defineProperty(code, '_all', { value: all, enumerable: false });
+  return all;
+}
+
+export function symbolsNamed(code, name) {
+  if (!code._byName) {
+    const m = new Map();
+    for (const s of allSymbols(code)) { if (!m.has(s.name)) m.set(s.name, []); m.get(s.name).push(s); }
+    Object.defineProperty(code, '_byName', { value: m, enumerable: false });
+  }
+  return code._byName.get(name) || [];
+}
+
+// Which live neurons own a file: their path receptors and file refs.
+export function ownersOf(idx, rel) {
+  if (!idx._owners) {
+    const rules = [];
+    for (const n of Object.values(idx.nodes)) {
+      if (['obsolete', 'archived'].includes(n.lifecycle)) continue;
+      for (const p of n.receptors?.paths || []) rules.push([parseWeighted(p, 1).term, n.id]);
+      for (const r of n.refs || []) { const p = String(r).split('#')[0]; if (p && !/^[a-z]+:\/\//i.test(p) && !p.startsWith('eco:')) rules.push([p, n.id]); }
+    }
+    Object.defineProperty(idx, '_owners', { value: { rules, memo: new Map() }, enumerable: false });
+  }
+  const o = idx._owners;
+  if (!o.memo.has(rel)) o.memo.set(rel, [...new Set(o.rules.filter(([g]) => g === rel || globMatch(g, rel)).map(([, id]) => id))]);
+  return o.memo.get(rel);
+}
+
+// The text a symbol is found by: its name (split into words, twice), its file's name, its
+// comment, and the words its body uses.
+export function symbolParts(s) {
+  const base = path.basename(s.file).replace(/\.[^.]+$/, '');
+  return [[splitWords(s.name), 3], [splitWords(base), 1], [s.doc || '', 1], [s.words.join(' '), 0.15]];
+}
+export { splitWords };

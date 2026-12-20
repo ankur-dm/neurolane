@@ -10,6 +10,8 @@ import { loadIndex, codeOf, tokens } from './graph.mjs';
 import { currentLane, openLane } from './lanes.mjs';
 import { newFileAdvice, covers, submodulePaths } from './layout.mjs';
 import { relatedPeers, formatPeers, unseen } from './peers.mjs';
+import { staleFacts } from './ask.mjs';
+import { loadCodeIndex } from './codeindex.mjs';
 
 // Related lanes from other sessions not shown yet. Never lets a peer lookup break a hook.
 function peerNotice(brain, opts) {
@@ -334,7 +336,16 @@ export async function onPostEdit(brain) {
   const res = ignite(brain, { files: src, code: code.filter(Boolean).join('\n'), signal: 'code-change', brief: true });
   const st = brain.loadState(); st.edit_at = Date.now(); brain.saveState(st);
   const peers = peerNotice(brain, { lane, files: src });
-  emit('PostToolUse', [...advice, formatIgnition(res), peers, ...src.map((rel) => safe(() => ecoNudge(brain, rel)))].filter(Boolean).join('\n\n'));
+  emit('PostToolUse', [...advice, formatIgnition(res), peers, ...src.map((rel) => safe(() => ecoNudge(brain, rel))), safe(() => factNudge(brain, src))].filter(Boolean).join('\n\n'));
+}
+
+// Facts that describe code in these files and no longer match it: said right after the edit, while
+// the agent knows what it changed, so notes stay true without a separate pass.
+export function factNudge(brain, files) {
+  const stale = staleFacts(brain, loadCodeIndex(brain)).filter((f) => f.bad.some((b) => b.at && files.includes(b.at.replace(/:\d+$/, '')) || b.state === 'gone'));
+  if (!stale.length) return '';
+  const lines = stale.slice(0, 4).map((f) => `- ${f.id}: "${f.text}" (${f.bad.map((b) => `${b.name} ${b.state}`).join(', ')})`);
+  return `[brain] Facts about code you just changed no longer match it:\n${lines.join('\n')}\nIf a fact still holds, run \`node brain/neurolane.mjs fact <id> --refresh\`; if not, fix it with \`fact <id> --remove N\` and add the new one.`;
 }
 
 // PostToolUse (Bash): a command may have written code (sed, a script, a generator) that the
@@ -356,7 +367,8 @@ export async function onPostBash(brain) {
   if (lane) { lane.files = [...new Set([...(lane.files || []), ...files])]; brain.saveLane(lane); }
   const res = ignite(brain, { files: files.slice(0, 20), code: addedCode(brain, files.slice(0, 20), 100_000), signal: 'code-change', brief: true });
   const fired = formatIgnition(res);
-  if (fired) emit('PostToolUse', `[brain] That command changed ${files.length} file(s): ${files.slice(0, 5).join(', ')}${files.length > 5 ? ', ...' : ''}\n${fired}`);
+  const facts = safe(() => factNudge(brain, files));
+  if (fired || facts) emit('PostToolUse', [fired && `[brain] That command changed ${files.length} file(s): ${files.slice(0, 5).join(', ')}${files.length > 5 ? ', ...' : ''}\n${fired}`, facts].filter(Boolean).join('\n\n'));
 }
 
 // Bookkeeping the agent used to do by hand: a new source file no neuron covers joins the neuron

@@ -8,6 +8,8 @@ import { Brain, UserError, DEFAULT_SCHEMA, today, findBrain } from './engine/sto
 import { stringifyYaml } from './engine/yaml.mjs';
 import { buildIndex, loadIndex, overview, expand, pathTo, readNode, links, search, impact, pack } from './engine/graph.mjs';
 import { ignite, formatIgnition } from './engine/ignite.mjs';
+import { ask, formatAnswer, answerJson, staleFacts, stampFact, parseFact } from './engine/ask.mjs';
+import { loadCodeIndex } from './engine/codeindex.mjs';
 import { openLane, currentLane, currentLane as laneOf, markRemoval, mergeLane, syncMain, promoteLane, promoteMerged, dropLane, laneStatus } from './engine/lanes.mjs';
 import { check, rollup } from './engine/maintenance.mjs';
 import { onPrompt, onPreEdit, onPostEdit, onPostBash, onStop, onSession, onPreSearch, onSubagent, gate, setAgent } from './engine/hooks.mjs';
@@ -27,7 +29,10 @@ Explore (pull)
   read <id> [--tier summary|digest|full]
   path <id>                             breadcrumb from the vision down
   links <id> [--type T]                 synapses with their notes
-  search <words>                        find neurons
+  ask "<question>" [--json] [--limit 3] one call for a question: the owning neuron, the code lines
+                                        (file:line, what they call), the sentences that answer,
+                                        rules and links; flags notes whose code changed since
+  search <words>                        find neurons (same ranking as ask), with their best code line
   impact <id> [--threshold 0.2] [--signal product-change]
   pack <id> [--budget 4000]             minimal context for a job, within a token budget
   layout [--write]                      folders, naming and test placement of this repo;
@@ -42,6 +47,10 @@ Write
       [--symbols X,Y] [--paths "src/**"] [--status S] [--refs r1,r2] [--tags t] [--fires-on s1,s2]
       [--threshold 0.3] [--permanent]   (inside an open lane, new neurons are provisional)
   update <id> --field value ... [--note "changelog line"]
+  fact <id> "<text with @symbol anchors>"   add a fact tied to the code it describes; anchors
+                                        are stamped with the code's hash, so ask and check flag
+                                        the fact when that code changes
+  fact <id> --list | --refresh [N] | --remove N
   link <from> <to> --type T [--weight 0.8] [--note "..."] [--direction both|forward] [--conducts a,b]
   unlink <from> <to> --type T
 
@@ -222,6 +231,47 @@ function updateNode(brain, id, f) {
     brain.saveLane(lane);
   }
   return `Updated ${id} to v${n.version} (${changed.join(', ')}).`;
+}
+
+// Facts tied to code: "<text> @symbol" lines on a neuron, each anchor stamped with that code's
+// hash so ask and check can tell when the code changed after the fact was written.
+function factCmd(brain, pos, f) {
+  const [id, ...rest] = pos;
+  if (!id) throw new UserError('Usage: neurolane fact <id> "<text with @symbol anchors>" | --list | --refresh [N] | --remove N');
+  const n = brain.require(id);
+  const facts = [...(n.facts || [])];
+  const code = loadCodeIndex(brain);
+  const show = () => facts.length ? facts.map((x, i) => `${i + 1}. ${x}`).join('\n') : `${id} has no facts yet.`;
+  if (f.list) {
+    const bad = new Map(staleFacts(brain, code, [n]).map((s) => [s.text, s]));
+    return facts.length ? facts.map((x, i) => { const s = bad.get(parseFact(x).text); return `${i + 1}. ${x}${s ? `  STALE: ${s.bad.map((b) => `${b.name} ${b.state}`).join(', ')}` : ''}`; }).join('\n') : `${id} has no facts yet.`;
+  }
+  let msg, note;
+  if (f.remove !== undefined) {
+    const i = Number(f.remove) - 1;
+    if (!(i >= 0 && i < facts.length)) throw new UserError(`No fact ${f.remove} on ${id}.\n${show()}`);
+    const [gone] = facts.splice(i, 1);
+    msg = `Removed fact ${i + 1} from ${id}: ${gone}`; note = 'removed a fact';
+  } else if (f.refresh !== undefined) {
+    const which = f.refresh === true ? facts.map((_, i) => i) : [Number(f.refresh) - 1];
+    const missing = [];
+    for (const i of which) { if (!facts[i]) continue; const st = stampFact(brain, code, n, facts[i]); facts[i] = st.text; missing.push(...st.missing); }
+    msg = `Re-stamped ${which.length} fact(s) on ${id} against the code as it is now.${missing.length ? ` Not found in the code: ${[...new Set(missing)].join(', ')}.` : ''}`; note = 'facts re-checked against the code';
+  } else {
+    const text = (f.text && f.text !== true ? f.text : rest.join(' ')).trim();
+    if (!text) throw new UserError('Give the fact text, e.g. neurolane fact <id> "stop hook lists only unseen rules @onStop"');
+    const st = stampFact(brain, code, n, text);
+    facts.push(st.text);
+    msg = `Added fact ${facts.length} to ${id}: ${st.text}${st.anchors.length ? '' : '\n  (no @anchors: it will never be flagged as stale. Name the function, class or file it describes with @name.)'}${st.missing.length ? `\n  Not found in the code: ${st.missing.join(', ')}` : ''}`; note = 'added a fact';
+  }
+  n.facts = facts.length ? facts : undefined;
+  n.version = (n.version || 1) + 1;
+  n.updated = today();
+  n.changelog = [...(n.changelog || []), `${today()} v${n.version}: ${f.note && f.note !== true ? f.note : note}`];
+  brain.saveNode(n);
+  const lane = currentLane(brain);
+  if (lane && !(lane.nodes || []).includes(id) && !(lane.updates || []).includes(id)) { lane.updates = [...(lane.updates || []), id]; brain.saveLane(lane); }
+  return msg;
 }
 
 function link(brain, from, to, f) {
@@ -424,9 +474,20 @@ async function main() {
     case 'path': return console.log(pathTo(idx(), pos[0]).map((n, i) => `${'  '.repeat(i)}- ${n.id}: ${n.summary || n.title}`).join('\n'));
     case 'links': return console.log(links(brain, idx(), pos[0], { type: flags.type }));
     case 'search': {
-      const r = search(idx(), pos.join(' '), { all });
-      return console.log(r.length ? r.map((n) => `- ${n.id} (${n.kind}, ${n.lifecycle}): ${n.summary || n.title}`).join('\n') : 'No matches.');
+      if (all) {
+        const r = search(idx(), pos.join(' '), { all });
+        return console.log(r.length ? r.map((n) => `- ${n.id} (${n.kind}, ${n.lifecycle}): ${n.summary || n.title}`).join('\n') : 'No matches.');
+      }
+      const res = ask(brain, pos.join(' '), { limit: num(flags.limit, 8) });
+      return console.log(res.top.length ? res.top.map((t) => `- ${t.n.id} (${t.n.kind}, ${t.n.lifecycle}): ${t.n.summary || t.n.title}${t.syms[0] ? `\n    at ${t.syms[0].s.file}:${t.syms[0].s.line} ${t.syms[0].s.name}` : ''}`).join('\n') : 'No matches.');
     }
+    case 'ask': {
+      const q = flags.text && flags.text !== true ? flags.text : pos.join(' ');
+      if (!q.trim()) throw new UserError('Usage: neurolane ask "<question>" [--json] [--limit 3]');
+      const res = ask(brain, q, { limit: num(flags.limit, 3) });
+      return console.log(flags.json ? JSON.stringify(answerJson(res), null, 1) : formatAnswer(brain, res));
+    }
+    case 'fact': return console.log(factCmd(brain, pos, flags));
     case 'impact': return console.log(impact(brain, idx(), pos[0], { threshold: num(flags.threshold, 0.2), signal: flags.signal }));
     case 'pack': return console.log(pack(brain, idx(), pos[0], { budget: num(flags.budget, 4000) }));
     case 'ignite': {

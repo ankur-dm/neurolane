@@ -225,7 +225,7 @@ function normalizeNode(data, body, archived) {
 }
 
 const ORDER = ['id', 'kind', 'title', 'parent', 'lifecycle', 'status', 'lane', 'provisional', 'pending_removal', 'version',
-  'created', 'updated', 'summary', 'on_fire', 'receptors', 'fires_on', 'pin_on', 'must_change', 'threshold', 'facets', 'refs', 'tags', 'owner',
+  'created', 'updated', 'summary', 'on_fire', 'facts', 'receptors', 'fires_on', 'pin_on', 'must_change', 'threshold', 'facets', 'refs', 'tags', 'owner',
   'metrics', 'superseded_by', 'replaces', 'deprecation_reason', 'children_hash', 'changelog'];
 function orderNode(d) {
   const out = {};

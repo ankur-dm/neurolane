@@ -224,7 +224,7 @@ export function scoreChanges(changed, tracked, expect = {}) {
 // --- ignition (engine tier) ------------------------------------------------------
 // Neuron ids and code: entries from a [brain] context block.
 export function parseFired(context) {
-  const ids = [], code = [];
+  const ids = [], code = [], at = [];
   for (const line of String(context).split('\n')) {
     // In full: "- id (kind) 0.90 why", its code on a later line. In one line: "- id (kind): summary [paths]".
     const m = line.match(/^- ([\w.-]+) \(([\w-]+)\)(?: [\d.]+|:)/);
@@ -233,8 +233,11 @@ export function parseFired(context) {
     if (short) code.push(...short[1].split(/,\s*/));
     const c = line.match(/^\s+code: (.+)$/);
     if (c) for (const p of c[1].split(/,\s*/)) if (!/^\+\d+ more$/.test(p.trim())) code.push(p.trim());
+    // Exact lines (v0.7+): "    at: file:line name, file:line name".
+    const a = line.match(/^\s+at: (.+)$/);
+    if (a) for (const p of a[1].split(/,\s*/)) { const f = p.match(/^(\S+?):\d+/); if (f) at.push(f[1]); }
   }
-  return { ids, code };
+  return { ids, code, at };
 }
 
 export function scoreIgnition(fired, expected = []) {
@@ -243,6 +246,20 @@ export function scoreIgnition(fired, expected = []) {
   const precision = fired.length ? hit / fired.length : 0;
   const recall = expected.filter((id) => fired.includes(id)).length / expected.length;
   return { precision, recall, f1: f1(precision, recall) };
+}
+
+// Share of expected files named exactly (a file, not a folder glob) in a list of paths.
+export function exactRecall(files, expectedFiles = []) {
+  if (!expectedFiles.length) return null;
+  return expectedFiles.filter((f) => files.includes(f)).length / expectedFiles.length;
+}
+
+// What one `ask` call answers (v0.7+): the top neuron and the files of its at/open lines.
+export function parseAnswer(out) {
+  const top = (String(out).match(/^1 ([\w.-]+) \(/m) || [])[1] || null;
+  const files = [];
+  for (const m of String(out).matchAll(/^\s*(?:at|open)\s+(\S+?):\d+/gm)) if (!files.includes(m[1])) files.push(m[1]);
+  return { top, files, lowConfidence: /low confidence|No neuron or code matched/.test(out) };
 }
 
 // Share of expected files that the injected code: entries point at.

@@ -5,6 +5,8 @@ import { isLive, today } from './store.mjs';
 import { buildIndex, childrenHash } from './graph.mjs';
 import { uncoveredNewFiles } from './layout.mjs';
 import { reviewNeeded, formatReview } from './ecosystem.mjs';
+import { staleFacts } from './ask.mjs';
+import { loadCodeIndex } from './codeindex.mjs';
 
 const words = (s) => String(s || '').trim().split(/\s+/).filter(Boolean).length;
 const daysSince = (d) => (Date.now() - Date.parse(d)) / 864e5;
@@ -63,6 +65,10 @@ export function check(brain) {
   }
   const mine = [...lanes.values()].find((l) => l.status === 'open' && l.branch === brain.branch());
   try { const r = formatReview(reviewNeeded(brain, mine)); if (r) warnings.push(r); } catch { /* the ecosystem is optional */ }
+  // Facts tied to code (@symbol anchors) whose code changed or went away since they were stamped.
+  try {
+    for (const f of staleFacts(brain, loadCodeIndex(brain))) warnings.push(`${f.id}: fact "${f.text}" may be out of date (${f.bad.map((b) => `${b.name} ${b.state}${b.at ? ` at ${b.at}` : ''}`).join(', ')}): check it, then fact ${f.id} --refresh or edit it`);
+  } catch { /* the code index is a help, never a blocker */ }
   const stale = staleSummaries(brain, idx);
   for (const s of stale) warnings.push(`${s}: summary is stale (children changed); run /brain-rollup`);
   return { errors, warnings, candidates, stale };
