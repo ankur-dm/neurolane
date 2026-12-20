@@ -20,7 +20,7 @@ Every change also goes through the brain first, in a **change lane** tied to the
   - [v0.4.0: plugs and sockets between services (alpha)](#v040-plugs-and-sockets-between-services-alpha)
   - [v0.5.0: the right rules at the right moment, at less cost](#v050-the-right-rules-at-the-right-moment-at-less-cost)
   - [v0.6.0: agents use the brain without being asked](#v060-agents-use-the-brain-without-being-asked)
-  - [Next: one call answers, tied to the code](#next-one-call-answers-tied-to-the-code)
+  - [v0.7.0: one call answers, tied to the code](#v070-one-call-answers-tied-to-the-code)
 - [Install a release](#install-a-release)
 - [Using it](#using-it)
 - [Docs](#docs)
@@ -122,6 +122,7 @@ stateDiagram-v2
 | **v0.5.0** | The project's own rules reach the agent while it writes the code, with less bookkeeping; cheaper and faster than a plain agent on long chains, a tie on single tasks. |
 | **v0.5.1** | New-file warnings see code inside git submodules and catch near-copies by name (OtpRateLimitFilter beside RateLimitingFilter). |
 | **v0.6.0** | Agents use the brain on every task without being asked: at session start, in subagents and next to code searches, in Claude Code, Codex, Gemini CLI and Copilot CLI. `doctor` shows the hooks really run. |
+| **v0.7.0** | One `ask` call answers a question with the exact code lines and the notes that explain them; facts tied to code are flagged when that code changes. |
 
 See [`CHANGELOG.md`](CHANGELOG.md) for the full list.
 
@@ -295,7 +296,7 @@ flowchart LR
     D["doctor"] -.->|"checks"| M
 ```
 
-### Next: one call answers, tied to the code
+### v0.7.0: one call answers, tied to the code
 
 **The problem.** The brain told agents which part of the system a question was about, but stopped one step short of the answer: a note named a folder like `src/orders/**`, and the agent still had to grep and read to find the function and check what it really does. `search` used a weaker ranking than the hooks and often put the wrong neuron first. And a note could quietly go out of date when the code changed, with nothing to say so.
 
@@ -326,7 +327,7 @@ flowchart LR
 Pick a version from [Releases](https://github.com/ankur-dm/neurolane/releases) and pin it. From the root of the repo you want to map:
 
 ```sh
-V=v0.6.0
+V=v0.7.0
 curl -fsSL https://github.com/ankur-dm/neurolane/releases/download/$V/neurolane-$V.tar.gz \
   | tar -xz --strip-components=1 neurolane-$V/brain
 node brain/neurolane.mjs init --vision "One or two sentences about the product"
@@ -358,7 +359,7 @@ Skills use the [Agent Skills](https://agentskills.io) `SKILL.md` format. For an 
 Upgrades replace only the CLI, engine, skills and hooks. Your neurons, lanes, synapses and `schema.yaml` stay as they are.
 
 ```sh
-V=v0.6.0
+V=v0.7.0
 rm -rf brain/engine brain/setup brain/git-hooks
 curl -fsSL https://github.com/ankur-dm/neurolane/releases/download/$V/neurolane-$V.tar.gz \
   | tar -xz --strip-components=1 neurolane-$V/brain

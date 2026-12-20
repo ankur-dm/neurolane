@@ -3,8 +3,7 @@ id: impl-be.ask
 kind: impl-be
 title: "Ask: one-call answers from notes and code"
 parent: vision
-lifecycle: provisional
-lane: claude-project-thread-y23b4w
+lifecycle: active
 version: 17
 created: 2026-12-20
 updated: 2026-12-20
@@ -61,6 +60,7 @@ changelog:
   - "2026-12-20 v15: facts re-checked against the code"
   - "2026-12-20 v16: facts re-checked against the code"
   - "2026-12-20 v17: facts re-checked against the code"
+  - 2026-12-20 promoted from lane claude-project-thread-y23b4w
 ---
 
 ## Digest
