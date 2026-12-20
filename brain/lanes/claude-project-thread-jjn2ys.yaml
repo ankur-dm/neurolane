@@ -1,6 +1,6 @@
 name: claude-project-thread-jjn2ys
 branch: claude/project-thread-jjn2ys
-status: open
+status: promoted
 opened: 2026-12-19
 ask: "Make agents use neurolane on every task without being asked: session-start, pre-search and subagent hooks; hooks for Codex, Gemini and Copilot; stronger protocol and skill triggers; doctor"
 validation:
@@ -37,3 +37,5 @@ links: []
 removals: []
 files: []
 updates: [concept.any-agent, impl-be.skills, impl-be.cli]
+merged: 2026-12-20
+promoted: 2026-12-20

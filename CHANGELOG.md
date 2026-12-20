@@ -4,6 +4,8 @@ All notable changes to neurolane are recorded here. The format follows [Keep a C
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-20
+
 ### Added
 
 - Agents use the brain without being asked. A `SessionStart` hook (`hook session`) gives every session a short brain map and says to start every task there, also after a compaction. A `SubagentStart` hook (`hook subagent`) gives subagents, which never see the prompt hook, the map and the neurons the request fired. A search hook (`hook pre-search`, on Grep and Glob, and on `grep`/`rg`/`find` in the shell) puts the brain's notes next to a code search they already answer, only for neurons the searched words match and never twice for one request. When nothing fires for a request, the prompt hook says to `search` the brain before the code.
@@ -117,7 +119,8 @@ First tagged release.
 - `version` (also `--version`) prints the installed release.
 - Versioned releases: `scripts/release/bump.mjs` and `scripts/release/build.mjs`, and a GitHub Actions workflow that publishes `.tar.gz` and `.zip` archives with `SHA256SUMS` as soon as a new version lands on main (or a `vX.Y.Z` tag is pushed).
 
-[Unreleased]: https://github.com/ankur-dm/neurolane/compare/v0.5.1...HEAD
+[Unreleased]: https://github.com/ankur-dm/neurolane/compare/v0.6.0...HEAD
+[0.6.0]: https://github.com/ankur-dm/neurolane/compare/v0.5.1...v0.6.0
 [0.5.1]: https://github.com/ankur-dm/neurolane/compare/v0.5.0...v0.5.1
 [0.5.0]: https://github.com/ankur-dm/neurolane/compare/v0.4.1...v0.5.0
 [0.4.1]: https://github.com/ankur-dm/neurolane/compare/v0.4.0...v0.4.1
