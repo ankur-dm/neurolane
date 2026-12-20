@@ -1222,3 +1222,10 @@ test('in Python, moving a line in or out of a block changes the hash; a bare fil
   fs.writeFileSync(path.join(s.dir, 'src/server/application.properties'), 'jwt.expiration=86400000\n');
   assert.doesNotMatch(s.neurolane('fact', 'be.signup-validator', 'tokens last a day @application.properties:jwt.expiration'), /Not found/);
 });
+
+test('a long comment keeps its first sentence; AI and 80C stay words', async () => {
+  const { scanText, splitWords } = await import('../engine/codeindex.mjs');
+  const doc = scanText(`/**\n * How many months of fees the runway keeps safe.\n${Array.from({ length: 12 }, (_, i) => ` * detail ${i}.`).join('\n')}\n */\npublic class FeeRunwaySizer {\n}\n`, 'F.java').find((x) => x.name === 'FeeRunwaySizer').doc;
+  assert.match(doc, /^How many months of fees/);
+  assert.equal(splitWords('section80C AIModel Http2Client').toLowerCase().split(/\s+/).join(' '), 'section 80c ai model http 2 client');
+});

@@ -12,9 +12,13 @@ import { loadCodeIndex, allSymbols, symbolsNamed, ownersOf, symbolParts, splitWo
 
 // Words that say what kind of question it is, not what it is about.
 const STOP = new Set(('a an and any are as at be by can could do does did for from get has have how i if in into is it its me my of on or our should so that the their them then there these this those to us was we were what when where which who why will with would you your '
-  + 'implement implemented implementation defined define handle handled handles happen happens work works working logic code file files function method live lives located find show tell explain please exactly').split(' ').map(lightStem));
+  + 'implement implemented implementation defined define handle handled handles happen happens work works working logic code file files function method live lives located find show tell explain please exactly '
+  // Filler that matches everywhere and says nothing about the code (plain English, any project).
+  + 'may might same not out many much between someone something anyone anything again also other others more some such very just ever still really '
+  + 'no up go he she they ok vs am be been being um').split(' ').map(lightStem));
 
-const words = (s) => tokens(splitWords(String(s))).map(lightStem).filter((w) => w.length > 2 && !STOP.has(w) && !/^\d+$/.test(w));
+// Two-letter words count (AI, UI, PR) unless they are filler; "80C" stays one word (see splitWords).
+const words = (s) => tokens(splitWords(String(s))).map(lightStem).filter((w) => w.length > 1 && !STOP.has(w) && !/^\d+$/.test(w));
 
 // What shape of answer the question wants.
 export function askIntent(q) {
@@ -224,7 +228,11 @@ export function ask(brain, question, { limit = 3, idx, code } = {}) {
   // its owner fits, and whether a matching sentence of the notes names it.
   const maxRank = ranked[0][1] || 1;
   const ownerRank = (s) => Math.max(0, ...ownersOf(idx, s.file).map((o) => rank.get(o) || 0), rank.get(listed.get(s.name)) || 0) / maxRank;
-  const topMentioned = new Set(factHits.slice(0, 6).flatMap((h) => h.d.text.match(/[A-Za-z_$][\w$]{3,}/g) || []));
+  // Code-like names (camelCase, PascalCase, snake_case), anchors, and plain words only where at
+  // most two definitions carry that name ("publish"): a common one ("keys", "regime") would lift
+  // every method of that name.
+  const codeLike = (x) => /[a-z][A-Z]|^[A-Z][a-z]+[A-Z]|[a-z]_[a-z]/.test(x) || symbolsNamed(code, x).length <= 2;
+  const topMentioned = new Set(factHits.slice(0, 6).flatMap((h) => [...(h.d.text.match(/[A-Za-z_$][\w$]{3,}/g) || []).filter(codeLike), ...(h.d.anchors || []).map((a) => a.name.split(/[.:]/).pop())]));
   const lineScore = new Map();
   const bump = (sym, v) => lineScore.set(sym, Math.max(lineScore.get(sym) || 0, v));
   for (const h of symHits.slice(0, 80)) bump(h.d.s, ns(h) + 0.6 * ownerRank(h.d.s) + (topMentioned.has(h.d.s.name) ? 0.4 : 0));
@@ -252,6 +260,16 @@ export function ask(brain, question, { limit = 3, idx, code } = {}) {
       }
       bump(target, base);
       fromNotes.add(target);
+    }
+  }
+  // When the question's words aren't the code's ("how old" for ageInYears), the notes that
+  // matched still name their code: the names in the first two neurons' notes are candidates too,
+  // below any line whose own words fit.
+  for (const t of top.slice(0, 2)) {
+    const text = [t.n.summary, t.n.on_fire, ...(t.n.facts || [])].join(' ');
+    for (const raw of new Set(text.match(/[A-Z][a-z]+[A-Z]\w*|[a-z]+[A-Z]\w*/g) || [])) {
+      const own = symbolsNamed(code, raw).filter((x) => ownersOf(idx, x.file).includes(t.n.id) || listed.get(x.name) === t.n.id);
+      if (own.length && own.length <= 2) bump(own[0], 0.5 * ownerRank(own[0]) + 0.2);
     }
   }
   for (const sym of named) bump(sym, 3 + ownerRank(sym));

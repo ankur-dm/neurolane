@@ -84,7 +84,8 @@ const lineComment = /^\s*(?:\/\/+|#(?!include|define|!)|\*|\/\*\*?|--|"""|''')\s
 
 function docAbove(lines, i) {
   const out = [];
-  for (let j = i - 1; j >= 0 && out.length < 8; j--) {
+  // The whole block, up to 80 lines: its first sentence says what the code is for.
+  for (let j = i - 1; j >= 0 && out.length < 80; j--) {
     const l = lines[j];
     if (/^\s*@\w+/.test(l)) continue; // annotations / decorators sit between the comment and the definition
     const m = l.match(lineComment);
@@ -95,7 +96,9 @@ function docAbove(lines, i) {
 }
 
 const indentOf = (l) => l.match(/^\s*/)[0].replace(/\t/g, '    ').length;
-const splitWords = (s) => s.replace(/([a-z0-9])([A-Z])/g, '$1 $2').replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2').replace(/[_$-]/g, ' ');
+// camelCase and PascalCase apart; a letter before a number too (section80C -> section 80C), but a
+// number keeps a trailing capital (80C, 2FA) and splits only before a word (Http2Client -> Http 2 Client).
+const splitWords = (s) => s.replace(/([a-z])([A-Z0-9])/g, '$1 $2').replace(/([0-9])([A-Z][a-z])/g, '$1 $2').replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2').replace(/[_$-]/g, ' ');
 
 function defAt(line, ext) {
   for (const [re, kind] of DEFS) { const m = line.match(re); if (m && !KEYWORDS.has(m[1])) return [m[1], kind]; }
