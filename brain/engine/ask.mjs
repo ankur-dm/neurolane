@@ -149,7 +149,9 @@ function scoreSymbols(brain, code, q, qText, syms) {
 function namedSymbols(code, qText) {
   const out = [];
   for (const m of qText.matchAll(/[A-Za-z_$][\w$]{2,}/g)) {
-    if (!/[A-Z_]/.test(m[0].slice(1)) && !/\(/.test(qText.slice(m.index + m[0].length, m.index + m[0].length + 1))) continue; // plain words aren't identifiers
+    const call = /\(/.test(qText.slice(m.index + m[0].length, m.index + m[0].length + 1));
+    if (!/[A-Z_]/.test(m[0].slice(1)) && !call) continue; // plain words aren't identifiers
+    if (/^[A-Z0-9]+$/.test(m[0]) && !call) continue; // nor abbreviations (EMI, SIP, HUF): they score as words
     out.push(...symbolsNamed(code, m[0]));
   }
   // Dotted names (config keys like jwt.expiration, Class.method) that the code has exactly.

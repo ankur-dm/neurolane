@@ -1229,3 +1229,11 @@ test('a long comment keeps its first sentence; AI and 80C stay words', async () 
   assert.match(doc, /^How many months of fees/);
   assert.equal(splitWords('section80C AIModel Http2Client').toLowerCase().split(/\s+/).join(' '), 'section 80c ai model http 2 client');
 });
+
+test('an abbreviation in a question is a word, not a named constant', () => {
+  const s = sandbox(); seedCode(s);
+  fs.mkdirSync(path.join(s.dir, 'src/test'), { recursive: true });
+  fs.writeFileSync(path.join(s.dir, 'src/test/RateTest.java'), 'public class RateTest {\n  static final double EMI = 1.0;\n}\n');
+  const out = s.neurolane('ask', 'how is the EMI password length checked');
+  assert.doesNotMatch(out.split('\n').find((l) => /^\s*at /.test(l)) || '', /RateTest/);
+});
