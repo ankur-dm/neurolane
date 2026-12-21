@@ -8,7 +8,7 @@ import path from 'node:path';
 import { isLive, section, hash, globMatch } from './store.mjs';
 import { loadIndex, tokens, lightStem, pathTo } from './graph.mjs';
 import { matchSeeds, contentScores } from './ignite.mjs';
-import { loadCodeIndex, allSymbols, symbolsNamed, ownersOf, filesOwnedBy, symbolParts, splitWords, indexDir, HASH_V } from './codeindex.mjs';
+import { loadCodeIndex, allSymbols, symbolsNamed, ownersOf, filesOwnedBy, symbolParts, splitWords, indexDir, HASH_V, scanText } from './codeindex.mjs';
 
 // Words that say what kind of question it is, not what it is about.
 const STOP = new Set(('a an and any are as at be by can could do does did for from get has have how i if in into is it its me my of on or our should so that the their them then there these this those to us was we were what when where which who why will with would you your '
@@ -302,7 +302,7 @@ export function anchorState(brain, code, n, a) {
     // A stamp from an older hash (before 0.7.0 strings were blanked) can't be compared: neither
     // ok nor changed until someone checks the fact and refreshes it.
     if ((a.v || 1) !== HASH_V) return { ...a, at: where, now: own.hash, state: 'unverified' };
-    return { ...a, at: where, now: own.hash, state: cands.some((x) => x.hash.startsWith(a.hash)) ? 'ok' : 'changed' };
+    return { ...a, at: where, now: own.hash, sym: own, state: cands.some((x) => x.hash.startsWith(a.hash)) ? 'ok' : 'changed' };
   };
   const inFile = (file) => allSymbols(code).filter((x) => x.file === file);
   // A symbol named `last`, inside `outer` (a class of that name, or a file whose name is it).
@@ -328,7 +328,7 @@ export function anchorState(brain, code, n, a) {
     if (!exists(a.name)) return { ...a, state: 'gone' };
     const f = inFile(a.name).find((x) => x.kind === 'file');
     const h = f?.hash || hash(fs.readFileSync(path.join(brain.root, a.name), 'utf8'));
-    return { ...a, at: a.name, now: h, state: !a.hash ? 'unstamped' : h.startsWith(a.hash) ? 'ok' : 'changed' };
+    return { ...a, at: a.name, now: h, sym: f || { name: path.basename(a.name), file: a.name, line: 1, end: Infinity }, state: !a.hash ? 'unstamped' : h.startsWith(a.hash) ? 'ok' : 'changed' };
   }
   const exact = symbolsNamed(code, a.name);
   if (exact.length || !a.name.includes('.')) return verdict(exact);
@@ -346,13 +346,96 @@ export function unverifiedFacts(brain, code, nodes = [...brain.loadNodes().value
   return out;
 }
 
-export function staleFacts(brain, code, nodes = [...brain.loadNodes().values()].filter(isLive)) {
+// A fact whose code changed is stale only when the change touches what the fact says. A body hash
+// changes on any edit, so on its own it flagged facts that still held (7 of 7 flags on one real-world
+// review benchmark). The change is found by diffing the code against the version the stamp was
+// taken from (its hash, looked up in recent git history); the fact's own tokens (numbers, quoted
+// values, code names, then plain words) must appear in the lines that changed, or have left the
+// code. A change elsewhere in the same function is `drift`: listed by check, not raised on edits.
+// A fact's tokens: strong ones (numbers, quoted text, code-shaped names) and plain words.
+export function claimTokens(text, skip = []) {
+  const t = String(text).replace(/(^|[\s([])@[\w$./:-]+(?:#[\w.]+)?/g, ' ');
+  const strong = new Set();
+  for (const m of t.matchAll(/[`'"]([^`'"]{1,60})[`'"]/g)) strong.add(m[1].trim());
+  for (const m of t.matchAll(/(?<![\w.])-?\d+(?:\.\d+)?(?![\w])/g)) strong.add(m[0]);
+  for (const m of t.matchAll(/[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*(?:\(\))?/g)) {
+    const w = m[0].replace(/\(\)$/, '');
+    if (/_|[a-z][A-Z]|\.|^[A-Z][A-Z0-9_]{2,}$|\(\)$/.test(m[0]) && !/^(e\.g|i\.e)$/i.test(w) && !skip.includes(w)) strong.add(w);
+  }
+  const plain = new Set(words(t.replace(/[`'"][^`'"]*[`'"]/g, ' ')).filter((w) => w.length > 3));
+  return { strong: [...strong].filter(Boolean), plain: [...plain] };
+}
+const codeLines = (body) => String(body).split('\n').map((l) => l.trim()).filter((l) => l && !/^(?:\/\/|#|\*|\/\*|--)/.test(l));
+const hasToken = (line, tok) => /^-?[\d.]+$/.test(tok) ? new RegExp(`(?<![\\w.])${tok.replace(/\./g, '\\.')}(?![\\w])`).test(line) : /^[\w$.]+$/.test(tok) ? new RegExp(`(?<![\\w$])${tok.replace(/[$.]/g, '\\$&')}(?![\\w$])`).test(line) : line.includes(tok);
+// Does the change from oldBody to newBody touch what the fact says? { verdict: touches|drift|unknown, why }
+export function factTouch(factText, oldBody, newBody, skip = []) {
+  const { strong, plain } = claimTokens(factText, skip);
+  const now = codeLines(newBody);
+  const gone = strong.filter((t) => !now.some((l) => hasToken(l, t)));
+  if (oldBody == null) {
+    if (!strong.length) return { verdict: 'unknown', why: 'no earlier version to compare with' };
+    const wasThere = gone; // without the old code, a strong token missing now is the best sign
+    return wasThere.length ? { verdict: 'touches', why: `no longer in the code: ${wasThere.slice(0, 3).join(', ')}` } : { verdict: 'drift', why: `still has ${strong.slice(0, 3).join(', ')}` };
+  }
+  const before = codeLines(oldBody);
+  const oldSet = new Set(before), newSet = new Set(now);
+  const changed = [...before.filter((l) => !newSet.has(l)), ...now.filter((l) => !oldSet.has(l))];
+  if (!changed.length) return { verdict: 'drift', why: 'only formatting or comments changed' };
+  const left = strong.filter((t) => before.some((l) => hasToken(l, t)) && !now.some((l) => hasToken(l, t)));
+  if (left.length) return { verdict: 'touches', why: `no longer in the code: ${left.slice(0, 3).join(', ')}` };
+  const hit = strong.filter((t) => changed.some((l) => hasToken(l, t)));
+  if (hit.length) return { verdict: 'touches', why: `changed lines use ${hit.slice(0, 3).join(', ')}` };
+  const changedWords = new Set(changed.flatMap((l) => words(l)));
+  const wordHits = plain.filter((w) => changedWords.has(w));
+  if (wordHits.length >= 2 && wordHits.length >= 0.3 * plain.length) return { verdict: 'touches', why: `changed lines mention ${wordHits.slice(0, 3).join(', ')}` };
+  return { verdict: 'drift', why: `${changed.length} changed line(s), none about what the fact says` };
+}
+
+// The body of `sym` as it was when its hash began with `stamp`: the working tree's HEAD first, then
+// recent commits that touched the file. null when it isn't found (older than the history looked at).
+const stampedCache = new Map();
+export function stampedBody(brain, file, name, stamp, depth = 15) {
+  const key = `${brain.root}\0${file}\0${name}\0${stamp}`;
+  if (stampedCache.has(key)) return stampedCache.get(key);
+  let found = null;
+  const revs = ['HEAD', ...(brain.git(['log', `-${depth}`, '--format=%H', '--', file]) || '').split('\n').filter(Boolean)];
+  for (const rev of [...new Set(revs)]) {
+    const text = brain.git(['show', `${rev}:${file}`]);
+    if (text == null) continue;
+    const lines = text.split('\n');
+    if (name === path.basename(file) && hash(text).startsWith(stamp)) { found = text; break; }
+    const s = scanText(text, file).find((x) => x.name === name && x.hash.startsWith(stamp));
+    if (s) { found = lines.slice(s.line - 1, s.end).join('\n'); break; }
+  }
+  stampedCache.set(key, found);
+  return found;
+}
+function currentBody(brain, sym) {
+  try { const lines = fs.readFileSync(path.join(brain.root, sym.file), 'utf8').split('\n'); return lines.slice(sym.line - 1, Math.min(lines.length, sym.end)).join('\n'); } catch { return ''; }
+}
+// Every anchor of a fact that changed, with whether the change touches the fact.
+function judgeChanged(brain, f, st) {
+  if (st.state !== 'changed' || !st.sym) return st;
+  const old = stampedBody(brain, st.sym.file, st.sym.name, st.hash);
+  const t = factTouch(f.text, old, currentBody(brain, st.sym), f.anchors.flatMap((a) => [a.name, a.written, a.name.split(/[.:]/).pop()]));
+  return { ...st, touch: t.verdict, why: t.why };
+}
+
+// One changed anchor for a message: name, state, where, and why it matters to the fact.
+export const badText = (b) => `${b.name} ${b.state}${b.at ? ` at ${b.at}` : ''}${b.why ? ` (${b.why})` : ''}`;
+
+// Facts whose code no longer matches them: `bad` holds anchors that are gone or whose change touches
+// the fact (or can't be judged). With { drift: true }, facts whose code changed only elsewhere come
+// back too, with `drift` and no `bad`.
+export function staleFacts(brain, code, nodes = [...brain.loadNodes().values()].filter(isLive), { drift: withDrift = false } = {}) {
   const out = [];
   for (const n of nodes) for (const raw of n.facts || []) {
     const f = parseFact(raw);
-    const states = f.anchors.map((a) => anchorState(brain, code, n, a));
-    const bad = states.filter((s) => s.state === 'changed' || s.state === 'gone');
+    const states = f.anchors.map((a) => judgeChanged(brain, f, anchorState(brain, code, n, a)));
+    const bad = states.filter((s) => s.state === 'gone' || s.state === 'changed' && s.touch !== 'drift');
+    const drift = states.filter((s) => s.state === 'changed' && s.touch === 'drift');
     if (bad.length) out.push({ id: n.id, text: f.text, bad });
+    else if (withDrift && drift.length) out.push({ id: n.id, text: f.text, bad: [], drift });
   }
   return out;
 }
@@ -413,7 +496,7 @@ export function formatAnswer(brain, res) {
     out.push(head);
     for (const f of facts) {
       const st = stale.get(f.text);
-      const mark = st ? `  (code changed since this was written: ${st.bad.map((b) => `${b.name} ${b.state}${b.at ? ` at ${b.at}` : ''}`).join(', ')})` : '';
+      const mark = st ? `  (code changed since this was written: ${st.bad.map(badText).join(', ')})` : '';
       out.push(`  ${f.src === 'fact' ? 'fact' : f.src === 'now' ? 'now ' : 'note'} ${f.text.length > 220 ? `${f.text.slice(0, 217)}...` : f.text}${mark}`);
     }
     // A note is only as current as the code it describes.

@@ -14,13 +14,14 @@ import { parseWeighted, lightStem, tokens } from './graph.mjs';
 // The scanner's own source decides the cache format: a change to how code is read rescans every file.
 const FORMAT = hash(fs.readFileSync(fileURLToPath(import.meta.url), 'utf8'));
 const MAX_BYTES = 400_000; // generated or minified files say nothing useful and cost a lot to scan
-const CODE_EXT = /\.(m?[jt]sx?|cjs|py|java|kt|kts|scala|groovy|dart|go|rs|rb|php|cs|swift|c|cc|cpp|h|hpp|sql|gradle|sh|ya?ml|properties|toml)$/i;
+export const CODE_EXT = /\.(m?[jt]sx?|cjs|py|java|kt|kts|scala|groovy|dart|go|rs|rb|php|cs|swift|c|cc|cpp|h|hpp|sql|gradle|sh|ya?ml|properties|toml)$/i;
 // Config files: their keys are indexed (app.jwt.expiry-ms), never their values.
 const CONFIG_EXT = /\.(ya?ml|properties|toml)$/i;
 
 // Words that look like a call or a definition but never are.
 const KEYWORDS = new Set('if for while switch catch return function typeof new else do try throw await yield super this import export from case delete void sizeof synchronized assert print println elif lambda with match'.split(' '));
 
+const SHELL_DEF = /^\s*(?:function\s+)?([A-Za-z_][\w-]*)\s*\(\)\s*\{/;
 // Definition patterns, most specific first. Each returns [name, kind] or null for one line.
 const DEFS = [
   // JS/TS
@@ -37,7 +38,7 @@ const DEFS = [
   // Rust, Kotlin, Swift
   [/^\s*(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?fn\s+([A-Za-z_]\w*)/, 'function'],
   // Shell: name() {  or  function name {
-  [/^\s*(?:function\s+)?([A-Za-z_][\w-]*)\s*\(\)\s*\{/, 'function'],
+  [SHELL_DEF, 'function'], // only in shell scripts: elsewhere `Name() {` is a constructor or method
   [/^\s*(?:(?:public|private|protected|internal|open|override|suspend|inline|operator|static|final)\s+)*fun\s+(?:<[^>]*>\s*)?(?:[\w.]+\.)?([A-Za-z_]\w*)\s*\(/, 'function'],
   [/^\s*(?:(?:public|private|internal|open|fileprivate)\s+)*func\s+([A-Za-z_]\w*)/, 'function'],
   // Java, C#, Kotlin, Dart, Scala classes
@@ -101,7 +102,7 @@ const indentOf = (l) => l.match(/^\s*/)[0].replace(/\t/g, '    ').length;
 const splitWords = (s) => s.replace(/([a-z])([A-Z0-9])/g, '$1 $2').replace(/([0-9])([A-Z][a-z])/g, '$1 $2').replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2').replace(/[_$-]/g, ' ');
 
 function defAt(line, ext) {
-  for (const [re, kind] of DEFS) { const m = line.match(re); if (m && !KEYWORDS.has(m[1])) return [m[1], kind]; }
+  for (const [re, kind] of DEFS) { if (re === SHELL_DEF && !/\.(sh|bash|zsh)$/i.test(ext)) continue; const m = line.match(re); if (m && !KEYWORDS.has(m[1])) return [m[1], kind]; }
   if (/\.(java|cs|dart|kt|kts|scala|groovy|swift)$/i.test(ext)) {
     for (const [re, kind] of TYPED) { const m = line.match(re); if (m && !KEYWORDS.has(m[1])) return [m[1], kind]; }
   }
@@ -148,13 +149,13 @@ function codeOnly(body, indented = false) {
 // String contents blanked (quotes kept), so braces and comment markers inside them don't count.
 // The hash keeps their text: only brace counting and comment finding use this. Same length as l.
 const STR = /"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|`(?:[^`\\]|\\.)*`/g;
-function stripStrings(l) { return l.replace(STR, (m) => `${m[0]}${'_'.repeat(Math.max(0, m.length - 2))}${m[0]}`); }
+export function stripStrings(l) { return l.replace(STR, (m) => `${m[0]}${'_'.repeat(Math.max(0, m.length - 2))}${m[0]}`); }
 
 // The line (1-based) where a definition starting on line i ends, from its brackets: a block body
 // ends where its braces balance, an arrow or expression body (`=> expr;`) at its closing `;`.
 // Braces inside the parameter list (Dart named parameters, JS destructuring) don't count. 0 when
 // neither shows within the first lines (a declaration, or a language without braces).
-function braceEnd(lines, i) {
+function braceEnd(lines, i, noSemi = false) {
   let paren = 0, brace = 0, flat = 0, opened = false, arrow = false, block = false;
   for (let j = i; j < lines.length; j++) {
     let l = lines[j];
@@ -174,7 +175,10 @@ function braceEnd(lines, i) {
         if (!rest.startsWith('{')) arrow = true;
         k++;
       } else if (c === ';' && paren === 0 && brace <= 0 && !opened) return j + 1;
+      // Kotlin/Scala expression body: fun f(x: Int): Int = x + 1 (no ; to end it).
+      else if (noSemi && c === '=' && !/[=!<>]/.test(l[k - 1] || '') && !/[=>]/.test(l[k + 1] || '') && paren === 0 && brace <= 0 && !opened) { if (!l.slice(k + 1).trim().startsWith('{')) arrow = true; }
     }
+    if (noSemi && arrow && paren === 0 && brace <= 0 && !/[=(,.+\-*/&|?:]\s*$/.test(l.trim()) && !/^\s*[.?]/.test(lines[j + 1] || '')) return j + 1;
     // A long parameter list (one per line) isn't a sign of a declaration: count lines from where
     // the brackets close, so a constructor with 20 named parameters still finds its body.
     if (!opened && !arrow) { if (paren === 0) flat++; if (flat > 12 || j - i > 300) return 0; }
@@ -215,11 +219,23 @@ export function scanText(text, file) {
     return keys;
   }
   const found = [];
+  const cLike = !/\.(py|sh|rb|sql)$/i.test(file);
+  let inBlock = false;
   for (let i = 0; i < lines.length; i++) {
     const l = lines[i];
+    // Inside a block comment (a javadoc line with no leading *), prose can look like a definition.
+    const wasIn = inBlock;
+    if (cLike && (inBlock || l.includes('/*'))) {
+      const m = stripStrings(l);
+      for (let k = 0; ;) { const at = m.indexOf(inBlock ? '*/' : '/*', k); if (at < 0) break; inBlock = !inBlock; k = at + 2; }
+    }
+    if (wasIn) continue;
     if (l.length > 400 || !l.trim() || lineComment.test(l) && !/^\s*create\s/i.test(l)) continue;
     const d = defAt(l, file);
-    if (d) found.push({ name: d[0], kind: d[1], line: i + 1, indent: indentOf(l) });
+    // Go methods: the receiver's variable and type (func (c *Command) Run(...)), so a call c.Run()
+    // inside another method of Command can be tied to this one.
+    const gr = /\.go$/i.test(file) && l.match(/^func\s*\(\s*(\w+)?\s*\*?\s*([A-Za-z_]\w*)/);
+    if (d) found.push({ name: d[0], kind: d[1], line: i + 1, indent: indentOf(l), ...(gr ? { member: true, recvType: gr[2], ...(gr[1] ? { recvVar: gr[1] } : {}) } : {}) });
   }
   // A constructor-shaped line counts only when its class is defined in the same file (Dart
   // widget trees are full of `Text(` lines at shallow indents).
@@ -233,7 +249,7 @@ export function scanText(text, file) {
     const s = found[k];
     let end = lines.length;
     if (s.kind === 'route' || s.kind === 'key' || s.kind === 'table' && !/\(/.test(lines[s.line - 1])) end = s.line;
-    else if (!py && (end = braceEnd(lines, s.line - 1)) > 0) { /* found */ }
+    else if (!py && (end = braceEnd(lines, s.line - 1, /\.(kt|kts|scala)$/i.test(file))) > 0) { /* found */ }
     else if (/;\s*$/.test(lines[s.line - 1]) && !py) end = s.line;
     else {
       end = lines.length;
@@ -259,6 +275,7 @@ export function scanText(text, file) {
     }
     s.calls = [...calls].slice(0, 16);
     s.words = [...words].slice(0, 40);
+    if (['function', 'method', 'constructor'].includes(s.kind)) { const g = signatureAt(lines, s.line - 1, s.name, file); if (g) s.sig = g; }
   }
   // Inside a method, a line shaped like a constructor is a call to one (Dart's `const _AddOption(`
   // in a widget tree), not a definition.
@@ -271,7 +288,7 @@ export function scanText(text, file) {
   for (const s of found) {
     if (found.some((o) => o !== s && o.line < s.line && o.end >= s.line && o.kind !== 'class' && s.kind !== 'method')) s.nested = true;
   }
-  for (const s of found) delete s.indent;
+  for (const s of found) { if (s.indent > 0) s.inner = true; delete s.indent; }
   // The file itself, for code outside any definition (scripts, configs, migrations): found by its
   // name and the comment at its top.
   const head = [];
@@ -282,6 +299,122 @@ export function scanText(text, file) {
   lines.forEach((l, i) => { if (inDefs.has(i + 1) || lineComment.test(l)) return; for (const m of l.matchAll(/[A-Za-z_$][\w$]{3,}/g)) for (const w of tokens(splitWords(m[0]))) if (w.length > 2) words.add(lightStem(w)); });
   found.unshift({ name: path.basename(file), kind: 'file', line: 1, end: lines.length, hash: hash(text), doc: head.join(' ').replace(/\s+/g, ' ').slice(0, 300), calls: [], words: [...words].slice(0, 60) });
   return found;
+}
+
+// ---------- signatures and call sites: does a call still fit what it calls? ----------
+// A parameter list split at its top-level commas. `typed` languages also nest on <...> (Map<K, V> m).
+function splitTop(s, typed) {
+  const out = []; let depth = 0, cur = '';
+  const m = stripStrings(s);
+  for (let k = 0; k < m.length; k++) {
+    const c = m[k];
+    if ('([{'.includes(c) || typed && c === '<' && /[\w$]$/.test(m.slice(0, k).trimEnd())) depth++;
+    else if (')]}'.includes(c) || typed && c === '>' && depth > 0 && m[k - 1] !== '=' && m[k - 1] !== '-') depth--;
+    if (c === ',' && depth === 0) { out.push(cur); cur = ''; continue; }
+    cur += s[k];
+  }
+  if (cur.trim()) out.push(cur);
+  return out.map((x) => x.trim()).filter(Boolean);
+}
+// The text between the bracket at `open` and the one that closes it, over up to 40 lines; null when
+// it doesn't close (a regex can't see every construct: better silent than wrong).
+export function bracketed(text, open) {
+  const m = stripStrings(text);
+  let depth = 0;
+  for (let k = open; k < m.length && k < open + 6000; k++) {
+    if (m[k] === '(' || m[k] === '[' || m[k] === '{') depth++;
+    else if (m[k] === ')' || m[k] === ']' || m[k] === '}') { depth--; if (depth === 0) return text.slice(open + 1, k); }
+  }
+  return null;
+}
+const PY_SAFE_DECORATORS = /^@(?:staticmethod|classmethod|property|override|abstractmethod|overload|(?:functools\.)?(?:lru_cache|cache|cached_property|wraps)\b|typing\.)/;
+// The parameters a definition takes: { min, max (null: any number), names (positional, in order),
+// kw (keyword-only), req (required keyword-only), anyKw (**kwargs), text }. Regex-level, like the
+// rest of the index: unknown shapes (decorators that wrap, macros) give no signature at all.
+export function signatureAt(lines, i, name, file) {
+  const ext = path.extname(file).toLowerCase();
+  const py = ext === '.py', typed = /\.(java|kt|kts|cs|dart|scala|groovy|swift|ts|tsx|mts|cts|cpp|cc|h|hpp|c|go|rs)$/.test(ext);
+  if (py) for (let j = i - 1; j >= 0 && /^\s*@/.test(lines[j]); j--) if (!PY_SAFE_DECORATORS.test(lines[j].trim())) return null;
+  const text = lines.slice(i, i + 40).join('\n');
+  // The parameter list right after the name on the definition line (name(, name<T>(, or a function
+  // value: name = (a, b) =>, name = async function (, name: (a) =>); a one-parameter arrow (x =>) too.
+  const short = name.split('.').pop().replace(/\$/g, '\\$');
+  const m = lines[i].match(new RegExp(`(?:^|[^\\w$])${short}(\\s*(?:<[^()]*>)?\\s*|\\s*[:=]\\s*(?:async\\s*)?(?:function\\s*\\*?\\s*)?)(\\(|[A-Za-z_$][\\w$]*\\s*=>)`));
+  if (!m) return null;
+  if (m[2] !== '(') return { min: 1, max: 1, names: [m[2].replace(/\s*=>$/, '')], kw: [], req: [], anyKw: false, text: m[2].replace(/\s*=>$/, '') };
+  const open = m.index + m[0].length - 1;
+  let inner = bracketed(text, open);
+  if (inner == null) return null;
+  // Comments inside the list (# type: ignore, // why) are no parameters.
+  inner = inner.split('\n').map((l) => { const c = stripStrings(l).search(py ? /#/ : /\/\//); return c >= 0 ? l.slice(0, c) : l; }).join('\n').replace(/\/\*[\s\S]*?\*\//g, '');
+  const sig = { min: 0, max: 0, names: [], kw: [], req: [], anyKw: false, text: inner.replace(/\s+/g, ' ').trim().slice(0, 120) };
+  let kwOnly = false, optional = false;
+  const parts = splitTop(inner, typed && !py);
+  parts.forEach((raw, k) => {
+    let p = raw.replace(/^\s*(?:@\w+(?:\([^)]*\))?\s+)*/, '').trim();
+    if (ext === '.dart' && /^\{/.test(p)) { // Dart named parameters: { required int a, int b = 1 }
+      for (const q of splitTop(p.slice(1, p.lastIndexOf('}')), true)) { const nm = q.replace(/=.*$/, '').trim().split(/\s+/).pop(); if (!nm) continue; sig.kw.push(nm); if (/^required\b/.test(q.trim())) sig.req.push(nm); }
+      return;
+    }
+    if (ext === '.dart' && /^\[/.test(p)) { // Dart optional positional: [int a, int b]
+      for (const q of splitTop(p.slice(1, p.lastIndexOf(']')), true)) { sig.names.push(q.replace(/=.*$/, '').trim().split(/\s+/).pop()); sig.max++; }
+      return;
+    }
+    if (py) {
+      if (p === '/') return;
+      if (p === '*') { kwOnly = true; return; }
+      if (/^\*\*/.test(p)) { sig.anyKw = true; return; }
+      if (/^\*/.test(p)) { sig.max = null; kwOnly = true; return; }
+      const nm = p.split(/[:=]/)[0].trim();
+      if (k === 0 && (nm === 'self' || nm === 'cls')) return;
+      const dflt = /=/.test(p.replace(/[=!<>]=/g, ''));
+      if (kwOnly) { sig.kw.push(nm); if (!dflt) sig.req.push(nm); return; }
+      sig.names.push(nm); if (sig.max !== null) sig.max++; if (!dflt) sig.min = sig.names.length; else optional = true;
+      return;
+    }
+    if (/^(?:this\s*:)/.test(p)) return; // TS `this` parameter
+    if (/\.\.\.|^params\s|^vararg\s/.test(p)) { sig.max = null; return; } // ...rest, Type... xs, C# params, Kotlin vararg
+    const dflt = /=(?!>)/.test(p.replace(/[=!<>]=/g, '')) || /^[\w$]+\?\s*:/.test(p);
+    const nm = (ext === '.go' || /\.(kt|kts|ts|tsx|mts|cts|js|jsx|mjs|cjs|swift|rs|scala)$/.test(ext) ? p.split(/[\s:=]/)[0] : p.replace(/=.*$/, '').trim().split(/\s+/).pop()).replace(/^[&*]+/, '').replace(/\?$/, '');
+    sig.names.push(nm); if (sig.max !== null) sig.max++;
+    if (!dflt && !optional) sig.min = sig.names.length; else optional = true;
+  });
+  return sig;
+}
+
+// The arguments of a call whose "(" is at `open` in `text`: { pos, kw: [names], spread } or null.
+export function callArgs(text, open, file) {
+  const inner = bracketed(text, open);
+  if (inner == null) return null;
+  const ext = path.extname(file).toLowerCase();
+  // Kotlin, Swift, Scala, Groovy: a block right after the parentheses is the last argument.
+  const trailing = /\.(kt|kts|swift|scala|groovy)$/.test(ext) && /^\s*\{/.test(text.slice(open + inner.length + 2));
+  const kwEq = /\.(py|kt|kts|scala)$/.test(ext), kwColon = /\.(dart|cs|swift)$/.test(ext);
+  const out = { pos: 0, kw: [], spread: false };
+  for (const a of splitTop(inner, false)) {
+    if (/^(?:\*{1,2}|\.\.\.)\s*[\w$([{]/.test(a)) { out.spread = true; continue; }
+    const m = kwEq ? a.match(/^([A-Za-z_]\w*)\s*=(?!=)/) : kwColon ? a.match(/^([A-Za-z_]\w*)\s*:(?!:)/) : null;
+    if (m) out.kw.push(m[1]); else out.pos++;
+  }
+  if (trailing) out.pos++;
+  return out;
+}
+
+// Why a call doesn't fit a signature, or '' when it does (or can't be told: a spread argument).
+export function misfit(sig, call) {
+  if (!sig || !call || call.spread) return '';
+  if (sig.max !== null && call.pos > sig.max) return `${call.pos} positional argument(s), takes at most ${sig.max}`;
+  const given = new Set(call.kw);
+  // Positional arguments fill the required slots that no keyword filled (Kotlin lets a positional
+  // argument follow named ones in its own place).
+  const missing = sig.names.slice(0, sig.min).filter((n) => !given.has(n)).slice(call.pos);
+  if (missing.length) return `missing ${missing.join(', ')} (${call.pos + call.kw.length} given, needs ${sig.min}${sig.req.length ? ` + ${sig.req.join(', ')}` : ''})`;
+  const known = new Set([...sig.names, ...sig.kw]);
+  const unknown = call.kw.filter((k) => !known.has(k));
+  if (unknown.length && !sig.anyKw && (sig.names.length || sig.kw.length)) return `no parameter named ${unknown.join(', ')}`;
+  const reqMissing = sig.req.filter((n) => !given.has(n));
+  if (reqMissing.length) return `missing keyword ${reqMissing.join(', ')}`;
+  return '';
 }
 
 const cacheFile = (brain) => path.join(brain.dir, '.index', 'code.json');

@@ -80,3 +80,17 @@ synapses:
     type: about
     weight: 0.9
     note: answers point at the exact lines to extend
+  - from: impl-be.review
+    to: impl-be.ask
+    type: depends_on
+    weight: 0.8
+    note: review reads signatures and calls from the code index and judges facts with factTouch
+    provisional: true
+    lane: claude-project-thread-jt7197
+  - from: concept.extend-first
+    to: impl-be.review
+    type: about
+    weight: 0.9
+    note: review answers 'who calls this' with exact lines, so agents check them instead of grepping
+    provisional: true
+    lane: claude-project-thread-jt7197
