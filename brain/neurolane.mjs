@@ -9,6 +9,8 @@ import { stringifyYaml } from './engine/yaml.mjs';
 import { buildIndex, loadIndex, overview, expand, pathTo, readNode, links, search, impact, pack } from './engine/graph.mjs';
 import { ignite, formatIgnition } from './engine/ignite.mjs';
 import { review, formatCodeReview, reviewJson } from './engine/review.mjs';
+import { bootMap, formatBoot, writeBoot, BOOT_ID } from './engine/boot.mjs';
+import { bootAdd } from './engine/launch.mjs';
 import { ask, formatAnswer, answerJson, staleFacts, stampFact, parseFact, buildCodeIndex } from './engine/ask.mjs';
 import { loadCodeIndex, HASH_V } from './engine/codeindex.mjs';
 import { openLane, currentLane, currentLane as laneOf, markRemoval, mergeLane, syncMain, promoteLane, promoteMerged, dropLane, laneStatus } from './engine/lanes.mjs';
@@ -39,6 +41,18 @@ Explore (pull)
                                         changed definition with its callers, calls whose arguments
                                         no longer fit the signature they call, facts the change
                                         touches, and the neurons and rules that own the files
+  boot [--write] [--depth 4] [--json] [--limit 30]
+                                        how the system starts: every launcher in the repo (Dockerfile,
+                                        Makefile, justfile, scripts, npm, compose, CI, k8s, systemd,
+                                        platform files, console scripts, main classes) followed to
+                                        the code it runs, plus mains and server starts in the code;
+                                        the chain of definitions they call, env vars read on the way
+                                        (required when read with no default), compose services, and
+                                        the start commands it could not trace. review ranks changes
+                                        on this path first. --write saves it as facet.boot (init
+                                        does this when the brain is built)
+  boot add "<command or file>" [--why ...] [--dir <folder>]
+                                        record a way it starts that the repo can't show (brain/boot.yaml)
   search <words>                        find neurons (same ranking as ask), with their best code line
   impact <id> [--threshold 0.2] [--signal product-change]
   pack <id> [--budget 4000]             minimal context for a job, within a token budget
@@ -186,8 +200,11 @@ function init(brain, flags) {
     brain.saveNode({ id: 'vision', kind: 'vision', title: flags.title || 'Vision', lifecycle: 'active', version: 1, created: today(), updated: today(),
       summary: String(flags.vision), receptors: { terms: [], symbols: [], paths: [] }, body: `## Digest\n\n${flags.vision}\n` });
   }
+  // Building the brain records how the system starts (facet.boot) when the repo has code.
+  let boot = '';
+  try { if (!brain.get(BOOT_ID)) { const b = bootMap(brain); if (b.entries.length || b.launch?.untraced.length) { const n = writeBoot(brain, b); boot = ` Recorded how it starts in ${BOOT_ID}${b.launch?.untraced.length ? ` (${b.launch.untraced.length} start command(s) not traced: run boot to see them)` : ''}.`; void n; } } } catch { /* no code yet */ }
   buildIndex(brain);
-  return `Brain ready at ${path.relative(process.cwd(), brain.dir) || '.'}. Next: neurolane layout --write to record the repo's structure, then /brain-map to grow it, or neurolane add ...`;
+  return `Brain ready at ${path.relative(process.cwd(), brain.dir) || '.'}.${boot} Next: neurolane layout --write to record the repo's structure, then /brain-map to grow it, or neurolane add ...`;
 }
 
 function addNode(brain, id, f) {
@@ -500,6 +517,12 @@ async function main() {
     case 'review': {
       const r = review(brain, { base: flags.base === true ? undefined : flags.base, limit: num(flags.limit, 25) });
       return console.log(flags.json ? JSON.stringify(reviewJson(r), null, 1) : formatCodeReview(r));
+    }
+    case 'boot': {
+      if (pos[0] === 'add') { if (!pos[1]) throw new UserError('Usage: boot add "<command or file>" [--why "..."] [--dir <folder>]'); return console.log(bootAdd(brain, pos.slice(1).join(' '), { why: flags.why === true ? '' : flags.why || '', dir: flags.dir === true ? '' : flags.dir || '' })); }
+      const b = bootMap(brain, { depth: num(flags.depth, 4) });
+      if (flags.write) { const n = writeBoot(brain, b); buildIndex(brain); return console.log(`${n.version > 1 ? 'Refreshed' : 'Wrote'} ${BOOT_ID}: ${n.on_fire}${b.launch?.untraced.length ? `\nNot traced (find what each starts, then boot add "<command or file>" --why "..."):\n${b.launch.untraced.slice(0, 10).map((u) => `  ${u.file}:${u.line} ${u.name}: ${u.cmd}`).join('\n')}` : ''}`); }
+      return console.log(flags.json ? JSON.stringify({ entries: b.entries, chain: b.chain.map((c) => ({ depth: c.depth, file: c.s.file, line: c.s.line, name: c.s.name, via: c.via })), env: b.env, infra: b.infra, launchers: b.launch?.kinds, untraced: b.launch?.untraced }, null, 1) : formatBoot(b, { limit: num(flags.limit, 30) }));
     }
     case 'fact': return console.log(factCmd(brain, pos, flags));
     case 'index': { const r = buildCodeIndex(brain); if (!flags.quiet) console.log(`Code index: ${r.files} files, ${r.symbols} symbols, ${r.ms} ms (brain/.index/).`); return; }
