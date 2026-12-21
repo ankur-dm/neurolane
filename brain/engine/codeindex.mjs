@@ -518,7 +518,10 @@ export function callArgs(text, open, file) {
   const trailing = /\.(kt|kts|swift|scala|groovy)$/.test(ext) && /^\s*\{/.test(text.slice(open + inner.length + 2));
   const kwEq = /\.(py|kt|kts|scala)$/.test(ext), kwColon = /\.(dart|cs|swift)$/.test(ext);
   const out = { pos: 0, kw: [], spread: false };
-  for (const a of splitTop(inner, false)) {
+  // Comments between the arguments (`x=1,  # why`, `// note`) are not arguments.
+  const hash = /\.(py|rb|sh|r|pl|nim|cr|ex|exs)$/.test(ext);
+  const uncomment = (t) => t.split('\n').map((l) => { let q = null; for (let i = 0; i < l.length; i++) { const ch = l[i]; if (q) { if (ch === '\\') i++; else if (ch === q) q = null; continue; } if (ch === '"' || ch === "'" || ch === '`') q = ch; else if (hash ? ch === '#' : ch === '/' && l[i + 1] === '/') return l.slice(0, i); } return l; }).join('\n').replace(hash ? /$^/ : /\/\*[\s\S]*?\*\//g, '');
+  for (const a of splitTop(uncomment(inner), false).map((x) => x.trim()).filter(Boolean)) {
     if (/^(?:\*{1,2}|\.\.\.)\s*[\w$([{]/.test(a)) { out.spread = true; continue; }
     const m = kwEq ? a.match(/^([A-Za-z_]\w*)\s*=(?!=)/) : kwColon ? a.match(/^([A-Za-z_]\w*)\s*:(?!:)/) : null;
     if (m) out.kw.push(m[1]); else out.pos++;
