@@ -6,6 +6,9 @@
 // Read from the code each time, like `review`: nothing to keep in sync.
 import fs from 'node:fs';
 import path from 'node:path';
+import { discoverLaunch, launcherKind } from './launch.mjs';
+import { hash, today } from './store.mjs';
+import { stampFact } from './ask.mjs';
 import { loadCodeIndex, allSymbols, symbolsNamed, stripStrings, imports, importStatements, multilineStrings, CODE_EXT } from './codeindex.mjs';
 
 const CALL = /(?<![\w$])([A-Za-z_$][\w$]*)\(/g;
@@ -24,61 +27,38 @@ const ENTRY_LINES = [
   [/^\s*def\s+create_app\s*\(/, 'app factory', /\.py$/],
   [/\buvicorn\.run\s*\(|\bapp\.run\s*\(|\bweb\.run_app\s*\(/, 'server start', /\.py$/],
   [/\b(?:app|server|httpServer|fastify)\.listen\s*\(/, 'server listen', /\.(m?[jt]sx?|cjs)$/],
+  [/^\s*(?:pub\s+)?(?:async\s+)?fn\s+main\s*\(/, 'rust main', /\.rs$/],
+  [/^\s*(?:int|void)\s+main\s*\(/, 'c main', /\.(c|cc|cpp)$/],
+  [/\bstatic\s+(?:async\s+)?(?:void|int|Task(?:<int>)?)\s+Main\s*\(/, 'c# main', /\.cs$/],
+  [/^(?:Future<void>|void)\s+main\s*\(/, 'dart main', /\.dart$/],
+  [/^@main\b/, 'swift main', /\.swift$/],
   [/\b(?:http\.ListenAndServe|\.ListenAndServe|\.Run)\s*\(\s*["':]/, 'server listen', /\.go$/],
 ];
-
-// The files a start command names: python a/b.py, node dist/x.js, uvicorn pkg.mod:app, gunicorn pkg.wsgi.
-function filesFromCommand(cmd, known, dir = '') {
-  const out = [];
-  for (const tok of cmd.replace(/["'[\],]/g, ' ').split(/\s+/).filter(Boolean)) {
-    const t = tok.replace(/^\.\//, '');
-    if (known.has(t)) { out.push(t); continue; }
-    const mod = t.match(/^([A-Za-z_][\w.]*)(?::[\w.()]+)?$/);
-    if (mod && mod[1].includes('.') || mod && /:/.test(t)) {
-      const base = mod[1].replace(/\./g, '/');
-      for (const cand of [`${base}.py`, `${base}/__init__.py`, `src/${base}.py`, `${base}/__main__.py`]) if (known.has(cand)) { out.push(cand); break; }
-    }
-    // fastapi run / dev with no path: app/main.py or main.py beside the command's folder.
-    if (/^(fastapi)$/.test(t) && /\b(run|dev)\b/.test(cmd) && !/\.py\b/.test(cmd)) for (const c of [`${dir}app/main.py`, `${dir}main.py`]) if (known.has(c)) out.push(c);
-    // dist/x.js built from src/x.ts
-    const built = t.match(/^(?:dist|build|lib|out)\/(.+)\.(?:c|m)?js$/);
-    if (built) for (const ext of ['ts', 'tsx', 'js', 'mts']) for (const root of ['src', '']) { const c = path.join(root, `${built[1]}.${ext}`); if (known.has(c)) out.push(c); }
-  }
-  return out;
-}
 
 // Entry points: [{ file, line, why }], plus what starts them (Dockerfile, Procfile, package.json).
 function entryPoints(brain, files) {
   const known = new Set(files), out = [], seen = new Set();
   const add = (file, line, why) => { const k = `${file}:${line}`; if (!seen.has(k)) { seen.add(k); out.push({ file, line, why }); } };
   const read = (f) => { try { return fs.readFileSync(path.join(brain.root, f), 'utf8'); } catch { return ''; } };
+  // Every launcher in the repo (Dockerfile, Makefile, justfile, scripts, npm, compose, CI, k8s,
+  // systemd, platform files, console scripts, main classes, brain/boot.yaml), followed to code.
+  const launch = discoverLaunch(brain.root, files, known);
+  for (const e of launch.entries) { out.push(e); seen.add(`${e.file}:${e.line}`); }
   for (const f of files.filter((x) => !/(^|\/)(test|tests|testing|examples?|docs?)\//.test(x))) {
     const base = path.basename(f);
-    if (/^Dockerfile|\.dockerfile$/i.test(base)) {
-      read(f).split('\n').forEach((l, i) => { const m = l.match(/^\s*(CMD|ENTRYPOINT)\s+(.*)$/i); if (m) { add(f, i + 1, `${m[1].toUpperCase()} ${m[2].trim().slice(0, 80)}`); for (const x of filesFromCommand(m[2], known, path.dirname(f) === '.' ? '' : `${path.dirname(f)}/`)) add(x, 1, `started by ${f}`); } });
-    } else if (base === 'Procfile') {
-      read(f).split('\n').forEach((l, i) => { const m = l.match(/^(\w+):\s*(.*)$/); if (m) { add(f, i + 1, `${m[1]}: ${m[2].slice(0, 80)}`); for (const x of filesFromCommand(m[2], known)) add(x, 1, `started by Procfile ${m[1]}`); } });
-    } else if (base === 'package.json' && !f.includes('node_modules')) {
-      let pkg; try { pkg = JSON.parse(read(f)); } catch { continue; }
-      const dir = path.dirname(f) === '.' ? '' : path.dirname(f);
-      const rel = (p) => path.join(dir, String(p).replace(/^\.\//, ''));
-      for (const k of ['start', 'serve', 'dev']) if (pkg.scripts?.[k]) for (const x of filesFromCommand(pkg.scripts[k], new Set([...known].map((y) => dir ? y.replace(`${dir}/`, '') : y)))) add(rel(x), 1, `npm ${k}: ${pkg.scripts[k].slice(0, 60)}`);
-      if (typeof pkg.main === 'string' && known.has(rel(pkg.main))) add(rel(pkg.main), 1, 'package main');
-      for (const [name, bin] of Object.entries(typeof pkg.bin === 'string' ? { [pkg.name || 'bin']: pkg.bin } : pkg.bin || {})) if (known.has(rel(bin))) add(rel(bin), 1, `bin ${name}`);
-    } else if (base === 'manage.py' || base === 'wsgi.py' || base === 'asgi.py' || base === '__main__.py') {
-      add(f, 1, base);
-    }
+    if (base === 'manage.py' || base === 'wsgi.py' || base === 'asgi.py' || base === '__main__.py') add(f, 1, base);
   }
   const proseCache = new Map();
   const prose = (f) => { if (!proseCache.has(f)) proseCache.set(f, multilineStrings(read(f).split('\n'), f)); return proseCache.get(f); };
   const TESTISH = /(^|\/)(test|tests|testing|examples?|docs?)\//;
   // Code lines that start something (git grep: one call, no file reads).
-  const re = '__name__\\s*==|func\\s+main\\s*\\(|void\\s+main\\s*\\(|fun\\s+main\\s*\\(|@SpringBootApplication|=\\s*(FastAPI|Flask|Quart|Starlette|Sanic|Litestar)\\(|def\\s+create_app\\(|uvicorn\\.run\\(|app\\.run\\(|run_app\\(|\\.listen\\(|ListenAndServe|\\.Run\\(';
+  const re = 'fn\\s+main\\s*\\(|int\\s+main\\s*\\(|Main\\s*\\(|^@main|__name__\\s*==|func\\s+main\\s*\\(|void\\s+main\\s*\\(|fun\\s+main\\s*\\(|@SpringBootApplication|=\\s*(FastAPI|Flask|Quart|Starlette|Sanic|Litestar)\\(|def\\s+create_app\\(|uvicorn\\.run\\(|app\\.run\\(|run_app\\(|\\.listen\\(|ListenAndServe|\\.Run\\(';
   for (const l of (brain.git(['grep', '-n', '-I', '--untracked', '-E', re]) || '').split('\n').filter(Boolean)) {
     const m = l.match(/^(.*?):(\d+):(.*)$/);
     if (!m || !CODE_EXT.test(m[1]) || /(^|\/)(test|tests|testing|examples?|docs?|scripts\/bench)\/|_test\.|\.test\.|Test\./.test(m[1]) || m[1].startsWith('brain/')) continue;
     for (const [rx, why, ext] of ENTRY_LINES) if (ext.test(m[1]) && rx.test(m[3])) { if (!prose(m[1]).has(Number(m[2]))) add(m[1], Number(m[2]), why); break; }
   }
+  out.launch = launch;
   return out;
 }
 
@@ -144,14 +124,19 @@ const ENV_RES = [
   [/process\.env\[\s*['"]([A-Z][A-Z0-9_]+)['"]\s*\]/g, true],
   [/System\.getenv\(\s*"([A-Z][A-Z0-9_]+)"\s*\)/g, true],
   [/os\.(?:Getenv|LookupEnv)\(\s*"([A-Z][A-Z0-9_]+)"\s*\)/g, false],
-  [/\$\{([A-Z][A-Z0-9_]+)\}/g, true], // Spring/compose placeholders
+  // Spring/compose placeholders inside a quoted string ("${DB_URL}", "${PORT:8080}" has a default);
+  // a JS template literal (`${NAME}`) is not an env read.
+  [/(?<!`[^`]*)["']\$\{([A-Z][A-Z0-9_]+)\}/g, true],
+  [/["']\$\{([A-Z][A-Z0-9_]+):[^}]*\}/g, false],
 ];
 export function envReads(lines, from = 1, to = lines.length, prose = new Set()) {
   const out = [];
   for (let i = from; i <= to && i <= lines.length; i++) {
     const l = lines[i - 1] || '';
     if (prose.has(i) || /^\s*(?:\/\/|#|\*)/.test(l)) continue;
-    for (const [re, required] of ENV_RES) for (const m of l.matchAll(re)) out.push({ name: m[1], required, line: i });
+    // A read that is tested (if (X), X ? a : b, X !== 'off', a || X) has a fallback: not required.
+    const guarded = (m) => { const before = l.slice(0, m.index), after = l.slice(m.index + m[0].length); return /(\bif\s*\(\s*|!|&&\s*|\|\|\s*|\?\s*|:\s*)$/.test(before) && /^\s*(\)|\?|[!=]==?|&&|\|\||;|,)/.test(after) || /^\s*(\?(?!\.)|[!=]==?)/.test(after); };
+    for (const [re, required] of ENV_RES) for (const m of l.matchAll(re)) out.push({ name: m[1], required: required && !guarded(m), line: i });
   }
   return out;
 }
@@ -193,7 +178,7 @@ export function bootMap(brain, { depth = 4, max = 400 } = {}) {
   const code = loadCodeIndex(brain);
   const files = Object.keys(code.files);
   let all = files;
-  const extra = (brain.git(['ls-files', '--cached', '--others', '--exclude-standard']) || '').split('\n').filter((f) => f && /(^|\/)(Dockerfile[^/]*|[^/]*\.dockerfile|Procfile|package\.json|(docker-)?compose[\w.-]*\.ya?ml|manage\.py|wsgi\.py|asgi\.py|__main__\.py)$/i.test(f) && !f.includes('node_modules'));
+  const extra = (brain.git(['ls-files', '--cached', '--others', '--exclude-standard']) || '').split('\n').filter((f) => f && (launcherKind(f, brain.root) || /(^|\/)(manage|wsgi|asgi|__main__)\.py$/.test(f)));
   all = [...new Set([...files, ...extra])];
   const entries = entryPoints(brain, all);
   const texts = new Map();
@@ -205,7 +190,8 @@ export function bootMap(brain, { depth = 4, max = 400 } = {}) {
   // Which entries start the service, and which are one-off scripts (release tools, seeders): the
   // chain starts from the service's when there are any.
   const SCRIPT = (e) => /python __main__ block/.test(e.why) && !/started by|npm|bin /.test(e.why) || /(^|\/)(scripts?|tools|hack|ci|bin)\//.test(e.file);
-  const codeEntries = entries.filter((x) => CODE_EXT.test(x.file) && !/\.(ya?ml|json)$/.test(x.file));
+  const launcherFiles = new Set(entries.launch?.launcherFiles || []);
+  const codeEntries = entries.filter((x) => CODE_EXT.test(x.file) && !/\.(ya?ml|json|toml)$/.test(x.file) && !launcherFiles.has(x.file));
   const service = codeEntries.filter((e) => !SCRIPT(e));
   const roots = service.length ? service : codeEntries;
   const scripts = service.length ? codeEntries.filter(SCRIPT) : [];
@@ -233,7 +219,8 @@ export function bootMap(brain, { depth = 4, max = 400 } = {}) {
   const known = new Set(files);
   for (const e of roots) {
     const defs = syms(e.file);
-    const around = defs.filter((x) => x.kind !== 'class' && x.line <= e.line && x.end >= e.line).pop();
+    const named = e.sym && defs.find((x) => x.name === e.sym && CALLABLE.has(x.kind));
+    const around = named || defs.filter((x) => x.kind !== 'class' && x.line <= e.line && x.end >= e.line).pop();
     if (around) push(around, 0, `entry: ${e.why}`);
     loadModule(e.file, 0, `entry: ${e.why}`);
   }
@@ -247,17 +234,30 @@ export function bootMap(brain, { depth = 4, max = 400 } = {}) {
     for (const name of names) for (const t of resolve(code, s.file, lines, name)) push(t, d + 1, s.name);
   }
   const seenEnv = new Map();
-  for (const v of env) { const k = v.name; if (!seenEnv.has(k) || v.required && !seenEnv.get(k).required) seenEnv.set(k, v); }
+  // A variable some read in the same file tests first (if (X) use(X)) has a fallback there.
+  const tested = new Set(env.filter((v) => !v.required).map((v) => `${v.file}\0${v.name}`));
+  for (const v of env) { if (v.required && tested.has(`${v.file}\0${v.name}`)) v.required = false; const k = v.name; if (!seenEnv.has(k) || v.required && !seenEnv.get(k).required) seenEnv.set(k, v); }
   const list = [...chain.values()];
-  return { entries, scripts, modules: [...loaded.keys()], chain: list, env: [...seenEnv.values()], infra: composeServices(brain, all), files: new Set([...list.map((c) => c.s.file), ...roots.map((e) => e.file), ...loaded.keys()]), keys: new Set(list.map((c) => `${c.s.file}\0${c.s.name}`)) };
+  return { launch: entries.launch, entries, scripts, modules: [...loaded.keys()], chain: list, env: [...seenEnv.values()], infra: composeServices(brain, all), files: new Set([...list.map((c) => c.s.file), ...roots.map((e) => e.file), ...loaded.keys()]), keys: new Set(list.map((c) => `${c.s.file}\0${c.s.name}`)) };
 }
 
 export function formatBoot(b, { limit = 30 } = {}) {
   const out = [`boot: ${b.entries.length - (b.scripts?.length || 0)} entry point(s), ${b.chain.length} definition(s) on the startup chain, ${b.env.length} env var(s), ${b.infra.length} service(s)`];
-  if (!b.entries.length) { out.push('No entry point found (no main, server start, app factory, Dockerfile CMD, Procfile or start script).'); return out.join('\n'); }
+  if (!b.entries.length) { out.push('No entry point found: no main, server start or app factory in the code, and no launcher command that reaches code.'); if (b.launch?.untraced.length) for (const u of b.launch.untraced.slice(0, 10)) out.push(`  not traced: ${u.file}:${u.line} ${u.name}: ${u.cmd}`); out.push('Record how it starts with `boot add "<command or file>" --why "..."`.'); return out.join('\n'); }
   out.push('', 'ENTRY');
   for (const e of b.entries.slice(0, 12)) out.push(`  ${e.file}:${e.line}  ${e.why}`);
   if (b.scripts?.length) out.push(`  (and ${b.scripts.length} script(s) run by hand, left off the chain: ${b.scripts.slice(0, 4).map((e) => e.file).join(', ')}${b.scripts.length > 4 ? ', ...' : ''})`);
+  const L = b.launch;
+  if (L) {
+    const kinds = Object.entries(L.kinds).map(([k, n]) => `${k} ${n}`).join(', ');
+    out.push('', `LAUNCHERS READ: ${kinds || 'none'} (${L.starts} start command(s) followed to code)`);
+    if (L.untraced.length) {
+      out.push('', 'NOT TRACED: start commands that reach no code this repo shows (read these yourself; they may start the service)');
+      for (const u of L.untraced.slice(0, 10)) out.push(`  ${u.file}:${u.line} ${u.name}: ${u.cmd}`);
+      if (L.untraced.length > 10) out.push(`  ... ${L.untraced.length - 10} more`);
+    }
+    out.push('', 'This map covers what the repo shows. A start set outside it (cloud console, a deploy repo, a manual step) is unknown: record it with `boot add "<command or file>" --why "..."`.');
+  }
   if (b.modules?.length > 1) out.push('', `MODULES LOADED AT START (${b.modules.length}): ${b.modules.slice(0, 10).join(', ')}${b.modules.length > 10 ? ', ...' : ''}`);
   out.push('', 'STARTUP CHAIN (depth, definition, called from)');
   for (const c of [...b.chain].sort((x, y) => x.depth - y.depth).slice(0, limit)) out.push(`  ${c.depth} ${c.s.file}:${c.s.line} ${c.s.name}  <- ${c.via}`);
@@ -271,4 +271,63 @@ export function formatBoot(b, { limit = 30 } = {}) {
     for (const s of b.infra.slice(0, 15)) out.push(`  ${s.name}${s.image ? ` (${s.image})` : ''}${s.depends.length ? `  waits for ${s.depends.join(', ')}` : ''}  in ${s.file}`);
   }
   return out.join('\n');
+}
+
+// What a boot map says, in a form that changes only when the way the system starts changes.
+export function bootSignature(b) {
+  const parts = [
+    ...b.entries.map((e) => `${e.file}:${e.why.replace(/:\s.*$/, '')}`),
+    ...b.env.filter((v) => v.required).map((v) => `env ${v.name}`),
+    ...b.infra.map((s) => `svc ${s.name}`),
+    ...(b.launch?.untraced || []).map((u) => `untraced ${u.file} ${u.cmd}`),
+  ];
+  return hash([...new Set(parts)].sort().join('\n'));
+}
+
+// The boot sequence as a brain neuron (facet.boot), written when the brain is built and refreshed
+// with `boot --write`: its on_fire says how the system starts, its paths are the launchers and
+// entry files (so an edit there fires it), and its facts anchor the startup definitions so a change
+// to them is flagged like any other fact. `check` says when the repo's boot map no longer matches.
+export const BOOT_ID = 'facet.boot';
+export function writeBoot(brain, b = bootMap(brain)) {
+  const prev = brain.get(BOOT_ID);
+  const root = [...brain.loadNodes().values()].find((n) => n.kind === 'vision');
+  const service = b.entries.filter((e) => !(b.scripts || []).includes(e));
+  const codeStarts = service.filter((e) => CODE_EXT.test(e.file) && !(b.launch?.launcherFiles || []).includes(e.file) && !/\.(ya?ml|json|toml)$/.test(e.file));
+  const launchers = service.filter((e) => (b.launch?.launcherFiles || []).includes(e.file));
+  const req = b.env.filter((v) => v.required);
+  const short = (s, n) => (s.length > n ? `${s.slice(0, n - 3)}...` : s);
+  const onFire = [
+    codeStarts.length ? `Starts at ${[...new Set(codeStarts.map((e) => e.file))].slice(0, 4).join(', ')}` : 'No code entry point found',
+    launchers.length ? `launched by ${[...new Set(launchers.map((e) => short(`${e.file}:${e.line} ${e.why}`, 70)))].slice(0, 3).join('; ')}` : '',
+    b.modules?.length ? `${b.modules.length} modules load at start` : '',
+    req.length ? `required env: ${req.slice(0, 8).map((v) => v.name).join(', ')}${req.length > 8 ? ', ...' : ''}` : 'no required env found',
+    b.infra.length ? `services: ${b.infra.slice(0, 6).map((s) => s.name).join(', ')}` : '',
+    b.launch?.untraced.length ? `${b.launch.untraced.length} start command(s) not traced to code (see body; resolve them and record with boot add)` : '',
+  ].filter(Boolean).join('. ') + '. Changes on this path can stop the service starting: review lists them under STARTUP PATH.';
+  const files = [...new Set([...service.map((e) => e.file), ...(b.launch?.launcherFiles || []).filter((f) => service.some((e) => e.file === f))])].filter((f) => f !== 'brain/boot.yaml');
+  const n = prev || {
+    id: BOOT_ID, kind: 'facet', title: 'Boot sequence: how the system starts', parent: root?.id, lifecycle: 'active', version: 0, created: today(),
+    summary: 'How this system starts: the launchers (Dockerfile, Makefile, scripts, compose, CI, manifests), the entry code they run, the definitions and modules on the way up, the env it needs and the services it waits for. Read before changing startup code or config.',
+    receptors: { terms: ['boot', 'startup', 'start up', 'server start', 'entry point', 'entrypoint', 'does not start', 'won\'t start', 'crash on start', 'env var', 'environment variable', 'dockerfile', 'makefile', 'deploy'], symbols: [], paths: [] },
+    refs: [], tags: [], facets: [], body: '',
+  };
+  n.on_fire = onFire;
+  n.receptors = { ...n.receptors, paths: files.slice(0, 40) };
+  // Facts on the first definitions of the chain, so a change to them is flagged.
+  const code = loadCodeIndex(brain);
+  const facts = [];
+  for (const c of b.chain.filter((x) => x.depth <= 1).slice(0, 6)) facts.push(`startup runs ${c.s.name} (${c.depth === 0 ? c.via.replace(/^entry: /, '') : `from ${c.via}`}) @${c.s.name}`);
+  const readers = new Map();
+  for (const v of req) { const s = allSymbols(code).find((x) => x.file === v.file && x.line <= v.line && x.end >= v.line && CALLABLE.has(x.kind)); if (s && !readers.has(s.name)) readers.set(s.name, []); if (s) readers.get(s.name).push(v.name); }
+  for (const [name, vars] of [...readers].slice(0, 4)) facts.push(`${name} needs ${vars.join(', ')} set at start (read with no default) @${name}`);
+  n.facts = facts.length ? facts.map((t) => stampFact(brain, code, n, short(t, 200)).text) : undefined;
+  const digest = formatBoot(b, { limit: 20 });
+  n.body = `## Digest\n\n${n.on_fire}\n\n## Boot map\n\n\`\`\`\n${digest}\n\`\`\`\n\n## Body\n\nGenerated by \`neurolane boot --write\` from the repo's launchers and code. Ways it starts that the repo can't show live in brain/boot.yaml (\`boot add\`). The map, on_fire and facts are rewritten on refresh; edit the summary freely.\n`;
+  n.boot_signature = bootSignature(b);
+  n.version = (n.version || 0) + 1;
+  n.updated = today();
+  if (prev) n.changelog = [...(n.changelog || []), `${today()} v${n.version}: boot sequence refreshed`];
+  brain.saveNode(n);
+  return n;
 }
