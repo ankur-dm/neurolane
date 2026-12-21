@@ -206,7 +206,7 @@ function routeAt(line, ext) {
 // contents are kept (a changed rate inside quotes is a changed behaviour); they are only blanked
 // on a copy, to find where comments start. Whitespace outside strings is dropped, so re-indenting
 // or wrapping a call over two lines leaves the hash alone.
-export const HASH_V = 2; // bump when what the hash covers changes: older stamps read as unverified
+export const HASH_V = 3; // bump when what the hash covers changes: older stamps read as unverified (3: where definitions start and end)
 // Where indentation is syntax (Python), each line keeps its indent relative to the first.
 function codeOnly(body, indented = false) {
   const out = [], base = indented ? indentOf(body[0] || '') : 0;

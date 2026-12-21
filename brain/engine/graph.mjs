@@ -76,7 +76,8 @@ function lite(n) {
 // Receptor tables (terms, symbols, paths) for a set of neurons. Also used to match
 // another session's provisional neurons, which aren't in this checkout's index.
 export function receptorIndex(nodes) {
-  const rec = { terms: {}, symbols: {}, paths: [] };
+  // No prototype: a term or symbol called `constructor` must not find Object's own.
+  const rec = { terms: Object.create(null), symbols: Object.create(null), paths: [] };
   for (const n of nodes) {
     const add = (t, w) => {
       const key = stemmedLine(t).trim();
@@ -105,7 +106,12 @@ export function buildIndex(brain) {
   idx.receptors = receptorIndex([...nodes.values()].filter(isLive));
   fs.mkdirSync(brain.dir, { recursive: true });
   const nodesOut = { generated: idx.generated, nodes: idx.nodes, children: idx.children };
-  fs.writeFileSync(path.join(brain.dir, 'index.json'), JSON.stringify(nodesOut, null, 1));
+  // Only the time differs: write the old text back (its new mtime says it is fresh), so a read-only
+  // command such as `review` leaves no change in git.
+  const file = path.join(brain.dir, 'index.json');
+  let old = null; try { old = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { /* none yet */ }
+  if (old && JSON.stringify({ ...old, generated: 0 }) === JSON.stringify({ ...nodesOut, generated: 0 })) nodesOut.generated = old.generated;
+  fs.writeFileSync(file, JSON.stringify(nodesOut, null, 1));
   fs.writeFileSync(path.join(brain.dir, 'receptors.json'), JSON.stringify(idx.receptors, null, 1));
   return idx;
 }

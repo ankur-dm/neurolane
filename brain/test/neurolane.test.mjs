@@ -1051,8 +1051,8 @@ test('ask answers a where-question in one call with the owning neuron and file:l
 test('a fact anchored to code is flagged when that code changes, and refresh re-stamps it', () => {
   const s = sandbox(); seedCode(s);
   const added = s.neurolane('fact', 'be.signup-validator', 'passwords need 12 or more characters @checkPassword');
-  assert.match(added, /@checkPassword#v2\.[0-9a-f]{8}/);
-  assert.match(s.read('be.signup-validator'), /facts:\s+(- |\[)"?passwords need 12 or more characters @checkPassword#v2\.[0-9a-f]{8}/);
+  assert.match(added, /@checkPassword#v3\.[0-9a-f]{8}/);
+  assert.match(s.read('be.signup-validator'), /facts:\s+(- |\[)"?passwords need 12 or more characters @checkPassword#v3\.[0-9a-f]{8}/);
   assert.doesNotMatch(s.neurolane('ask', 'how long must passwords be'), /code changed since/);
   const f = path.join(s.dir, 'src/server/validators/signup.ts');
   fs.writeFileSync(f, fs.readFileSync(f, 'utf8').replace('>= 12', '>= 8'));
@@ -1101,9 +1101,9 @@ test('facts anchor to a file, a file:method or a Class.method, and a deleted anc
   const s = sandbox(); seedCode(s);
   fs.writeFileSync(path.join(s.dir, 'src/server/validators/Policy.java'), 'public class Policy {\n  public int minLength() {\n    return 12;\n  }\n  public int maxLength() {\n    return 64;\n  }\n}\n');
   const add = (t) => s.neurolane('fact', 'be.signup-validator', t);
-  assert.match(add('signup rules live here @src/server/validators/signup.ts.'), /@src\/server\/validators\/signup\.ts#v2\.[0-9a-f]{8}\./);
-  assert.match(add('minimum is 12 @src/server/validators/Policy.java:minLength'), /Policy\.java:minLength#v2\.[0-9a-f]{8}/);
-  assert.match(add('maximum is 64 @Policy.maxLength()'), /@Policy\.maxLength#v2\.[0-9a-f]{8}/);
+  assert.match(add('signup rules live here @src/server/validators/signup.ts.'), /@src\/server\/validators\/signup\.ts#v3\.[0-9a-f]{8}\./);
+  assert.match(add('minimum is 12 @src/server/validators/Policy.java:minLength'), /Policy\.java:minLength#v3\.[0-9a-f]{8}/);
+  assert.match(add('maximum is 64 @Policy.maxLength()'), /@Policy\.maxLength#v3\.[0-9a-f]{8}/);
   const p = path.join(s.dir, 'src/server/validators/Policy.java');
   fs.writeFileSync(p, fs.readFileSync(p, 'utf8').replace('return 64', 'return 80'));
   const list = s.neurolane('fact', 'be.signup-validator', '--list');
@@ -1176,12 +1176,12 @@ test('old stamps read as unverified, @Class#method anchors, dotted config keys',
   fs.writeFileSync(path.join(s.dir, 'src/server/validators/Policy.java'), 'public class Policy {\n  public int compute() {\n    return 12;\n  }\n}\n');
   fs.writeFileSync(path.join(s.dir, 'src/server/application.properties'), 'jwt.expiration=86400000\nserver.port=8080\n');
   const add = (t) => s.neurolane('fact', 'be.signup-validator', t);
-  assert.match(add('twelve is the minimum @Policy#compute'), /@Policy#compute#v2\.[0-9a-f]{8}(\s|$)/, 'member kept whole, stamped once');
-  assert.match(add('tokens last a day @src/server/application.properties:jwt.expiration'), /:jwt\.expiration#v2\.[0-9a-f]{8}/);
+  assert.match(add('twelve is the minimum @Policy#compute'), /@Policy#compute#v3\.[0-9a-f]{8}(\s|$)/, 'member kept whole, stamped once');
+  assert.match(add('tokens last a day @src/server/application.properties:jwt.expiration'), /:jwt\.expiration#v3\.[0-9a-f]{8}/);
   assert.doesNotMatch(add('x @src/server/application.properties:jwt.expiration'), /Not found/);
   // A stamp from before 0.7.0 (no version) is neither ok nor stale.
   const f = path.join(s.dir, 'brain/nodes/be.signup-validator.md');
-  fs.writeFileSync(f, fs.readFileSync(f, 'utf8').replace(/@Policy#compute#v2\.[0-9a-f]{8}/, '@Policy#compute#abcdef12'));
+  fs.writeFileSync(f, fs.readFileSync(f, 'utf8').replace(/@Policy#compute#v3\.[0-9a-f]{8}/, '@Policy#compute#abcdef12'));
   const list = s.neurolane('fact', 'be.signup-validator', '--list');
   assert.match(list, /@Policy#compute#abcdef12  UNVERIFIED/);
   const check = s.neurolane('check');
@@ -1324,6 +1324,18 @@ test('brackets inside regex and nested template literals do not hide the functio
   assert.deepEqual(scanText(src, 'a.js').filter((x) => x.kind === 'function').map((x) => [x.name, x.line, x.end]), [['open', 1, 3], ['half', 4, 6], ['text', 7, 9], ['last', 10, 12]]);
 });
 
+test('a read-only command leaves the brain unchanged in git, and a term may be called constructor', () => {
+  const s = sandbox(); seedReview(s);
+  s.neurolane('add', 'be.ctor', '--kind', 'impl-be', '--parent', 'story.signup', '--title', 'Setup', '--summary', 'Object setup', '--terms', 'constructor,toString', '--symbols', 'constructor');
+  assert.doesNotMatch(s.neurolane('check'), /TypeError/);
+  assert.match(s.neurolane('ignite', '--text', 'change the constructor'), /be\.ctor/);
+  s.git('add', '-A'); s.git('commit', '-qm', 'ctor');
+  const later = new Date(Date.now() + 5000);
+  fs.utimesSync(path.join(s.dir, 'brain/nodes/be.ctor.md'), later, later); // as after a checkout: the index looks old
+  s.neurolane('review');
+  assert.equal(s.git('status', '--porcelain').toString().trim(), '');
+});
+
 test('review flags calls to a removed function, against a base commit given by --base', () => {
   const s = sandbox(); seedReview(s);
   s.git('checkout', '-qb', 'feature');
@@ -1426,8 +1438,8 @@ test('the boot sequence is kept in the brain as facet.boot, with facts on startu
   const out = s.neurolane('boot', '--write');
   assert.match(out, /Wrote facet\.boot: Starts at app\/main\.py[^\n]*required env: DATABASE_URL/);
   const facts = s.neurolane('fact', 'facet.boot', '--list');
-  assert.match(facts, /startup runs create_app[^\n]*@create_app#v2\./);
-  assert.match(facts, /load_settings needs DATABASE_URL set at start[^\n]*@load_settings#v2\./);
+  assert.match(facts, /startup runs create_app[^\n]*@create_app#v3\./);
+  assert.match(facts, /load_settings needs DATABASE_URL set at start[^\n]*@load_settings#v3\./);
   assert.match(s.neurolane('read', 'facet.boot', '--tier', 'full'), /Dockerfile:2 CMD/);
   assert.doesNotMatch(s.neurolane('check'), /how the system starts has changed/);
   // A new required env var on the way up: the recorded sequence no longer matches.
