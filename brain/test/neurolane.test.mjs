@@ -1339,3 +1339,61 @@ test('a fact is stale only when the change touches what it says; a change elsewh
   fs.writeFileSync(util, fs.readFileSync(util, 'utf8').replace('    return 300', '    # the paid tier\n    return 300'));
   assert.doesNotMatch(s.neurolane('fact', 'be.runs', '--list'), /STALE/);
 });
+
+// ---------- boot: entry points, the startup chain, env it needs; review ranks it first ----------
+function seedBoot(s) {
+  seed(s);
+  const w = (f, body) => { fs.mkdirSync(path.dirname(path.join(s.dir, f)), { recursive: true }); fs.writeFileSync(path.join(s.dir, f), body); };
+  w('app/main.py', 'from app.factory import create_app\n\napp = create_app()\n');
+  w('app/factory.py', 'from app.dirs import build_directory\nfrom app.settings import load_settings\n\n\ndef create_app():\n    cfg = load_settings()\n    build_directory(cfg.root)\n    return cfg\n');
+  w('app/settings.py', 'import os\n\n\ndef load_settings():\n    url = os.environ["DATABASE_URL"]\n    debug = os.getenv("DEBUG")\n    return url\n');
+  w('app/dirs.py', 'def build_directory(root):\n    return root\n');
+  w('app/report.py', 'def monthly_report(rows):\n    return len(rows)\n');
+  w('Dockerfile', 'FROM python:3.12\nCMD ["uvicorn", "app.main:app"]\n');
+  w('docker-compose.yml', 'services:\n  api:\n    build: .\n    depends_on:\n      - db\n  db:\n    image: postgres:16\n');
+  s.git('add', '-A'); s.git('commit', '-qm', 'base');
+}
+
+test('boot finds the entry points, the startup chain, the env it reads and the compose services', () => {
+  const s = sandbox(); seedBoot(s);
+  const out = s.neurolane('boot');
+  assert.match(out, /Dockerfile:2\s+CMD \["uvicorn", "app\.main:app"\]/);
+  assert.match(out, /app\/main\.py:1\s+started by Dockerfile/);
+  assert.match(out, /1 app\/factory\.py:5 create_app\s+<- app\/main\.py \(module code\)/);
+  assert.match(out, /2 app\/dirs\.py:1 build_directory\s+<- create_app/);
+  assert.match(out, /DATABASE_URL required\s+at app\/settings\.py:5/);
+  assert.match(out, /DEBUG\s+at app\/settings\.py:6/);
+  assert.match(out, /api\s+waits for db/);
+  assert.match(out, /db \(postgres:16\)/);
+  assert.doesNotMatch(out, /monthly_report/); // not on the way up
+});
+
+test('review puts a break on the startup path and a new required env var first', () => {
+  const s = sandbox(); seedBoot(s);
+  const dirs = path.join(s.dir, 'app/dirs.py'), st = path.join(s.dir, 'app/settings.py'), rep = path.join(s.dir, 'app/report.py');
+  fs.writeFileSync(dirs, 'def build_directory(root, run_id):\n    return root\n');
+  fs.writeFileSync(st, fs.readFileSync(st, 'utf8').replace('    return url', '    key = os.environ["SIGNING_KEY"]\n    return url'));
+  fs.writeFileSync(rep, 'def monthly_report(rows):\n    return sum(rows)\n');
+  const out = s.neurolane('review');
+  assert.match(out, /STARTUP PATH/);
+  assert.match(out, /BREAK app\/factory\.py:7 build_directory\(\): missing run_id[^\n]*the service may not start/);
+  assert.match(out, /NEW REQUIRED ENV SIGNING_KEY at app\/settings\.py:7/);
+  assert.match(out, /changed on the startup chain: [^\n]*build_directory/);
+  assert.doesNotMatch(out.split('CALLS THAT')[0], /monthly_report/); // off the startup path
+  const j = JSON.parse(s.neurolane('review', '--json'));
+  assert.deepEqual(j.startup.env.map((v) => v.name), ['SIGNING_KEY']);
+});
+
+test('a settings class is read as env vars, and a new required field is a startup risk in review', () => {
+  const s = sandbox(); seedBoot(s);
+  const cfg = path.join(s.dir, 'app/config.py');
+  fs.writeFileSync(cfg, 'from pydantic_settings import BaseSettings\n\n\nclass Settings(BaseSettings):\n    """Read from the environment."""\n    API_PREFIX: str = "/api"\n    SECRET_KEY: str\n\n\nsettings = Settings()\n');
+  const main = path.join(s.dir, 'app/main.py');
+  fs.writeFileSync(main, 'from app.config import settings\n' + fs.readFileSync(main, 'utf8'));
+  s.git('add', '-A'); s.git('commit', '-qm', 'settings');
+  const boot = s.neurolane('boot');
+  assert.match(boot, /SECRET_KEY required\s+at app\/config\.py:7/);
+  assert.match(boot, /API_PREFIX\s+at app\/config\.py:6/);
+  fs.writeFileSync(cfg, fs.readFileSync(cfg, 'utf8').replace('    SECRET_KEY: str\n', '    SECRET_KEY: str\n    PAYMENTS_TOKEN: str\n'));
+  assert.match(s.neurolane('review'), /NEW REQUIRED ENV PAYMENTS_TOKEN at app\/config\.py:8/);
+});

@@ -253,7 +253,16 @@ export function scanText(text, file) {
     else if (/;\s*$/.test(lines[s.line - 1]) && !py) end = s.line;
     else {
       end = lines.length;
-      for (let j = s.line; j < lines.length; j++) {
+      // A header over several lines (def f(\n    a,\n) -> T:) ends where its brackets close.
+      let from = s.line;
+      if (py) {
+        let depth = 0;
+        for (let j = s.line - 1; j < Math.min(lines.length, s.line + 60); j++) {
+          for (const ch of stripStrings(lines[j]).replace(/#.*$/, '')) { if ('([{'.includes(ch)) depth++; else if (')]}'.includes(ch)) depth--; }
+          if (depth <= 0) { from = j + 1; break; }
+        }
+      }
+      for (let j = from; j < lines.length; j++) {
         const l = lines[j];
         if (!l.trim() || indentOf(l) > s.indent || lineComment.test(l) && indentOf(l) >= s.indent) continue;
         if (!py && /^\s*[}\])]/.test(l)) { end = j + 1; break; }
@@ -415,6 +424,56 @@ export function misfit(sig, call) {
   const reqMissing = sig.req.filter((n) => !given.has(n));
   if (reqMissing.length) return `missing keyword ${reqMissing.join(', ')}`;
   return '';
+}
+
+// Import statements of a file, each joined onto one line (import {\n a,\n b\n} from './x').
+export function importStatements(lines) {
+  const out = [];
+  const open = (t) => (t.match(/[({]/g) || []).length > (t.match(/[)}]/g) || []).length;
+  for (let i = 0; i < lines.length && out.length < 400; i++) {
+    const l = lines[i];
+    if (!(/^\s*(?:import|from|using|#include|use)\b/.test(l) || /\brequire\s*\(/.test(l))) continue;
+    let st = l;
+    for (let j = i + 1; j < Math.min(lines.length, i + 60) && open(st); j++) st += ' ' + lines[j];
+    out.push(st);
+  }
+  return out;
+}
+// Does a file import this name, from a module that could be `from` (a file of the repo: its name
+// or folder must appear in the statement)? Without `from`: any import of the name.
+export function imports(lines, name, from = null) {
+  const re = new RegExp(`(?<![\\w$])${name.replace(/\$/g, '\\$')}(?![\\w$])`);
+  const stem = from && path.basename(from).replace(/\.[^.]+$/, '').replace(/^index$|^__init__$/, path.basename(path.dirname(from)));
+  return importStatements(lines).some((l) => re.test(l.replace(new RegExp(`\\bas\\s+${name.replace(/\$/g, '\\$')}\\b`), '')) && (!stem || new RegExp(`(?<![\\w$])${stem.replace(/[.$]/g, '\\$&')}(?![\\w$])`).test(l)));
+}
+
+// Lines inside a string that spans lines (Python docstrings, template literals, Go raw strings,
+// Kotlin/Java text blocks): their text is prose or a template, never a call.
+export function multilineStrings(lines, file) {
+  const out = new Set();
+  const marks = /\.py$/i.test(file) ? /"""|'''/g : /\.(go|m?[jt]sx?|cjs)$/i.test(file) ? /`/g : /\.(kt|kts|java|scala|groovy|swift|dart)$/i.test(file) ? /"""/g : null;
+  // Block comments (/** javadoc */) in C-like languages: prose that names methods. A line counts
+  // when it starts inside one or starts one.
+  if (!/\.py$/i.test(file)) {
+    let inBlock = false;
+    lines.forEach((l, i) => {
+      const m = stripStrings(l);
+      if (inBlock || /^\s*\/\*/.test(m)) out.add(i + 1);
+      for (let k = 0; ;) {
+        const at = m.indexOf(inBlock ? '*/' : '/*', k);
+        if (at < 0) break;
+        inBlock = !inBlock; k = at + 2;
+      }
+    });
+  }
+  if (!marks) return out;
+  let open = null;
+  lines.forEach((l, i) => {
+    const started = open;
+    for (const h of [...l.replace(/\\./g, '__').matchAll(marks)].map((m) => m[0])) { if (!open) open = h; else if (h === open) open = null; }
+    if (started || open) out.add(i + 1);
+  });
+  return out;
 }
 
 const cacheFile = (brain) => path.join(brain.dir, '.index', 'code.json');

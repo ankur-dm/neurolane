@@ -94,3 +94,8 @@ synapses:
     note: review answers 'who calls this' with exact lines, so agents check them instead of grepping
     provisional: true
     lane: claude-project-thread-jt7197
+  - from: impl-be.review
+    to: impl-be.boot
+    type: depends_on
+    weight: 0.8
+    note: review ranks changes on the startup path first, from bootMap

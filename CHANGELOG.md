@@ -7,12 +7,14 @@ All notable changes to neurolane are recorded here. The format follows [Keep a C
 ### Added
 
 - `review [--base <ref>] [--json]`: a code review in one call. It diffs the working tree against a base (by default where the branch left main, else HEAD) and lists each changed definition (added, changed, removed, signature before and after) with its callers, then every call whose arguments no longer fit the signature it calls now, or that calls a function the change removed. Calls are resolved conservatively (same file, imports, `self`/`this`, a known class or module, Go receivers) and left alone where a regex can't be sure (unknown receivers, overloads it can't see, plain JavaScript, constructors in Java and Kotlin). It also lists the facts the change touches and the owning neurons and rules. On six public repos (Python, Go, Java, Kotlin, TypeScript) it raised alarms on 0 of 180 commits it was tuned on and 1 of 215 held-out commits (a method turned into an attribute, now skipped); on planted signature breaks it named a caller for 19 of 24 in Python and 10 of 12 in Go, and far fewer in Java, Kotlin and TypeScript.
+- `boot [--depth 4] [--json]`: how the system starts. Entry points (a main, a server start, an app factory, a Dockerfile `CMD`/`ENTRYPOINT`, a Procfile line, an npm start script or `bin`), the modules loaded at start (Python and JS/TS imports, whose top-level code runs on load), the definitions called on the way up, the env vars read there (required when read with no default; pydantic `BaseSettings` fields too) and the services a compose file starts with what they wait for. Scripts run by hand are listed apart, and vendored code is left out.
+- `review` adds a STARTUP PATH section first: calls that no longer fit on the startup chain ("the service may not start"), env vars the change starts reading with no default, definitions changed on the chain, and changed startup config (Dockerfile, compose, Procfile, package.json).
 - The code index records each function's parameters (required, optional, keyword-only, variadic), and Go methods' receiver type.
 
 ### Changed
 
 - A fact is flagged as stale only when the change touches what it says: a number, quoted value or code name from the fact left the code or sits in the changed lines, or two of its words do. The earlier version of the code is found from the stamp's hash in recent git history. A change elsewhere in the same function is drift: `check` counts it, and edits, `ask` and `review` stay quiet. Stale messages say why.
-- Definitions inside block comments (javadoc prose) are no longer indexed, `Name() {` counts as a shell function only in shell scripts, and Kotlin and Scala expression-body functions (`fun f() = ...`) end where their expression does.
+- Python definitions whose header spans lines (`def f(\n    a,\n) -> T:`) end at their body, not at the closing bracket. Definitions inside block comments (javadoc prose) are no longer indexed, `Name() {` counts as a shell function only in shell scripts, and Kotlin and Scala expression-body functions (`fun f() = ...`) end where their expression does.
 
 ## [0.7.0] - 2026-12-20
 

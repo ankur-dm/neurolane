@@ -9,6 +9,7 @@ import { stringifyYaml } from './engine/yaml.mjs';
 import { buildIndex, loadIndex, overview, expand, pathTo, readNode, links, search, impact, pack } from './engine/graph.mjs';
 import { ignite, formatIgnition } from './engine/ignite.mjs';
 import { review, formatCodeReview, reviewJson } from './engine/review.mjs';
+import { bootMap, formatBoot } from './engine/boot.mjs';
 import { ask, formatAnswer, answerJson, staleFacts, stampFact, parseFact, buildCodeIndex } from './engine/ask.mjs';
 import { loadCodeIndex, HASH_V } from './engine/codeindex.mjs';
 import { openLane, currentLane, currentLane as laneOf, markRemoval, mergeLane, syncMain, promoteLane, promoteMerged, dropLane, laneStatus } from './engine/lanes.mjs';
@@ -39,6 +40,12 @@ Explore (pull)
                                         changed definition with its callers, calls whose arguments
                                         no longer fit the signature they call, facts the change
                                         touches, and the neurons and rules that own the files
+  boot [--depth 4] [--json] [--limit 30]
+                                        how the system starts: entry points (main, server start,
+                                        app factory, Dockerfile CMD, Procfile, start script), the
+                                        chain of definitions they call, env vars read on the way
+                                        (required when read with no default) and compose services;
+                                        review ranks changes on this path first
   search <words>                        find neurons (same ranking as ask), with their best code line
   impact <id> [--threshold 0.2] [--signal product-change]
   pack <id> [--budget 4000]             minimal context for a job, within a token budget
@@ -500,6 +507,10 @@ async function main() {
     case 'review': {
       const r = review(brain, { base: flags.base === true ? undefined : flags.base, limit: num(flags.limit, 25) });
       return console.log(flags.json ? JSON.stringify(reviewJson(r), null, 1) : formatCodeReview(r));
+    }
+    case 'boot': {
+      const b = bootMap(brain, { depth: num(flags.depth, 4) });
+      return console.log(flags.json ? JSON.stringify({ entries: b.entries, chain: b.chain.map((c) => ({ depth: c.depth, file: c.s.file, line: c.s.line, name: c.s.name, via: c.via })), env: b.env, infra: b.infra }, null, 1) : formatBoot(b, { limit: num(flags.limit, 30) }));
     }
     case 'fact': return console.log(factCmd(brain, pos, flags));
     case 'index': { const r = buildCodeIndex(brain); if (!flags.quiet) console.log(`Code index: ${r.files} files, ${r.symbols} symbols, ${r.ms} ms (brain/.index/).`); return; }

@@ -10,8 +10,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { UserError, isLive } from './store.mjs';
 import { loadIndex } from './graph.mjs';
-import { loadCodeIndex, allSymbols, ownersOf, scanText, callArgs, misfit, stripStrings, CODE_EXT } from './codeindex.mjs';
+import { loadCodeIndex, allSymbols, ownersOf, scanText, callArgs, misfit, stripStrings, imports, importStatements, multilineStrings, CODE_EXT } from './codeindex.mjs';
 import { parseFact, anchorState, factTouch } from './ask.mjs';
+import { bootMap, envReads, settingsEnv } from './boot.mjs';
 
 const KEYWORDS = new Set('if for while switch catch return function typeof new else do try throw await yield super this import export from case delete void sizeof synchronized assert print println elif lambda with match and or not in is def class fun func fn sizeof instanceof require'.split(' '));
 // Names every language provides: a repo function of that name going away doesn't break them.
@@ -107,56 +108,6 @@ function callables(code) {
 
 const classNames = (code) => code._classes || Object.defineProperty(code, '_classes', { value: new Set(allSymbols(code).filter((k) => k.kind === 'class').map((k) => k.name)), enumerable: false })._classes;
 
-// Lines inside a string that spans lines (Python docstrings, template literals, Go raw strings,
-// Kotlin/Java text blocks): their text is prose or a template, never a call.
-function multilineStrings(lines, file) {
-  const out = new Set();
-  const marks = /\.py$/i.test(file) ? /"""|'''/g : /\.(go|m?[jt]sx?|cjs)$/i.test(file) ? /`/g : /\.(kt|kts|java|scala|groovy|swift|dart)$/i.test(file) ? /"""/g : null;
-  // Block comments (/** javadoc */) in C-like languages: prose that names methods. A line counts
-  // when it starts inside one or starts one.
-  if (!/\.py$/i.test(file)) {
-    let inBlock = false;
-    lines.forEach((l, i) => {
-      const m = stripStrings(l);
-      if (inBlock || /^\s*\/\*/.test(m)) out.add(i + 1);
-      for (let k = 0; ;) {
-        const at = m.indexOf(inBlock ? '*/' : '/*', k);
-        if (at < 0) break;
-        inBlock = !inBlock; k = at + 2;
-      }
-    });
-  }
-  if (!marks) return out;
-  let open = null;
-  lines.forEach((l, i) => {
-    const started = open;
-    for (const h of [...l.replace(/\\./g, '__').matchAll(marks)].map((m) => m[0])) { if (!open) open = h; else if (h === open) open = null; }
-    if (started || open) out.add(i + 1);
-  });
-  return out;
-}
-
-// Import statements of a file, each joined onto one line (import {\n a,\n b\n} from './x').
-function importStatements(lines) {
-  const out = [];
-  const open = (t) => (t.match(/[({]/g) || []).length > (t.match(/[)}]/g) || []).length;
-  for (let i = 0; i < lines.length && out.length < 400; i++) {
-    const l = lines[i];
-    if (!(/^\s*(?:import|from|using|#include|use)\b/.test(l) || /\brequire\s*\(/.test(l))) continue;
-    let st = l;
-    for (let j = i + 1; j < Math.min(lines.length, i + 60) && open(st); j++) st += ' ' + lines[j];
-    out.push(st);
-  }
-  return out;
-}
-// Does a file import this name, from a module that could be `from` (a file of the repo: its name
-// or folder must appear in the statement)? Without `from`: any import of the name.
-function imports(lines, name, from = null) {
-  const re = new RegExp(`(?<![\\w$])${name.replace(/\$/g, '\\$')}(?![\\w$])`);
-  const stem = from && path.basename(from).replace(/\.[^.]+$/, '').replace(/^index$|^__init__$/, path.basename(path.dirname(from)));
-  return importStatements(lines).some((l) => re.test(l.replace(new RegExp(`\\bas\\s+${name.replace(/\$/g, '\\$')}\\b`), '')) && (!stem || new RegExp(`(?<![\\w$])${stem.replace(/[.$]/g, '\\$&')}(?![\\w$])`).test(l)));
-}
-
 // Calls in these lines of a file that fit none of the signatures their name has in the repo.
 function checkCalls(root, code, file, lines, lineNos, defsHere) {
   const by = callables(code), out = [], inString = multilineStrings(lines, file);
@@ -251,7 +202,7 @@ export function review(brain, { base, limit = 25 } = {}) {
   const files = changedFiles(brain, b.sha);
   const code = loadCodeIndex(brain);
   const idx = loadIndex(brain);
-  const changed = [], breaks = [], texts = new Map();
+  const changed = [], breaks = [], texts = new Map(), newEnv = [];
   const read = (f) => { if (!texts.has(f)) { let t = null; try { t = fs.readFileSync(path.join(brain.root, f), 'utf8'); } catch { /* deleted */ } texts.set(f, t); } return texts.get(f); };
   const removedNames = new Set(), removedDefs = new Map(), sigChanged = new Set(), oldBodies = new Map();
   for (const c of files) {
@@ -261,6 +212,12 @@ export function review(brain, { base, limit = 25 } = {}) {
     for (const s of before) if (s.kind !== 'file') sb.set(keyOf(s, s1), s);
     for (const s of after) if (s.kind !== 'file') sa.set(keyOf(s, s2), s);
     const touched = now != null ? touchedLines(brain, b.sha, c.file, c.old == null, now) : new Set();
+    // Environment variables this change starts reading with no default (checked against the boot path below).
+    if (now != null) {
+      const nl = now.split('\n'), ol = was != null ? was.split('\n') : [];
+      const had = new Set([...envReads(ol), ...settingsEnv(ol, before)].map((v) => v.name));
+      for (const v of [...envReads(nl), ...settingsEnv(nl, after)].filter((x) => x.required && touched.has(x.line) && !had.has(x.name))) newEnv.push({ ...v, file: c.file });
+    }
     for (const [k, s] of sa) {
       const o = sb.get(k);
       if (!o) { if ([...touched].some((l) => l >= s.line && l <= s.end)) changed.push({ mark: '+', file: c.file, s }); continue; }
@@ -342,15 +299,38 @@ export function review(brain, { base, limit = 25 } = {}) {
     const other = s.from === id ? s.to : s.to === id ? s.from : null;
     if (other && idx.nodes[other]?.kind === 'concept' && !['obsolete', 'archived'].includes(idx.nodes[other].lifecycle)) rules.add(other);
   }
-  return { base: b, files, changed, breaks, callers, facts, drift, owners: [...owners.keys()], rules: [...rules], idx, limit };
+  // The startup path: what runs when the service boots. A change there, a break there, or a new
+  // required env var read there can stop it from starting, so those come first.
+  let boot = null;
+  try { boot = bootMap(brain); } catch { /* the boot map is a help, never a blocker */ }
+  const onBoot = (file, name) => Boolean(boot && (boot.keys.has(`${file}\0${name}`) || boot.entries.some((e) => e.file === file && e.line === 1)));
+  for (const x of changed) x.boot = onBoot(x.file, x.s.name);
+  for (const x of breaks) {
+    const around = allSymbols(code).filter((s) => s.file === x.file && s.kind !== 'file' && s.kind !== 'class' && s.line <= x.line && s.end >= x.line);
+    // On the path: inside a definition the startup chain reaches, or in a loaded module's top-level code.
+    x.boot = Boolean(boot && (around.some((s) => boot.keys.has(`${s.file}\0${s.name}`)) || !around.length && boot.modules.includes(x.file)));
+  }
+  breaks.sort((p, q) => Number(Boolean(q.boot)) - Number(Boolean(p.boot)));
+  const startupFiles = (brain.git(['diff', '--name-only', b.sha]) || '').split('\n').concat((brain.git(['ls-files', '--others', '--exclude-standard']) || '').split('\n'))
+    .filter((f) => f && /(^|\/)(Dockerfile[^/]*|[^/]*\.dockerfile|Procfile|(docker-)?compose[\w.-]*\.ya?ml|\.env\.example|package\.json)$/i.test(f) && !f.includes('node_modules'));
+  const bootEnv = newEnv.filter((v) => boot && (boot.files.has(v.file)));
+  return { base: b, files, changed, breaks, callers, facts, drift, owners: [...owners.keys()], rules: [...rules], idx, limit, boot, startupFiles: [...new Set(startupFiles)], bootEnv };
 }
 
 export function formatCodeReview(r) {
   const out = [`review against ${r.base.sha.slice(0, 10)} (${r.base.label}): ${r.files.length} code file(s), ${r.changed.length} definition(s) changed`];
   if (!r.files.length) { out.push('Nothing changed in code files against that base. Pass --base <ref> to compare with another commit.'); return out.join('\n'); }
+  const bootChanged = r.changed.filter((x) => x.boot);
+  if (r.breaks.some((x) => x.boot) || bootChanged.length || r.bootEnv?.length || r.startupFiles?.length) {
+    out.push('', 'STARTUP PATH: this change touches what runs when the service boots (`boot` shows the whole chain)');
+    for (const x of r.breaks.filter((y) => y.boot)) out.push(`  BREAK ${x.file}:${x.line} ${x.name}(): ${x.why}: the service may not start`);
+    for (const v of r.bootEnv || []) out.push(`  NEW REQUIRED ENV ${v.name} at ${v.file}:${v.line}: read with no default, so a deploy without it fails at start`);
+    if (bootChanged.length) out.push(`  changed on the startup chain: ${bootChanged.slice(0, 8).map((x) => `${x.s.name} (${x.file}:${x.s.line})`).join(', ')}${bootChanged.length > 8 ? ', ...' : ''}`);
+    if (r.startupFiles?.length) out.push(`  startup config changed: ${r.startupFiles.join(', ')}`);
+  }
   if (r.breaks.length) {
     out.push('', `CALLS THAT NO LONGER FIT (${r.breaks.length}): check each one first`);
-    for (const x of r.breaks.slice(0, 20)) out.push(`  ${x.file}:${x.line} ${x.name}(): ${x.why}${x.target ? `; defined ${x.target.file}:${x.target.line} ${x.target.name}${sigText(x.target)}` : ''}\n      ${x.code}`);
+    for (const x of r.breaks.slice(0, 20)) out.push(`  ${x.file}:${x.line} ${x.name}(): ${x.why}${x.target ? `; defined ${x.target.file}:${x.target.line} ${x.target.name}${sigText(x.target)}` : ''}${x.boot ? '  [startup path]' : ''}\n      ${x.code}`);
   } else out.push('', 'Calls: every call into changed code that could be read fits its signature.');
   out.push('', 'CHANGED (+ added, ~ changed, - removed; callers elsewhere)');
   const order = { '-': 0, '~': 1, '+': 2 };
@@ -372,5 +352,6 @@ export function formatCodeReview(r) {
 export function reviewJson(r) {
   return { base: r.base, files: r.files.map((f) => f.file), breaks: r.breaks.map(({ target, ...x }) => ({ ...x, target: target && { file: target.file, line: target.line, name: target.name, sig: target.sig?.text } })),
     changed: r.changed.map((x) => ({ mark: x.mark, file: x.file, line: x.s.line, name: x.s.name, kind: x.s.kind, was: x.was?.sig?.text, sig: x.s.sig?.text, callers: r.callers.get(x.s.name) || [] })),
-    facts: r.facts, drift: r.drift, owners: r.owners, rules: r.rules };
+    facts: r.facts, drift: r.drift, owners: r.owners, rules: r.rules,
+    startup: { changed: r.changed.filter((x) => x.boot).map((x) => `${x.file}:${x.s.line} ${x.s.name}`), env: r.bootEnv, config: r.startupFiles } };
 }
