@@ -1397,3 +1397,41 @@ test('a settings class is read as env vars, and a new required field is a startu
   fs.writeFileSync(cfg, fs.readFileSync(cfg, 'utf8').replace('    SECRET_KEY: str\n', '    SECRET_KEY: str\n    PAYMENTS_TOKEN: str\n'));
   assert.match(s.neurolane('review'), /NEW REQUIRED ENV PAYMENTS_TOKEN at app\/config\.py:8/);
 });
+
+// ---------- context diet: read-only asks get one pointer, searches a few notes ----------
+test('a review or a question is read-only; asks that change code are not', async () => {
+  const { readOnlyAsk } = await import('../engine/hooks.mjs');
+  assert.equal(readOnlyAsk('Review this PR for regressions'), 'review');
+  assert.equal(readOnlyAsk('Could anything break for existing callers of the diff?'), 'review');
+  assert.equal(readOnlyAsk('Is it safe to merge?'), 'review');
+  assert.equal(readOnlyAsk('Where is the password length checked?'), 'question');
+  assert.equal(readOnlyAsk('how does signup validation work'), 'question');
+  assert.equal(readOnlyAsk('Fix the regression in signup'), '');
+  assert.equal(readOnlyAsk('Review the signup code and fix what you find'), '');
+  assert.equal(readOnlyAsk('Add a phone field to signup'), '');
+  assert.equal(readOnlyAsk('Why does signup fail? Then update the validator'), '');
+});
+
+test('a review ask gets one pointer to review with the owners, not notes and lane bookkeeping', () => {
+  const s = sandbox(); seedReview(s);
+  fs.writeFileSync(path.join(s.dir, 'app/dirs.py'), 'def build_directory(root, run_id):\n    return root\n');
+  const ctx = (r) => JSON.parse(r.stdout).hookSpecificOutput.additionalContext;
+  const out = ctx(s.hook('prompt', { session_id: 'r', prompt: 'Review the changes on this branch for regressions' }));
+  assert.match(out, /A review: run `node brain\/neurolane\.mjs review` first/);
+  assert.match(out, /Owners of the changed files: be\.runs/);
+  assert.doesNotMatch(out, /Neurons fired|change lane/);
+  // A question keeps its notes but loses the lane bookkeeping.
+  const q = ctx(s.hook('prompt', { session_id: 'r', prompt: 'Where is signup validated?' }));
+  assert.match(q, /be\.signup-validator/);
+  assert.doesNotMatch(q, /No change lane is open/);
+});
+
+test('a search for a defined function is answered with its call sites, and search notes stop after a few', () => {
+  const s = sandbox(); seedReview(s);
+  const ctx = (r) => (r.stdout ? JSON.parse(r.stdout).hookSpecificOutput.additionalContext : '');
+  s.hook('prompt', { session_id: 'g', prompt: 'Review this PR' });
+  assert.match(ctx(s.hook('pre-search', { session_id: 'g', tool_name: 'Grep', tool_input: { pattern: 'build_directory' } })), /build_directory: defined app\/dirs\.py:1; called at app\/dispatch\.py:5\b/);
+  let said = 0;
+  for (const w of ['rate_limit', 'build_run_dispatcher', 'managedWorkflows', 'monthly_total', 'validateSignup', 'tidy_up']) if (ctx(s.hook('pre-search', { session_id: 'g', tool_name: 'Grep', tool_input: { pattern: w } }))) said++;
+  assert.ok(said <= 3, `${said} more notes after the first`);
+});

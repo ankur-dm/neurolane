@@ -1,0 +1,42 @@
+name: claude-project-thread-jt7197-diet
+branch: claude/project-thread-jt7197-diet
+status: open
+opened: 2026-12-21
+ask: "Context diet: lighter hook output on review and question asks, and answer a code search for a defined name from the index"
+validation:
+  fired:
+    - id: concept.extend-first
+      charge: 0.68
+      why: "about (reverse) from impl-be.review: review answers 'who calls this' with exact lines, so agents check them instead of grepping"
+    - id: concept.parallel-lanes
+      charge: 0.68
+      why: "about (reverse) from impl-be.skills: protocol: check peers before changing, fit to them"
+    - id: impl-be.review
+      charge: 1
+      why: mentions symbol review
+    - id: impl-be.ask
+      charge: 0.6
+      why: "depends_on from impl-be.review: review reads signatures and calls from the code index and judges facts with factTouch"
+    - id: impl-be.skills
+      charge: 1
+      why: "matched \"hooks\""
+    - id: impl-be.cli
+      charge: 0.6
+      why: "depends_on from impl-be.skills: every skill shells out to the CLI"
+    - id: impl-be.boot
+      charge: 0.6
+      why: "depends_on from impl-be.review: review ranks changes on the startup path first, from bootMap"
+    - id: concept.any-agent
+      charge: 0.68
+      why: "about (reverse) from impl-be.skills: skills are converted to each platform's format"
+    - id: impl-infra.bench
+      charge: 0.41
+      why: "about (reverse) from impl-infra.release: compares released tags; run before a release to show what it improved"
+    - id: impl-be.ecosystem
+      charge: 0.46
+      why: "about from concept.any-agent: open format and card.json let any agent or tool read a service's edges"
+nodes: []
+links: []
+removals: []
+files: []
+updates: [impl-be.cli]
