@@ -4,19 +4,19 @@ kind: impl-be
 title: "Ask: one-call answers from notes and code"
 parent: vision
 lifecycle: active
-version: 22
+version: 25
 created: 2026-12-20
 updated: 2026-12-21
 summary: "One call per question: ask ranks neuron sentences, receptors and a code index of every symbol together and answers with exact file:line, the owning neuron, the sentences that answer, rules and links. Facts anchored to code get flagged when that code changes."
-on_fire: "brain/engine/codeindex.mjs scans code and config files (regex definitions per language, bracket-balanced ranges, comment above, calls, comment-free body hash, parameters per function; config keys only) into brain/.index/code.json, rescanning by size+mtime, cache format = scanner source hash; prompt hook builds a cold index in the background (index command). ask.mjs: terms.json postings, BM25 over sentences and symbols, notes pick code lines, intent from first words, low confidence when owner, notes and margin disagree. fact stamps @name, @Class.method, @file, @file:name; a changed anchor is stale only when factTouch finds the change touches the fact's tokens (old body from stampedBody via git history), else drift. Regex, not a parser."
+on_fire: "ask.mjs ranks note sentences and code symbols in one BM25; factTouch judges a changed anchor as touches, nearby, drift or unknown. Code answers come back even when no neuron covers them. codeindex.mjs holds per-language patterns (OWN, METHOD, JS_*), signatures, calls, and code.skipped (unknown languages, over 400 KB), which index, ask and review name."
 facts:
-  - "a where-question puts code lines first; a note with no matching code yields to one that has some @ask#v2.feef32f5"
-  - "under half the question's words covered means the answer says low confidence @ask#v2.feef32f5"
-  - "the cache rescans a file only when its size or mtime changed @loadCodeIndex#v2.b6e12f54"
-  - "a stamp from an older hash version (no v2. prefix) reads as unverified, never as changed, until fact --refresh @anchorState#v2.c91d903d"
-  - "body hashes keep string contents and drop comments and whitespace, so a changed rate in quotes is a change and a re-wrapped call is not @codeOnly#v2.53bab6e5"
-  - "a brace-language definition ends where its braces balance (braces inside the parameter list don't count), an arrow body at its closing semicolon, a Kotlin or Scala expression body (fun f() = x) where its expression ends, Python at the next line back at its indent @braceEnd#v2.2427b492"
-  - "a changed anchor is stale only when the change touches the fact: a strong token (number, quoted value, code name) left the code or sits in changed lines, or two words and a third of the fact's words do; otherwise drift @factTouch#v2.ba31d8c6"
+  - "a where-question puts code lines first; a note with no matching code yields to one that has some @ask#v3.33904ba7"
+  - "under half the question's words covered means the answer says low confidence @ask#v3.33904ba7"
+  - "the cache rescans a file only when its size or mtime changed @loadCodeIndex#v3.8ac67444"
+  - "a stamp from an older hash version (no v2. prefix) reads as unverified, never as changed, until fact --refresh @anchorState#v3.c91d903d"
+  - "body hashes keep string contents and drop comments and whitespace, so a changed rate in quotes is a change and a re-wrapped call is not @codeOnly#v3.7997a6b8"
+  - "a brace-language definition ends where its braces balance (braces inside the parameter list don't count), an arrow body at its closing semicolon, a Kotlin or Scala expression body (fun f() = x) where its expression ends, Python at the next line back at its indent @braceEnd#v3.2427b492"
+  - "a changed anchor is stale only when the change touches the fact: a strong token (number, quoted value, code name) left the code or sits in changed lines, or two words and a third of the fact's words do; otherwise drift @factTouch#v3.140dc211"
 receptors:
   terms:
     - ask command
@@ -67,6 +67,9 @@ changelog:
   - "2026-12-21 v20: added a fact"
   - "2026-12-21 v21: added a fact"
   - "2026-12-21 v22: facts re-checked against the code"
+  - "2026-12-21 v23: audit fixes: more languages, skipped files named"
+  - "2026-12-21 v24: facts re-checked against the code"
+  - "2026-12-21 v25: facts re-checked against the code"
 ---
 
 ## Digest

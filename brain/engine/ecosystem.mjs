@@ -7,11 +7,14 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { parseYaml, stringifyYaml } from './yaml.mjs';
 import { UserError, today, hash, globMatch } from './store.mjs';
-import { isLink, parseLink, resolveLink, remoteHead, inferredDir } from './links.mjs';
+import { isLink, parseLink, resolveLink, remoteHead, defaultBranch, inferredDir } from './links.mjs';
 
 export const ECO_FORMAT = 'neurolane-eco/v1';
 export const SIG_KINDS = ['http', 'grpc', 'event', 'queue', 'webhook', 'db', 'cache', 'cron', 'saas', 'graphql', 'ws', 'file'];
 const AUTH_KINDS = ['mtls', 'oauth', 'jwt', 'api-key', 'hmac', 'basic', 'iam', 'session', 'none'];
+// The built-in kinds plus those schema.yaml adds (ecosystem.signature_kinds, ecosystem.auth_kinds).
+const sigKinds = (brain) => [...SIG_KINDS, ...(brain?.schema.ecosystem?.signature_kinds || [])];
+const authKinds = (brain) => [...AUTH_KINDS, ...(brain?.schema.ecosystem?.auth_kinds || [])];
 const OPS_FILES = ['devops', 'config', 'security', 'limits'];
 
 // NEUROLANE_ECO_DIR points the eco commands at another folder, such as an inferred map of a peer.
@@ -440,7 +443,7 @@ export function addEco(brain, direction, id, f, lane) {
   if ([...own.sockets, ...own.plugs].some((x) => x.id === id)) throw new UserError(`${id} already exists. Edit brain/ecosystem/${direction}s/${id}.yaml.`);
   const sig = f.sig || f.signature;
   if (!sig || sig === true) throw new UserError('A socket or plug needs --sig, e.g. "http POST /v1/orders" or "event kafka orders.created".');
-  if (!SIG_KINDS.includes(sigKind(sig))) throw new UserError(`Unknown signature kind "${sigKind(sig)}". Known: ${SIG_KINDS.join(', ')}.`);
+  if (!sigKinds(brain).includes(sigKind(sig))) throw new UserError(`Unknown signature kind "${sigKind(sig)}". Known: ${sigKinds(brain).join(', ')}. Add your own under ecosystem.signature_kinds in brain/schema.yaml.`);
   const item = applyFlags({ format: ECO_FORMAT, id, direction, signature: sig, contract: direction === 'socket' ? { version: '1.0.0' } : undefined,
     known_clients: direction === 'socket' ? [] : undefined, paths: [] }, f);
   if (badTypes(item).length) throw new UserError(`Invalid field type: ${badTypes(item).join('; ')}`);
@@ -505,7 +508,7 @@ export function updateEco(brain, id, f, lane) {
   const before = readYaml(file);
   const after = applyFlags(structuredClone(before), f);
   if (JSON.stringify(after) === JSON.stringify(before)) throw new UserError('Nothing to update. Pass fields such as --sig, --fields, --returns, --version, --paths.');
-  if (after.signature && !SIG_KINDS.includes(sigKind(after.signature))) throw new UserError(`Unknown signature kind "${sigKind(after.signature)}".`);
+  if (after.signature && !sigKinds(brain).includes(sigKind(after.signature))) throw new UserError(`Unknown signature kind "${sigKind(after.signature)}".`);
   if (badTypes(after).length) throw new UserError(`Invalid field type: ${badTypes(after).join('; ')}`);
   backup(lane, key, file);
   writeYaml(file, after);
@@ -536,7 +539,7 @@ export function addPeer(brain, name, location, { ref } = {}) {
   let result;
   if (isLink(location)) {
     const link = parseLink(location);
-    const entry = { repo: link.repo, ref: (ref && ref !== true ? ref : link.ref) || 'main' };
+    const entry = { repo: link.repo, ref: (ref && ref !== true ? ref : link.ref) || defaultBranch(link.repo) };
     try { entry.pin = remoteHead(entry.repo, entry.ref); } catch { /* resolved later; reported as unresolved */ }
     doc.peers = { ...(doc.peers || {}), [name]: entry };
     result = resolvePeers(brain, { peers: { [name]: entry } }, [name])[0];
@@ -603,7 +606,7 @@ export function checkEco(brain, files) {
     const where = `${it.file}`;
     if (it.format !== ECO_FORMAT) warnings.push(`${where}: format should be ${ECO_FORMAT}.`);
     if (!it.signature) { errors.push(`${where}: no signature.`); continue; }
-    if (!SIG_KINDS.includes(sigKind(it.signature))) errors.push(`${where}: unknown signature kind "${sigKind(it.signature)}".`);
+    if (!sigKinds(brain).includes(sigKind(it.signature))) errors.push(`${where}: unknown signature kind "${sigKind(it.signature)}".`);
     if (!it.file.startsWith(`${it.direction}s/`)) errors.push(`${where}: direction "${it.direction}" does not match its folder.`);
     if (it.direction === 'socket') {
       const key = socketSig(card, it);
@@ -611,7 +614,7 @@ export function checkEco(brain, files) {
       seen.set(key, it.id);
       if (!it.contract?.version) warnings.push(`${where}: no contract.version; plugs cannot check compatibility.`);
     }
-    if (it.auth && card.ops.security && !card.ops.security.auth?.[it.auth] && !AUTH_KINDS.includes(String(it.auth))) warnings.push(`${where}: auth "${it.auth}" is not defined in ops/security.yaml.`);
+    if (it.auth && card.ops.security && !card.ops.security.auth?.[it.auth] && !authKinds(brain).includes(String(it.auth))) warnings.push(`${where}: auth "${it.auth}" is not defined in ops/security.yaml.`);
     for (const l of asList(it.limits)) if (!card.ops.limits?.limits?.[l]) warnings.push(`${where}: limit "${l}" is not defined in ops/limits.yaml.`);
     for (const k of asList(it.config)) if (card.ops.config && !card.ops.config.keys?.[k]) warnings.push(`${where}: config key "${k}" is not listed in ops/config.yaml.`);
     if (it.direction === 'plug') {
@@ -868,7 +871,7 @@ export function edgeLine(card, n, pad = '\n    ') {
 }
 
 function changedEcoIds(brain) {
-  const mains = brain.schema.lanes?.main_branches || ['main', 'master'];
+  const mains = brain.mainBranches();
   const base = mains.map((m) => brain.git(['merge-base', 'HEAD', m])).find(Boolean);
   const names = [
     ...(base ? (brain.git(['diff', '--name-only', base, '--', 'brain/ecosystem']) || '').split('\n') : []),

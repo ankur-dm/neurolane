@@ -31,6 +31,10 @@ const git = (args, cwd) => execFileSync('git', args, {
 }).trim();
 
 // The commit a ref points at now, from the remote (no clone).
+// The branch a remote calls its default; 'main' only when it doesn't answer.
+export function defaultBranch(repo) {
+  try { return git(['ls-remote', '--symref', gitUrl(repo), 'HEAD']).match(/^ref: refs\/heads\/(\S+)/m)?.[1] || 'main'; } catch { return 'main'; }
+}
 export function remoteHead(repo, ref) {
   if (ref && SHA.test(ref) && ref.length === 40) return ref;
   const out = git(['ls-remote', gitUrl(repo), ref || 'HEAD']);

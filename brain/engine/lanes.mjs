@@ -75,7 +75,7 @@ export function mergeLane(brain, name) {
 // On main: any lane still "open" here arrived through a merge, so mark it merged.
 export function syncMain(brain) {
   const b = brain.branch();
-  const mains = brain.schema.lanes?.main_branches || ['main', 'master'];
+  const mains = brain.mainBranches();
   if (!mains.includes(b)) throw new UserError(`lane sync runs on the main branch (now on ${b}).`);
   return brain.listLanes().filter((l) => l && l.status === 'open' && l.branch !== b).map((l) => mergeLane(brain, l.name));
 }

@@ -11,7 +11,7 @@ import { currentLane, openLane } from './lanes.mjs';
 import { newFileAdvice, covers, submodulePaths } from './layout.mjs';
 import { relatedPeers, formatPeers, unseen } from './peers.mjs';
 import { ask, staleFacts, badText } from './ask.mjs';
-import { loadCodeIndex, ownersOf, symbolsNamed } from './codeindex.mjs';
+import { loadCodeIndex, ownersOf, symbolsNamed, stripStrings } from './codeindex.mjs';
 
 // Related lanes from other sessions not shown yet. Never lets a peer lookup break a hook.
 function peerNotice(brain, opts) {
@@ -206,16 +206,28 @@ export async function onPrompt(brain) {
 
 const CLI = 'node brain/neurolane.mjs';
 
-// Is this ask read-only? 'review' (review a change, look for regressions or what could break),
-// 'question' (where, how, why, what: and no change verb), or '' for anything that may change code.
-const CHANGE_VERB = /\b(add|fix|implement|change|update|remove|delete|refactor|create|build|write|rename|migrate|make|move|replace|introduce|support|enable|disable|bump|upgrade|wire|hook up|clean up)\b/i;
+// Is this ask read-only? 'review' (it asks for a review, or what a change could break), 'question'
+// (it asks where, how, why, what), or '' for anything else. A wrong 'review' hides the notes and
+// rules a change needs, while a wrong '' only costs a few lines of context: so both need the
+// sentence to be shaped like one, and doubt, or another language, is always ''.
+const CHANGE_VERB = /\b(?:add|fix|implement|change|update|remove|delete|refactor|create|build|write|rename|migrate|make|move|replace|introduce|support|enable|disable|bump|upgrade|wire|hook up|clean up|address|resolve|apply|correct|handle|sort out|turn (?:on|off)|stop|start|allow|reject|prevent|convert|extend|improve|reduce|increase|let|set up|get rid of|switch|merge|revert|undo|adjust|tweak|rework|swap|drop|hide|limit|block|ensure|cache|log|retry|validate)(?:s|e?ing)?\b/i;
+const POLITE = /^\s*(?:(?:hey|hi|ok(?:ay)?|so|now|also|and|then|please|pls|kindly)[,\s]+)*(?:(?:can|could|would|will)\s+you\s+(?:please\s+)?|i(?:'d| would) like you to\s+|i want you to\s+|let'?s\s+)?(?:please\s+)?/i;
 export function readOnlyAsk(text) {
   const t = String(text || '').trim();
   if (!t) return '';
-  const review = /\b(review|reviewing|regressions?|audit|what (?:could|can|might|would) break|break(?:s|ing)? anything|anything (?:break|broken)|safe to (?:merge|ship|deploy)|pull request|PR\s*#?\d+|this diff|the diff)\b/i.test(t);
-  if (review && !/^\s*(?:please\s+)?(?:fix|add|implement|change|update|remove|refactor|create|write|make)\b/i.test(t) && !/\b(?:and|then)\s+(?:fix|add|implement|change|update|remove|refactor)\b/i.test(t)) return 'review';
-  if (CHANGE_VERB.test(t)) return '';
-  if (/^\s*(?:what|where|how|why|which|who|when|is|are|does|do|can|could|should|explain|show|list|tell|describe|find)\b/i.test(t) || /\?\s*$/.test(t)) return 'question';
+  const core = t.replace(POLITE, ''), you = /^\s*(?:\w+[,\s]+)*(?:can|could|would|will)\s+you\b/i.test(t);
+  const review = /^(?:re-?)?(?:review|audit|vet|inspect|critique|look (?:over|through|at)|go (?:over|through)|check|double-check)\s+(?:(?:the|this|that|these|those|my|our|all|every|each|what|whether|if|for)\b|PRs?\b|pull requests?\b|MRs?\b|#?\d+|code\b|changes?\b|diffs?\b|commits?\b|branch\b)/i.test(core)
+    && /\b(?:review|audit|vet|critique|PRs?|MRs?|pull requests?|merge requests?|diffs?|changes?|commits?|branch|patch|regressions?|break(?:s|ing|age)?|broke)\b/i.test(core)
+    || /^(?:find|look for|hunt for|spot|list|tell me|show me)\b.{0,60}\b(?:regressions?|breaking changes?|what (?:broke|breaks|could break))\b/i.test(core)
+    || /^(?:what|which|could|can|might|will|would|does|do|did|is|are|has)\b.{0,80}\b(?:break(?:s|ing)?|broken by|regress\w*)\b/i.test(core) && !/\b(?:is|are) (?:there )?(?:a |the )?(?:broken|regression)\b/i.test(core)
+    || /\bsafe to (?:merge|ship|deploy|release)\b/i.test(core);
+  // "what could break if we remove X" is still only a question; "review it and fix what you find" is not.
+  if (review) return /\b(?:and|then|,)\s+(?:then\s+|also\s+)?(?:fix|add|implement|change|update|remove|refactor|correct|resolve|address|apply|clean|write|make)\b/i.test(core) || /^(?:review|audit|check)\s+(?:\w+\s+){0,3}(?:comments?|feedback|suggestions?|notes)\b/i.test(core) ? '' : 'review';
+  if (CHANGE_VERB.test(core)) return '';
+  if (/^(?:explain|describe|summari[sz]e|walk me through|tell me|show me|list (?:the|all|every)|find (?:out|where|who|which|what|the))\b/i.test(core)) return 'question';
+  if (you) return '';
+  if (/^(?:what|where|how|why|which|who|when|whose|is|are|was|were|does|did)\b/i.test(core)) return 'question';
+  if (/^(?:do|can|could|should|would|will|has|have|may|might)\b/i.test(core) && /\?\s*$/.test(core)) return 'question';
   return '';
 }
 
@@ -226,7 +238,7 @@ export function reviewPointer(brain) {
     const idx = loadIndex(brain);
     const head = brain.git(['rev-parse', 'HEAD']);
     let base = head;
-    for (const m of ['origin/HEAD', 'origin/main', 'origin/master', 'main', 'master']) { const mb = brain.git(['merge-base', 'HEAD', m]); if (!mb) continue; base = mb; break; }
+    for (const m of brain.mainRefs()) { const mb = brain.git(['merge-base', 'HEAD', m]); if (!mb) continue; base = mb; break; }
     const files = [...new Set([...(brain.git(['diff', '--name-only', base]) || '').split('\n'), ...(brain.git(['ls-files', '--others', '--exclude-standard']) || '').split('\n')])].filter((f) => f && !f.startsWith('brain/'));
     const count = new Map();
     for (const f of files) for (const id of ownersOf(idx, f)) count.set(id, (count.get(id) || 0) + 1);
@@ -298,6 +310,31 @@ export function searchWords(input) {
 
 const SEARCH_NOTES_PER_ASK = 4;
 const id0 = (words) => words.split(' ')[0];
+// Every line of the repo that names a function, sorted by what it is: calls `name(`, uses without
+// parentheses (passed as a callback, a method reference, a call in a language that needs none), and
+// comments. It says how far it can be trusted: a name defined twice can't be told apart here.
+export function mentionsOf(brain, id, defs, code = loadCodeIndex(brain, { quick: true })) {
+  const esc = id.replace(/\$/g, '\\$');
+  const lines = (brain.git(['grep', '-n', '-I', '--untracked', '-E', `(^|[^A-Za-z0-9_$])${esc}($|[^A-Za-z0-9_$])`]) || '').split('\n').filter(Boolean)
+    .map((l) => l.match(/^(.*?):(\d+):(.*)$/)).filter((m) => m && (!m[1].startsWith('brain/') || code.files[m[1]]) && !defs.some((d) => d.file === m[1] && d.line === Number(m[2])));
+  const calls = [], uses = [], said = [], call = new RegExp(`(^|[^\\w$])${esc}\\s*(?:<[^()]*>)?\\(`);
+  for (const [, f, n, text] of lines) {
+    const at = `${f}:${n}`, code = stripStrings(text).replace(/(^|\s)(?:\/\/|#(?![\w{[(!])).*$/, '$1');
+    if (/\.(md|mdx|rst|txt)$/i.test(f) || /^\s*(?:\/\/|#(?!include|define)|\*|\/\*|--|<!--)/.test(text) || !new RegExp(`(^|[^\\w$])${esc}($|[^\\w$])`).test(code)) said.push(at);
+    else if (call.test(code)) calls.push(at);
+    else if (/^\s*(?:import|from|using|use|export\s*[{*]|require|#include)\b/.test(text)) continue;
+    else uses.push(at);
+  }
+  const show = (xs, max) => xs.slice(0, max).join(', ') + (xs.length > max ? ` and ${xs.length - max} more` : '');
+  const where = `defined ${defs.slice(0, 3).map((d) => `${d.file}:${d.line}`).join(', ')}${defs.length > 3 ? ` and ${defs.length - 3} more` : ''}`;
+  return [where,
+    calls.length ? `called at ${show(calls, 15)}` : `no \`${id}(\` call found by text`,
+    uses.length ? `named without a call at ${show(uses, 8)}` : '',
+    said.length ? `${said.length} mention(s) in comments, strings or docs` : '',
+    new Set(defs.map((d) => d.file)).size > 1 ? `${defs.length} definitions share the name, so a call may reach any of them` : '',
+    !calls.length ? 'reflection, dynamic calls and generated code are not seen' : ''].filter(Boolean).join('; ');
+}
+
 // PreToolUse on code search (Grep, Glob; a grep or rg in the shell): when neurons already cover
 // what is searched for, say so next to the search, so the agent opens their files instead of
 // sweeping the tree. Silent when nothing new matches; never blocks.
@@ -313,15 +350,17 @@ export async function onPreSearch(brain) {
   // A few notes per request is help; one on every search is a tax. And a read-only ask gets only
   // exact lines, never notes: `review` or `ask` already gave the map.
   const used = st0.search_notes && st0.search_notes.since === since ? st0.search_notes.n : 0;
-  if (used >= SEARCH_NOTES_PER_ASK) return;
+  // The cap is on notes. Where the searched function is defined and called is an answer, and is
+  // given to every search: stopping it would leave later searches looking like empty ones.
+  const capped = used >= SEARCH_NOTES_PER_ASK;
   const readOnly = readOnlyAsk(st0.ask || '');
-  const res = safe(() => ignite(brain, { text: words, brief: true }));
+  const res = capped ? null : safe(() => ignite(brain, { text: words, brief: true }));
   // Only neurons the searched words match themselves: a neighbour reached by spreading is
   // context for a request, not an answer to this search.
   const hits = readOnly ? [] : (res?.fired || []).filter((f) => f.seed && !(shown[f.id] >= since));
   // Where the searched names are defined, and the lines of the matching notes' code that fit the
   // words best: often the line the search was looking for.
-  const at = safe(() => {
+  const at = capped ? '' : safe(() => {
     const r = ask(brain, words, { limit: 3 });
     const mine = new Set(hits.map((f) => f.id));
     const idx = r.idx;
@@ -335,17 +374,14 @@ export async function onPreSearch(brain) {
     const code = loadCodeIndex(brain, { quick: true });
     const defs = symbolsNamed(code, id).filter((x) => ['function', 'method', 'constructor'].includes(x.kind));
     if (!defs.length) return '';
-    const sites = (brain.git(['grep', '-n', '-I', '--untracked', '-E', `(^|[^A-Za-z0-9_$])${id.replace(/\$/g, '\\$')}\\(`]) || '').split('\n').filter(Boolean)
-      .map((l) => l.match(/^(.*?):(\d+):/)).filter((m) => m && !m[1].startsWith('brain/nodes/') && !defs.some((d) => d.file === m[1] && d.line === Number(m[2])));
-    if (sites.length > 15) return `defined ${defs.slice(0, 2).map((d) => `${d.file}:${d.line}`).join(', ')}; ${sites.length} call sites (too many to list)`;
-    return `defined ${defs.slice(0, 2).map((d) => `${d.file}:${d.line}`).join(', ')}; ${sites.length ? `called at ${sites.map((m) => `${m[1]}:${m[2]}`).join(', ')}` : 'no call sites'}`;
+    return mentionsOf(brain, id, defs, code);
   });
   const key = `at:${words}`;
   if (!hits.length && (!at && !callers || shown[key] >= since)) return;
-  { const st = brain.loadState(); if (at) st.shown = { ...(st.shown || {}), [key]: Date.now() }; st.search_notes = { since, n: used + 1 }; brain.saveState(st); }
+  { const st = brain.loadState(); if (at || callers) st.shown = { ...(st.shown || {}), [key]: Date.now() }; if (hits.length || at) st.search_notes = { since, n: used + 1 }; brain.saveState(st); }
   const notes = hits.length ? `These notes may answer it without a search; their \`code:\` files are where it lives:\n${hits.map((f) => f.text).join('\n')}` : '';
   const lines = [at ? `Exact lines: ${at}` : '', callers ? `${id0(words)}: ${callers}` : ''].filter(Boolean).join('\n');
-  emit('PreToolUse', `[brain] The brain already covers "${words}". ${notes}${lines ? `${notes ? '\n' : ''}${lines}` : ''}`);
+  emit('PreToolUse', `[brain] ${hits.length || at ? `The brain already covers "${words}". ` : ''}${notes}${lines ? `${notes ? '\n' : ''}${lines}` : ''}`);
 }
 
 // SubagentStart: a subagent never sees the prompt hook's notes. Give it the primer and the
@@ -436,10 +472,15 @@ export function factNudge(brain, files) {
   const code = loadCodeIndex(brain);
   st.facts_at = Date.now() + 1; brain.saveState(st); // after the rescan: what it removed is told now, once
   const gone = (b) => b.state === 'gone' && [b.name, b.name.split(/[.:]/).pop(), b.name.split(':')[0]].some((x) => Object.hasOwn(code.removed || {}, x) && code.removed[x] >= since || files.includes(x));
-  const stale = staleFacts(brain, code).filter((f) => f.bad.some((b) => b.at && files.includes(b.at.replace(/:\d+$/, '')) || gone(b)));
-  if (!stale.length) return '';
+  const all = staleFacts(brain, code, undefined, { drift: true });
+  const stale = all.filter((f) => f.bad.some((b) => b.at && files.includes(b.at.replace(/:\d+$/, '')) || gone(b)));
+  // Logic changed under a fact with nothing tying the two: one line, not an alarm.
+  const near = all.filter((f) => !f.bad.length && f.drift.some((b) => b.touch === 'nearby' && b.at && files.includes(b.at.replace(/:\d+$/, '')))).filter((f) => !(st.near_told || []).includes(f.text));
+  if (near.length) { st.near_told = [...(st.near_told || []), ...near.map((f) => f.text)].slice(-100); brain.saveState(st); }
+  const nearLine = near.length ? `[brain] The logic under ${near.length} fact(s) changed; confirm: ${near.slice(0, 3).map((f) => `${f.id} "${f.text}"`).join('; ')}${near.length > 3 ? `; ${near.length - 3} more in \`check\`` : ''}` : '';
+  if (!stale.length) return nearLine;
   const lines = stale.slice(0, 4).map((f) => `- ${f.id}: "${f.text}" (${f.bad.map((b) => `${b.name} ${b.state}${b.why ? `: ${b.why}` : ''}`).join(', ')})`);
-  return `[brain] Facts about code you just changed no longer match it:\n${lines.join('\n')}\nIf a fact still holds, run \`node brain/neurolane.mjs fact <id> --refresh\`; if not, fix it with \`fact <id> --remove N\` and add the new one.`;
+  return `[brain] Facts about code you just changed no longer match it:\n${lines.join('\n')}\nIf a fact still holds, run \`node brain/neurolane.mjs fact <id> --refresh\`; if not, fix it with \`fact <id> --remove N\` and add the new one.${stale.length > 4 ? `\n(${stale.length - 4} more: run check)` : ''}${nearLine ? `\n${nearLine}` : ''}`;
 }
 
 // PostToolUse (Bash): a command may have written code (sed, a script, a generator) that the

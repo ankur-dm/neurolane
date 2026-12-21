@@ -525,7 +525,7 @@ async function main() {
       return console.log(flags.json ? JSON.stringify({ entries: b.entries, chain: b.chain.map((c) => ({ depth: c.depth, file: c.s.file, line: c.s.line, name: c.s.name, via: c.via })), env: b.env, infra: b.infra, launchers: b.launch?.kinds, untraced: b.launch?.untraced }, null, 1) : formatBoot(b, { limit: num(flags.limit, 30) }));
     }
     case 'fact': return console.log(factCmd(brain, pos, flags));
-    case 'index': { const r = buildCodeIndex(brain); if (!flags.quiet) console.log(`Code index: ${r.files} files, ${r.symbols} symbols, ${r.ms} ms (brain/.index/).`); return; }
+    case 'index': { const r = buildCodeIndex(brain); if (!flags.quiet) console.log(`Code index: ${r.files} files, ${r.symbols} symbols, ${r.ms} ms (brain/.index/).${r.skipped ? `\nNot indexed: ${r.skipped}. Search those with grep.` : ''}`); return; }
     case 'impact': return console.log(impact(brain, idx(), pos[0], { threshold: num(flags.threshold, 0.2), signal: flags.signal }));
     case 'pack': return console.log(pack(brain, idx(), pos[0], { budget: num(flags.budget, 4000) }));
     case 'ignite': {
@@ -579,7 +579,7 @@ async function main() {
       if (sub === 'list') return console.log(brain.listLanes().filter(Boolean).map((l) => `- ${l.name} (${l.branch}): ${l.status}, opened ${l.opened}: ${l.ask}`).join('\n') || 'No lanes.');
       if (sub === 'remove') { const l = markRemoval(brain, arg, { reason: flags.reason, supersededBy: flags['superseded-by'] }); return console.log(`${arg} marked for removal in lane ${l.name}. It leaves the graph when the branch merges to main.`); }
       if (sub === 'merge') { const l = mergeLane(brain, arg); return console.log(`Lane ${l.name}: ${l.status}. ${l.removals.length} neuron(s) now obsolete.`); }
-      if (sub === 'sync') { const ls = syncMain(brain); return console.log(ls.length ? `Merged lanes: ${ls.map((l) => l.name).join(', ')}` : 'No open lanes arrived via merge.'); }
+      if (sub === 'sync') { if (flags['if-main'] && !brain.mainBranches().includes(brain.branch())) return; const ls = syncMain(brain); return console.log(ls.length ? `Merged lanes: ${ls.map((l) => l.name).join(', ')}` : 'No open lanes arrived via merge.'); }
       if (sub === 'promote') {
         const ls = flags.merged ? promoteMerged(brain) : [promoteLane(brain, arg)];
         return console.log(ls.length ? `Promoted: ${ls.map((l) => `${l.name} (${l.nodes.length} neurons, ${l.links.length} synapses)`).join(', ')}` : 'No merged lanes waiting for deploy.');

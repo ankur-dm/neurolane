@@ -6,7 +6,7 @@
 // Read from the code each time, like `review`: nothing to keep in sync.
 import fs from 'node:fs';
 import path from 'node:path';
-import { discoverLaunch, launcherKind } from './launch.mjs';
+import { discoverLaunch, launcherKind, mayHoldCommands } from './launch.mjs';
 import { hash, today } from './store.mjs';
 import { stampFact } from './ask.mjs';
 import { loadCodeIndex, allSymbols, symbolsNamed, stripStrings, imports, importStatements, multilineStrings, CODE_EXT } from './codeindex.mjs';
@@ -40,8 +40,7 @@ function entryPoints(brain, files) {
   const known = new Set(files), out = [], seen = new Set();
   const add = (file, line, why) => { const k = `${file}:${line}`; if (!seen.has(k)) { seen.add(k); out.push({ file, line, why }); } };
   const read = (f) => { try { return fs.readFileSync(path.join(brain.root, f), 'utf8'); } catch { return ''; } };
-  // Every launcher in the repo (Dockerfile, Makefile, justfile, scripts, npm, compose, CI, k8s,
-  // systemd, platform files, console scripts, main classes, brain/boot.yaml), followed to code.
+  // Every file in the repo that holds commands, and brain/boot.yaml, followed to code.
   const launch = discoverLaunch(brain.root, files, known);
   for (const e of launch.entries) { out.push(e); seen.add(`${e.file}:${e.line}`); }
   for (const f of files.filter((x) => !/(^|\/)(test|tests|testing|examples?|docs?)\//.test(x))) {
@@ -113,30 +112,67 @@ function moduleImports(file, lines, known) {
   return out;
 }
 
-// Environment variables and config keys read in these lines: [{ name, required, line }].
+// Environment variables and config keys read in these lines: [{ name, required, bare, line }].
+// required: the read itself fails when the variable is missing, or the lines after it stop the
+// program. bare: read with no default, and nothing seen that stops: the value is just empty.
+const DIES = true, BARE = null, FALLBACK = false;
 const ENV_RES = [
-  [/os\.environ\[\s*['"]([A-Z][A-Z0-9_]+)['"]\s*\]/g, true],
-  [/os\.environ\.get\(\s*['"]([A-Z][A-Z0-9_]+)['"]\s*\)/g, false],
-  [/os\.(?:environ\.get|getenv)\(\s*['"]([A-Z][A-Z0-9_]+)['"]\s*,/g, false],
-  [/os\.getenv\(\s*['"]([A-Z][A-Z0-9_]+)['"]\s*\)/g, false],
-  [/process\.env\.([A-Z][A-Z0-9_]+)(?![A-Z0-9_])(?!\s*(?:\?\?|\|\|))/g, true],
-  [/process\.env\.([A-Z][A-Z0-9_]+)\s*(?:\?\?|\|\|)/g, false],
-  [/process\.env\[\s*['"]([A-Z][A-Z0-9_]+)['"]\s*\]/g, true],
-  [/System\.getenv\(\s*"([A-Z][A-Z0-9_]+)"\s*\)/g, true],
-  [/os\.(?:Getenv|LookupEnv)\(\s*"([A-Z][A-Z0-9_]+)"\s*\)/g, false],
+  // Python
+  [/os\.environ\[\s*['"]([A-Za-z_]\w+)['"]\s*\]/g, DIES],
+  [/os\.(?:environ\.get|getenv)\(\s*['"]([A-Za-z_]\w+)['"]\s*\)/g, BARE],
+  [/os\.(?:environ\.get|getenv)\(\s*['"]([A-Za-z_]\w+)['"]\s*,/g, FALLBACK],
+  // JavaScript: a missing variable is undefined, never an error by itself.
+  [/(?:process|import\.meta|Bun)\.env\.([A-Z][A-Z0-9_]+)(?![A-Z0-9_])(?!\s*(?:\?\?|\|\|))/g, BARE],
+  [/(?:process|import\.meta|Bun)\.env\.([A-Z][A-Z0-9_]+)\s*(?:\?\?|\|\|)/g, FALLBACK],
+  [/process\.env\[\s*['"]([A-Z][A-Z0-9_]+)['"]\s*\]/g, BARE],
+  [/Deno\.env\.get\(\s*['"]([A-Z][A-Z0-9_]+)['"]\s*\)/g, BARE],
+  // JVM: null, unless something insists on it. Kotlin's !! does.
+  [/System\.getenv\(\s*"([A-Z][A-Z0-9_]+)"\s*\)(?!\s*(?:!!|\?:))/g, BARE],
+  [/System\.getenv\(\s*"([A-Z][A-Z0-9_]+)"\s*\)\s*!!/g, DIES],
+  [/System\.getenv\(\s*"([A-Z][A-Z0-9_]+)"\s*\)\s*\?:/g, FALLBACK],
+  [/requireNonNull\(\s*System\.getenv\(\s*"([A-Z][A-Z0-9_]+)"/g, DIES],
+  // Go, C, C++, PHP, C#, Swift, Lua, Elixir, Ruby, Rust
+  [/os\.(?:Getenv|LookupEnv)\(\s*"([A-Z][A-Z0-9_]+)"\s*\)/g, BARE],
+  [/(?<![\w.])getenv\(\s*["']([A-Z][A-Z0-9_]+)["']\s*\)/g, BARE],
+  [/Environment\.GetEnvironmentVariable\(\s*"([A-Za-z_]\w+)"\s*\)(?!\s*\?\?)/g, BARE],
+  [/Environment\.GetEnvironmentVariable\(\s*"([A-Za-z_]\w+)"\s*\)\s*\?\?(?!\s*throw)/g, FALLBACK],
+  [/Environment\.GetEnvironmentVariable\(\s*"([A-Za-z_]\w+)"\s*\)\s*\?\?\s*throw/g, DIES],
+  [/ProcessInfo\.processInfo\.environment\[\s*"([A-Z][A-Z0-9_]+)"\s*\]/g, BARE],
+  [/System\.fetch_env!\(\s*"([A-Z][A-Z0-9_]+)"/g, DIES],
+  [/System\.get_env\(\s*"([A-Z][A-Z0-9_]+)"\s*\)/g, BARE],
+  [/ENV\.fetch\(\s*['"]([A-Z][A-Z0-9_]+)['"]\s*\)(?!\s*(?:\{|do\b))/g, DIES],
+  [/ENV\.fetch\(\s*['"]([A-Z][A-Z0-9_]+)['"]\s*(?:,|\)\s*(?:\{|do\b))/g, FALLBACK],
+  [/ENV\[\s*['"]([A-Z][A-Z0-9_]+)['"]\s*\]/g, BARE],
+  [/env::var(?:_os)?\(\s*"([A-Z][A-Z0-9_]+)"\s*\)\s*(?:\.\s*(?:unwrap|expect)\(|\?)/g, DIES],
+  [/env::var(?:_os)?\(\s*"([A-Z][A-Z0-9_]+)"\s*\)\s*\.\s*(?:unwrap_or|unwrap_or_else|unwrap_or_default|ok)\b/g, FALLBACK],
+  [/env::var(?:_os)?\(\s*"([A-Z][A-Z0-9_]+)"\s*\)(?!\s*(?:\.|\?))/g, BARE],
   // Spring/compose placeholders inside a quoted string ("${DB_URL}", "${PORT:8080}" has a default);
   // a JS template literal (`${NAME}`) is not an env read.
-  [/(?<!`[^`]*)["']\$\{([A-Z][A-Z0-9_]+)\}/g, true],
-  [/["']\$\{([A-Z][A-Z0-9_]+):[^}]*\}/g, false],
+  [/(?<!`[^`]*)["']\$\{([A-Z][A-Z0-9_]+)\}/g, DIES],
+  [/["']\$\{([A-Z][A-Z0-9_]+):[^}]*\}/g, FALLBACK],
 ];
+// Lines that end the program or refuse to go on, in any of these languages.
+const STOPS = /\b(?:panic|log\.Fatal\w*|os\.Exit|process\.exit|sys\.exit|abort|exit|die|fatalError|error)!?\s*\(|\b(?:throw|raise)\b|\breturn\b.*\b(?:err(?:or)?s?\.|Err\(|fmt\.Errorf|new Error)/;
 export function envReads(lines, from = 1, to = lines.length, prose = new Set()) {
   const out = [];
   for (let i = from; i <= to && i <= lines.length; i++) {
     const l = lines[i - 1] || '';
     if (prose.has(i) || /^\s*(?:\/\/|#|\*)/.test(l)) continue;
     // A read that is tested (if (X), X ? a : b, X !== 'off', a || X) has a fallback: not required.
-    const guarded = (m) => { const before = l.slice(0, m.index), after = l.slice(m.index + m[0].length); return /(\bif\s*\(\s*|!|&&\s*|\|\|\s*|\?\s*|:\s*)$/.test(before) && /^\s*(\)|\?|[!=]==?|&&|\|\||;|,)/.test(after) || /^\s*(\?(?!\.)|[!=]==?)/.test(after); };
-    for (const [re, required] of ENV_RES) for (const m of l.matchAll(re)) out.push({ name: m[1], required: required && !guarded(m), line: i });
+    const guarded = (m) => { const before = l.slice(0, m.index), after = l.slice(m.index + m[0].length); return /(\bif\s*\(\s*|!|&&\s*|\|\|\s*|\?\s*|(?<!:):\s*)$/.test(before) && /^\s*(\)|\?|[!=]==?|&&|\|\||;|,)/.test(after) || /^\s*(\?(?!\.)|[!=]==?)/.test(after); };
+    // The read is tested for being empty and the program stops there (within the next few lines).
+    const stopsAfter = (name) => {
+      const v = l.match(/([A-Za-z_]\w*)\s*(?:,\s*(\w+)\s*)?(?::[\w\s<>?|]+)?:?=(?!=)/), near = lines.slice(i - 1, i + 5);
+      const names = [name, v?.[1], v?.[2]].filter(Boolean).map((x) => x.replace(/\$/g, '\\$'));
+      const t = near.findIndex((x) => /\b(?:if|unless|guard|when)\b/.test(x) && names.some((n) => new RegExp(`(?<![\\w])${n}(?![\\w])`).test(x)));
+      // A stop behind a second condition (if (!x) { ...; if (strict) throw }) is not every start's.
+      const under = t < 0 ? [] : near.slice(t, t + 3), again = under.findIndex((x, k) => k && /\bif\b/.test(x));
+      return (again < 0 ? under : under.slice(0, again)).some((x) => STOPS.test(x)) || names.slice(1).some((n) => near.some((x) => new RegExp(`\\bassert\\b.*\\b${n}\\b`).test(x)));
+    };
+    for (const [re, kind] of ENV_RES) for (const m of l.matchAll(re)) {
+      const dies = kind === DIES && !guarded(m) || kind !== FALLBACK && stopsAfter(m[1]);
+      out.push({ name: m[1], required: dies, bare: !dies && kind === BARE && !guarded(m), line: i });
+    }
   }
   return out;
 }
@@ -178,15 +214,15 @@ export function bootMap(brain, { depth = 4, max = 400 } = {}) {
   const code = loadCodeIndex(brain);
   const files = Object.keys(code.files);
   let all = files;
-  const extra = (brain.git(['ls-files', '--cached', '--others', '--exclude-standard']) || '').split('\n').filter((f) => f && (launcherKind(f, brain.root) || /(^|\/)(manage|wsgi|asgi|__main__)\.py$/.test(f)));
+  const extra = (brain.git(['ls-files', '--cached', '--others', '--exclude-standard']) || '').split('\n').filter((f) => f && (launcherKind(f, brain.root) || mayHoldCommands(f) || /(^|\/)(manage|wsgi|asgi|__main__)\.py$/.test(f)));
   all = [...new Set([...files, ...extra])];
   const entries = entryPoints(brain, all);
   const texts = new Map();
   const linesOf = (f) => { if (!texts.has(f)) { let t = ''; try { t = fs.readFileSync(path.join(brain.root, f), 'utf8'); } catch { /* gone */ } const ls = t.split('\n'); ls.prose = multilineStrings(ls, f); texts.set(f, ls); } return texts.get(f); };
   const syms = (f) => allSymbols(code).filter((s) => s.file === f && s.kind !== 'file');
   const chain = new Map(), queue = [];
-  const env = [];
-  const push = (s, d, via) => { const k = `${s.file}\0${s.name}\0${s.line}`; if (chain.has(k) || chain.size >= max) return; chain.set(k, { s, depth: d, via }); queue.push(chain.get(k)); };
+  const env = [], capped = new Set(entries.launch?.limits || []);
+  const push = (s, d, via) => { const k = `${s.file}\0${s.name}\0${s.line}`; if (chain.has(k)) return; if (chain.size >= max) { capped.add(`the startup chain stopped at ${max} definitions`); return; } chain.set(k, { s, depth: d, via }); queue.push(chain.get(k)); };
   // Which entries start the service, and which are one-off scripts (release tools, seeders): the
   // chain starts from the service's when there are any.
   const SCRIPT = (e) => /python __main__ block/.test(e.why) && !/started by|npm|bin /.test(e.why) || /(^|\/)(scripts?|tools|hack|ci|bin)\//.test(e.file);
@@ -199,7 +235,9 @@ export function bootMap(brain, { depth = 4, max = 400 } = {}) {
   // and env reads are on the path, and so are the repo modules it imports.
   const loaded = new Map();
   const loadModule = (file, d, via) => {
-    if (loaded.has(file) || d > depth || loaded.size > 200 || VENDORED.test(file)) return;
+    if (loaded.has(file) || VENDORED.test(file)) return;
+    if (d > depth) { capped.add(`calls and imports are followed ${depth} levels deep`); return; }
+    if (loaded.size > 200) { capped.add('module loading stopped at 200 modules'); return; }
     loaded.set(file, { depth: d, via });
     const lines = linesOf(file), defs = syms(file);
     const inDef = (i) => defs.some((x) => x.kind !== 'class' && x.kind !== 'file' && x.line <= i && x.end >= i);
@@ -235,36 +273,46 @@ export function bootMap(brain, { depth = 4, max = 400 } = {}) {
   }
   const seenEnv = new Map();
   // A variable some read in the same file tests first (if (X) use(X)) has a fallback there.
-  const tested = new Set(env.filter((v) => !v.required).map((v) => `${v.file}\0${v.name}`));
-  for (const v of env) { if (v.required && tested.has(`${v.file}\0${v.name}`)) v.required = false; const k = v.name; if (!seenEnv.has(k) || v.required && !seenEnv.get(k).required) seenEnv.set(k, v); }
+  const tested = new Set(env.filter((v) => !v.required && !v.bare).map((v) => `${v.file}\0${v.name}`));
+  for (const v of env) { if (v.required && tested.has(`${v.file}\0${v.name}`)) v.required = false; const k = v.name; if (!seenEnv.has(k) || v.required && !seenEnv.get(k).required || v.bare && !seenEnv.get(k).required && !seenEnv.get(k).bare) seenEnv.set(k, v); }
   const list = [...chain.values()];
-  return { launch: entries.launch, entries, scripts, modules: [...loaded.keys()], chain: list, env: [...seenEnv.values()], infra: composeServices(brain, all), files: new Set([...list.map((c) => c.s.file), ...roots.map((e) => e.file), ...loaded.keys()]), keys: new Set(list.map((c) => `${c.s.file}\0${c.s.name}`)) };
+  return { launch: entries.launch, capped: [...capped], entries, scripts, modules: [...loaded.keys()], chain: list, env: [...seenEnv.values()], infra: composeServices(brain, all), files: new Set([...list.map((c) => c.s.file), ...roots.map((e) => e.file), ...loaded.keys()]), keys: new Set(list.map((c) => `${c.s.file}\0${c.s.name}`)) };
+}
+
+// What the launch search could not settle, as lines: each is work for whoever builds the brain.
+function bootGaps(L) {
+  const out = [], rest = (n) => (n > 0 ? [`  ... ${n} more`] : []);
+  if (!L) return out;
+  if (L.untraced.length) out.push('', 'NOT TRACED: start commands that reach no code this repo shows (read these yourself; they may start the service)', ...L.untraced.slice(0, 10).map((u) => `  ${u.file}:${u.line} ${u.name}: ${u.cmd}${u.via ? `  (via ${u.via}${u.partly ? '; earlier steps were followed' : ''})` : ''}`), ...rest(L.untraced.length - 10));
+  if (L.others.length) out.push('', 'ALSO RUN REPO CODE, under names that don\'t say they start it (check whether one does)', ...L.others.slice(0, 8).map((u) => `  ${u.file}:${u.line} ${u.name}: ${u.cmd}  -> ${u.runs}`), ...rest(L.others.length - 8));
+  if (L.unread.length) out.push('', 'HOLD COMMANDS THIS COULD NOT FOLLOW (open them)', ...L.unread.slice(0, 10).map((u) => `  ${u.file}:${u.line} ${u.cmd}`), ...rest(L.unread.length - 10));
+  if (L.thirdParty?.length) out.push('', `Left out: ${L.thirdParty.length} compose command(s) on third-party images (${L.thirdParty.slice(0, 5).join(', ')}).`);
+  return out;
 }
 
 export function formatBoot(b, { limit = 30 } = {}) {
   const out = [`boot: ${b.entries.length - (b.scripts?.length || 0)} entry point(s), ${b.chain.length} definition(s) on the startup chain, ${b.env.length} env var(s), ${b.infra.length} service(s)`];
-  if (!b.entries.length) { out.push('No entry point found: no main, server start or app factory in the code, and no launcher command that reaches code.'); if (b.launch?.untraced.length) for (const u of b.launch.untraced.slice(0, 10)) out.push(`  not traced: ${u.file}:${u.line} ${u.name}: ${u.cmd}`); out.push('Record how it starts with `boot add "<command or file>" --why "..."`.'); return out.join('\n'); }
+  const gaps = bootGaps(b.launch);
+  if (!b.entries.length) { out.push('No entry point found: no main, server start or app factory this knows in the code, and no command that reaches code.', ...gaps, 'Work out how it starts from these (or ask), then record it with `boot add "<command or file>" --why "..."`.'); return out.join('\n'); }
   out.push('', 'ENTRY');
   for (const e of b.entries.slice(0, 12)) out.push(`  ${e.file}:${e.line}  ${e.why}`);
+  if (b.entries.length > 12) out.push(`  ... ${b.entries.length - 12} more`);
   if (b.scripts?.length) out.push(`  (and ${b.scripts.length} script(s) run by hand, left off the chain: ${b.scripts.slice(0, 4).map((e) => e.file).join(', ')}${b.scripts.length > 4 ? ', ...' : ''})`);
   const L = b.launch;
   if (L) {
     const kinds = Object.entries(L.kinds).map(([k, n]) => `${k} ${n}`).join(', ');
-    out.push('', `LAUNCHERS READ: ${kinds || 'none'} (${L.starts} start command(s) followed to code)`);
-    if (L.untraced.length) {
-      out.push('', 'NOT TRACED: start commands that reach no code this repo shows (read these yourself; they may start the service)');
-      for (const u of L.untraced.slice(0, 10)) out.push(`  ${u.file}:${u.line} ${u.name}: ${u.cmd}`);
-      if (L.untraced.length > 10) out.push(`  ... ${L.untraced.length - 10} more`);
-    }
+    out.push('', `LAUNCHERS READ: ${kinds || 'none'} (${L.starts} start command(s), ${L.traced} followed all the way to code)`, ...gaps);
     out.push('', 'This map covers what the repo shows. A start set outside it (cloud console, a deploy repo, a manual step) is unknown: record it with `boot add "<command or file>" --why "..."`.');
   }
   if (b.modules?.length > 1) out.push('', `MODULES LOADED AT START (${b.modules.length}): ${b.modules.slice(0, 10).join(', ')}${b.modules.length > 10 ? ', ...' : ''}`);
   out.push('', 'STARTUP CHAIN (depth, definition, called from)');
   for (const c of [...b.chain].sort((x, y) => x.depth - y.depth).slice(0, limit)) out.push(`  ${c.depth} ${c.s.file}:${c.s.line} ${c.s.name}  <- ${c.via}`);
   if (b.chain.length > limit) out.push(`  ... ${b.chain.length - limit} more (--limit N)`);
+  if (b.capped?.length) out.push(`  Stopped early: ${b.capped.join('; ')}.`);
   if (b.env.length) {
-    out.push('', 'ENV READ ON THE WAY (required: read with no default, so a missing value fails the start)');
-    for (const v of [...b.env].sort((x, y) => Number(y.required) - Number(x.required)).slice(0, 25)) out.push(`  ${v.name}${v.required ? ' required' : ''}  at ${v.file}:${v.line}`);
+    out.push('', 'ENV READ ON THE WAY (required: the start fails without it; no default: read bare, empty when missing)');
+    for (const v of [...b.env].sort((x, y) => Number(y.required) - Number(x.required) || Number(Boolean(y.bare)) - Number(Boolean(x.bare))).slice(0, 25)) out.push(`  ${v.name}${v.required ? ' required' : v.bare ? ' no default' : ''}  at ${v.file}:${v.line}`);
+    if (b.env.length > 25) out.push(`  ... ${b.env.length - 25} more`);
   }
   if (b.infra.length) {
     out.push('', 'INFRA (compose services)');
@@ -280,6 +328,7 @@ export function bootSignature(b) {
     ...b.env.filter((v) => v.required).map((v) => `env ${v.name}`),
     ...b.infra.map((s) => `svc ${s.name}`),
     ...(b.launch?.untraced || []).map((u) => `untraced ${u.file} ${u.cmd}`),
+    ...(b.launch?.unread || []).map((u) => `unread ${u.file}`),
   ];
   return hash([...new Set(parts)].sort().join('\n'));
 }
@@ -304,6 +353,7 @@ export function writeBoot(brain, b = bootMap(brain)) {
     req.length ? `required env: ${req.slice(0, 8).map((v) => v.name).join(', ')}${req.length > 8 ? ', ...' : ''}` : 'no required env found',
     b.infra.length ? `services: ${b.infra.slice(0, 6).map((s) => s.name).join(', ')}` : '',
     b.launch?.untraced.length ? `${b.launch.untraced.length} start command(s) not traced to code (see body; resolve them and record with boot add)` : '',
+    b.launch?.unread.length ? `${b.launch.unread.length} file(s) hold commands not followed (${b.launch.unread.slice(0, 3).map((u) => u.file).join(', ')})` : '',
   ].filter(Boolean).join('. ') + '. Changes on this path can stop the service starting: review lists them under STARTUP PATH.';
   const files = [...new Set([...service.map((e) => e.file), ...(b.launch?.launcherFiles || []).filter((f) => service.some((e) => e.file === f))])].filter((f) => f !== 'brain/boot.yaml');
   const n = prev || {

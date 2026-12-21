@@ -10,7 +10,22 @@ export function stem(w) {
   for (const s of SUFFIXES) if (w.endsWith(s) && w.length - s.length >= 4) return w.slice(0, -s.length);
   return w;
 }
-export const tokens = (s) => String(s).toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
+// Words of any script. Scripts written without spaces (Chinese, Japanese, Thai, Khmer, Lao, Burmese)
+// become overlapping pairs of characters, so a term matches wherever it sits in a sentence.
+export const UNSPACED = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}\p{Script=Lao}\p{Script=Khmer}\p{Script=Myanmar}]+/gu;
+export function tokens(s) {
+  s = String(s).toLowerCase();
+  // Plain ASCII first: this runs on every word of the index.
+  if (/^[\x00-\x7f]*$/.test(s)) return s.split(/[^a-z0-9]+/).filter(Boolean);
+  const out = [];
+  for (const w of s.normalize('NFC').split(/[^\p{L}\p{M}\p{N}]+/u)) {
+    if (!w) continue;
+    if (w.search(UNSPACED) < 0) { out.push(w); continue; }
+    out.push(...w.replace(UNSPACED, ' ').split(' ').filter(Boolean));
+    for (const run of w.match(UNSPACED)) { const c = [...run]; if (c.length < 3) out.push(run); else for (let i = 0; i + 1 < c.length; i++) out.push(c[i] + c[i + 1]); }
+  }
+  return out;
+}
 export const stemmedLine = (s) => ` ${tokens(s).map(stem).join(' ')} `;
 // Plurals and verb endings only. stem() also joins different words ("project" and "projection",
 // "screens" and "screener"), so a match that holds only there counts for less (see ignite).
@@ -61,7 +76,8 @@ function lite(n) {
 // Receptor tables (terms, symbols, paths) for a set of neurons. Also used to match
 // another session's provisional neurons, which aren't in this checkout's index.
 export function receptorIndex(nodes) {
-  const rec = { terms: {}, symbols: {}, paths: [] };
+  // No prototype: a term or symbol called `constructor` must not find Object's own.
+  const rec = { terms: Object.create(null), symbols: Object.create(null), paths: [] };
   for (const n of nodes) {
     const add = (t, w) => {
       const key = stemmedLine(t).trim();
@@ -90,7 +106,12 @@ export function buildIndex(brain) {
   idx.receptors = receptorIndex([...nodes.values()].filter(isLive));
   fs.mkdirSync(brain.dir, { recursive: true });
   const nodesOut = { generated: idx.generated, nodes: idx.nodes, children: idx.children };
-  fs.writeFileSync(path.join(brain.dir, 'index.json'), JSON.stringify(nodesOut, null, 1));
+  // Only the time differs: write the old text back (its new mtime says it is fresh), so a read-only
+  // command such as `review` leaves no change in git.
+  const file = path.join(brain.dir, 'index.json');
+  let old = null; try { old = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { /* none yet */ }
+  if (old && JSON.stringify({ ...old, generated: 0 }) === JSON.stringify({ ...nodesOut, generated: 0 })) nodesOut.generated = old.generated;
+  fs.writeFileSync(file, JSON.stringify(nodesOut, null, 1));
   fs.writeFileSync(path.join(brain.dir, 'receptors.json'), JSON.stringify(idx.receptors, null, 1));
   return idx;
 }

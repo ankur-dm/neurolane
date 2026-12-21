@@ -1051,8 +1051,8 @@ test('ask answers a where-question in one call with the owning neuron and file:l
 test('a fact anchored to code is flagged when that code changes, and refresh re-stamps it', () => {
   const s = sandbox(); seedCode(s);
   const added = s.neurolane('fact', 'be.signup-validator', 'passwords need 12 or more characters @checkPassword');
-  assert.match(added, /@checkPassword#v2\.[0-9a-f]{8}/);
-  assert.match(s.read('be.signup-validator'), /facts:\s+(- |\[)"?passwords need 12 or more characters @checkPassword#v2\.[0-9a-f]{8}/);
+  assert.match(added, /@checkPassword#v3\.[0-9a-f]{8}/);
+  assert.match(s.read('be.signup-validator'), /facts:\s+(- |\[)"?passwords need 12 or more characters @checkPassword#v3\.[0-9a-f]{8}/);
   assert.doesNotMatch(s.neurolane('ask', 'how long must passwords be'), /code changed since/);
   const f = path.join(s.dir, 'src/server/validators/signup.ts');
   fs.writeFileSync(f, fs.readFileSync(f, 'utf8').replace('>= 12', '>= 8'));
@@ -1101,9 +1101,9 @@ test('facts anchor to a file, a file:method or a Class.method, and a deleted anc
   const s = sandbox(); seedCode(s);
   fs.writeFileSync(path.join(s.dir, 'src/server/validators/Policy.java'), 'public class Policy {\n  public int minLength() {\n    return 12;\n  }\n  public int maxLength() {\n    return 64;\n  }\n}\n');
   const add = (t) => s.neurolane('fact', 'be.signup-validator', t);
-  assert.match(add('signup rules live here @src/server/validators/signup.ts.'), /@src\/server\/validators\/signup\.ts#v2\.[0-9a-f]{8}\./);
-  assert.match(add('minimum is 12 @src/server/validators/Policy.java:minLength'), /Policy\.java:minLength#v2\.[0-9a-f]{8}/);
-  assert.match(add('maximum is 64 @Policy.maxLength()'), /@Policy\.maxLength#v2\.[0-9a-f]{8}/);
+  assert.match(add('signup rules live here @src/server/validators/signup.ts.'), /@src\/server\/validators\/signup\.ts#v3\.[0-9a-f]{8}\./);
+  assert.match(add('minimum is 12 @src/server/validators/Policy.java:minLength'), /Policy\.java:minLength#v3\.[0-9a-f]{8}/);
+  assert.match(add('maximum is 64 @Policy.maxLength()'), /@Policy\.maxLength#v3\.[0-9a-f]{8}/);
   const p = path.join(s.dir, 'src/server/validators/Policy.java');
   fs.writeFileSync(p, fs.readFileSync(p, 'utf8').replace('return 64', 'return 80'));
   const list = s.neurolane('fact', 'be.signup-validator', '--list');
@@ -1176,12 +1176,12 @@ test('old stamps read as unverified, @Class#method anchors, dotted config keys',
   fs.writeFileSync(path.join(s.dir, 'src/server/validators/Policy.java'), 'public class Policy {\n  public int compute() {\n    return 12;\n  }\n}\n');
   fs.writeFileSync(path.join(s.dir, 'src/server/application.properties'), 'jwt.expiration=86400000\nserver.port=8080\n');
   const add = (t) => s.neurolane('fact', 'be.signup-validator', t);
-  assert.match(add('twelve is the minimum @Policy#compute'), /@Policy#compute#v2\.[0-9a-f]{8}(\s|$)/, 'member kept whole, stamped once');
-  assert.match(add('tokens last a day @src/server/application.properties:jwt.expiration'), /:jwt\.expiration#v2\.[0-9a-f]{8}/);
+  assert.match(add('twelve is the minimum @Policy#compute'), /@Policy#compute#v3\.[0-9a-f]{8}(\s|$)/, 'member kept whole, stamped once');
+  assert.match(add('tokens last a day @src/server/application.properties:jwt.expiration'), /:jwt\.expiration#v3\.[0-9a-f]{8}/);
   assert.doesNotMatch(add('x @src/server/application.properties:jwt.expiration'), /Not found/);
   // A stamp from before 0.7.0 (no version) is neither ok nor stale.
   const f = path.join(s.dir, 'brain/nodes/be.signup-validator.md');
-  fs.writeFileSync(f, fs.readFileSync(f, 'utf8').replace(/@Policy#compute#v2\.[0-9a-f]{8}/, '@Policy#compute#abcdef12'));
+  fs.writeFileSync(f, fs.readFileSync(f, 'utf8').replace(/@Policy#compute#v3\.[0-9a-f]{8}/, '@Policy#compute#abcdef12'));
   const list = s.neurolane('fact', 'be.signup-validator', '--list');
   assert.match(list, /@Policy#compute#abcdef12  UNVERIFIED/);
   const check = s.neurolane('check');
@@ -1290,7 +1290,7 @@ function seedReview(s) {
 test('review names a caller left passing the old arguments, and stays quiet on calls that still fit', () => {
   const s = sandbox(); seedReview(s);
   const quiet = s.neurolane('review');
-  assert.match(quiet, /Nothing changed in code files/);
+  assert.match(quiet, /Nothing changed against that base/);
   // The change: build_directory now needs a run id; the dispatcher was not updated. tidy gains an
   // optional argument (its callers still fit). A library list.append(1) must not be read as app.util.append.
   const dirs = path.join(s.dir, 'app/dirs.py');
@@ -1303,6 +1303,37 @@ test('review names a caller left passing the old arguments, and stays quiet on c
   assert.match(out, /Owners: be\.runs/);
   const j = JSON.parse(s.neurolane('review', '--json'));
   assert.deepEqual(j.breaks.map((b) => `${b.file}:${b.line}`), ['app/dispatch.py:5']);
+});
+
+test('review lists a caller whose arguments still fit in number but now land on other parameters', () => {
+  const s = sandbox(); seedReview(s);
+  const dirs = path.join(s.dir, 'app/dirs.py'), was = fs.readFileSync(dirs, 'utf8');
+  fs.writeFileSync(dirs, was.replace('def tidy(path, keep=3):', 'def tidy(keep=3, path=None):'));
+  const out = s.neurolane('review');
+  assert.match(out, /CALLS NOT CHECKED \(1\)[^\n]*1 look wrong/);
+  assert.match(out, /app\/dispatch\.py:6 tidy\(\): argument 1 was path, now lands on keep/);
+  // A rename moves nothing.
+  fs.writeFileSync(dirs, was.replace('def tidy(path, keep=3):', 'def tidy(folder, keep=3):'));
+  assert.doesNotMatch(s.neurolane('review'), /tidy\(\):/);
+});
+
+test('brackets inside regex and nested template literals do not hide the functions after them', async () => {
+  const { scanText } = await import('../engine/codeindex.mjs');
+  const src = ['function open(l) {', '  return /[{(]/.test(l) || l.search(/[\'"`]/) >= 0;', '}', 'function half(a, b) {', '  return a / b / 2;', '}',
+    'function text(x) {', '  return `(${x.map((y) => `{ ${y ? `: ${y}` : \'\'}`)}`;', '}', 'function last() {', '  return 1;', '}'].join('\n');
+  assert.deepEqual(scanText(src, 'a.js').filter((x) => x.kind === 'function').map((x) => [x.name, x.line, x.end]), [['open', 1, 3], ['half', 4, 6], ['text', 7, 9], ['last', 10, 12]]);
+});
+
+test('a read-only command leaves the brain unchanged in git, and a term may be called constructor', () => {
+  const s = sandbox(); seedReview(s);
+  s.neurolane('add', 'be.ctor', '--kind', 'impl-be', '--parent', 'story.signup', '--title', 'Setup', '--summary', 'Object setup', '--terms', 'constructor,toString', '--symbols', 'constructor');
+  assert.doesNotMatch(s.neurolane('check'), /TypeError/);
+  assert.match(s.neurolane('ignite', '--text', 'change the constructor'), /be\.ctor/);
+  s.git('add', '-A'); s.git('commit', '-qm', 'ctor');
+  const later = new Date(Date.now() + 5000);
+  fs.utimesSync(path.join(s.dir, 'brain/nodes/be.ctor.md'), later, later); // as after a checkout: the index looks old
+  s.neurolane('review');
+  assert.equal(s.git('status', '--porcelain').toString().trim(), '');
 });
 
 test('review flags calls to a removed function, against a base commit given by --base', () => {
@@ -1330,9 +1361,10 @@ test('a fact is stale only when the change touches what it says; a change elsewh
   assert.doesNotMatch(list, /paid plans get 300[^\n]*STALE/);
   const check = s.neurolane('check');
   assert.match(check, /fact "free users get 30 requests a minute @?rate_limit" may be out of date/);
-  assert.match(check, /1 fact\(s\) sit on code that changed elsewhere than what they say \(be\.runs\)/);
+  assert.match(check, /the logic under fact "paid plans get 300 @?rate_limit" changed [^\n]*not judged broken/);
   const r = s.neurolane('review');
-  assert.match(r, /NOTES ON TOUCHED CODE \(1 more fact\(s\) sit on changed code but the change is elsewhere: left out\)/);
+  assert.match(r, /FACTS THIS CHANGE LIKELY BREAKS\n[^\n]*free users/);
+  assert.match(r, /FACTS TO CONFIRM \(1\)[^\n]*\n[^\n]*paid plans get 300/);
   assert.match(r, /be\.runs: "free users get 30 requests a minute @rate_limit"  -> rate_limit: no longer in the code: 30/);
   // A comment-only or formatting edit is not a change at all.
   s.git('checkout', '-q', '--', 'app/util.py');
@@ -1362,7 +1394,7 @@ test('boot finds the entry points, the startup chain, the env it reads and the c
   assert.match(out, /1 app\/factory\.py:5 create_app\s+<- app\/main\.py \(module code\)/);
   assert.match(out, /2 app\/dirs\.py:1 build_directory\s+<- create_app/);
   assert.match(out, /DATABASE_URL required\s+at app\/settings\.py:5/);
-  assert.match(out, /DEBUG\s+at app\/settings\.py:6/);
+  assert.match(out, /DEBUG no default\s+at app\/settings\.py:6/);
   assert.match(out, /api\s+waits for db/);
   assert.match(out, /db \(postgres:16\)/);
   assert.doesNotMatch(out, /monthly_report/); // not on the way up
@@ -1406,8 +1438,8 @@ test('the boot sequence is kept in the brain as facet.boot, with facts on startu
   const out = s.neurolane('boot', '--write');
   assert.match(out, /Wrote facet\.boot: Starts at app\/main\.py[^\n]*required env: DATABASE_URL/);
   const facts = s.neurolane('fact', 'facet.boot', '--list');
-  assert.match(facts, /startup runs create_app[^\n]*@create_app#v2\./);
-  assert.match(facts, /load_settings needs DATABASE_URL set at start[^\n]*@load_settings#v2\./);
+  assert.match(facts, /startup runs create_app[^\n]*@create_app#v3\./);
+  assert.match(facts, /load_settings needs DATABASE_URL set at start[^\n]*@load_settings#v3\./);
   assert.match(s.neurolane('read', 'facet.boot', '--tier', 'full'), /Dockerfile:2 CMD/);
   assert.doesNotMatch(s.neurolane('check'), /how the system starts has changed/);
   // A new required env var on the way up: the recorded sequence no longer matches.
@@ -1477,12 +1509,156 @@ test('a review ask gets one pointer to review with the owners, not notes and lan
   assert.doesNotMatch(q, /No change lane is open/);
 });
 
-test('a search for a defined function is answered with its call sites, and search notes stop after a few', () => {
+test('a search for a function is answered every time, and says what a text search cannot see', () => {
   const s = sandbox(); seedReview(s);
   const ctx = (r) => (r.stdout ? JSON.parse(r.stdout).hookSpecificOutput.additionalContext : '');
+  const w = (f, b) => fs.writeFileSync(path.join(s.dir, f), b);
+  w('web/cb.ts', 'import { parseRow } from "./parse";\nexport const rows = (xs: string[]) => xs.map(parseRow);\n// parseRow(x) is cheap\n');
+  w('web/parse.ts', 'export function parseRow(x: string): string {\n  return x;\n}\n');
   s.hook('prompt', { session_id: 'g', prompt: 'Review this PR' });
-  assert.match(ctx(s.hook('pre-search', { session_id: 'g', tool_name: 'Grep', tool_input: { pattern: 'build_directory' } })), /build_directory: defined app\/dirs\.py:1; called at app\/dispatch\.py:5\b/);
-  let said = 0;
-  for (const w of ['rate_limit', 'build_run_dispatcher', 'managedWorkflows', 'monthly_total', 'validateSignup', 'tidy_up']) if (ctx(s.hook('pre-search', { session_id: 'g', tool_name: 'Grep', tool_input: { pattern: w } }))) said++;
-  assert.ok(said <= 3, `${said} more notes after the first`);
+  const ask = (p) => ctx(s.hook('pre-search', { session_id: 'g', tool_name: 'Grep', tool_input: { pattern: p } }));
+  assert.match(ask('build_directory'), /build_directory: defined app\/dirs\.py:1; called at app\/dispatch\.py:5\b/);
+  for (const p of ['monthly_total', 'managedWorkflows', 'validateSignup', 'tidy_up', 'listAll']) ask(p);
+  // Well past the note cap: still answered, and a callback is not "no call sites".
+  const cb = ask('parseRow');
+  assert.match(cb, /no `parseRow\(` call found by text; named without a call at web\/cb\.ts:2; 1 mention\(s\) in comments/);
+  assert.match(ask('rate_limit'), /called at app\/jobs\.py:6/);
+});
+
+// ---------- what the engine can't judge is said, never passed over ----------
+test('review lists calls it could not check, and an `if name(` line is a call, not a definition', () => {
+  const s = sandbox(); seed(s);
+  const w = (f, body) => { fs.mkdirSync(path.dirname(path.join(s.dir, f)), { recursive: true }); fs.writeFileSync(path.join(s.dir, f), body); };
+  w('app/boot.py', 'def connect(cfg):\n    return cfg\n\n\ndef ready(cfg):\n    if connect(cfg):\n        return True\n');
+  w('app/a.py', 'from app.boot import connect\n\n\ndef go():\n    return connect(1)\n');
+  w('web/pay.ts', 'export class Pay {\n  chargeCard(a: number): number {\n    return a;\n  }\n  retry(): number {\n    return this.chargeCard(1);\n  }\n}\n');
+  w('web/use.ts', 'import { Pay } from "./pay";\nexport const go = (p: Pay) => p.chargeCard(1);\n');
+  w('lib/old.js', 'function startAll(a) { return a; }\nmodule.exports = { startAll };\n');
+  w('lib/run.js', 'const { startAll } = require("./old");\nstartAll(1);\n');
+  s.git('add', '-A'); s.git('commit', '-qm', 'base');
+  const sub = (f, a, b) => w(f, fs.readFileSync(path.join(s.dir, f), 'utf8').replace(a, b));
+  sub('app/boot.py', 'def connect(cfg)', 'def connect(cfg, retries)');
+  sub('web/pay.ts', 'chargeCard(a: number)', 'chargeCard(a: number, currency: string)');
+  sub('lib/old.js', 'startAll(a)', 'startAll(a, cfg)');
+  const out = s.neurolane('review');
+  assert.match(out, /app\/a\.py:5 connect\(\): missing retries/);
+  assert.match(out, /app\/boot\.py:6 connect\(\): missing retries/);
+  assert.match(out, /web\/pay\.ts:6 chargeCard\(\): missing currency/);
+  assert.match(out, /CALLS NOT CHECKED \(2\)[^\n]*2 look wrong/);
+  assert.match(out, /web\/use\.ts:2 chargeCard\(\): missing currency[^\n]*the type of p is not known here/);
+  assert.match(out, /lib\/run\.js:2 startAll\(\): missing cfg[^\n]*plain JavaScript accepts any number/);
+  assert.doesNotMatch(out, /every call into changed code/);
+});
+
+test('legal calls stay quiet: Go results passed on, Java generic definitions, Python Class.method(obj)', async () => {
+  const s = sandbox(); seed(s);
+  const w = (f, body) => { fs.mkdirSync(path.dirname(path.join(s.dir, f)), { recursive: true }); fs.writeFileSync(path.join(s.dir, f), body); };
+  w('m/two.go', 'package m\n\nfunc two() (int, error) {\n\treturn 1, nil\n}\n\nfunc must(a int) int {\n\treturn a\n}\n\nfunc Go() int {\n\treturn must(two())\n}\n');
+  w('app/g.py', 'class Group:\n    def get_command(self, ctx):\n        return ctx\n\n\nclass Sub(Group):\n    def get_command(self, ctx):\n        return Group.get_command(self, ctx)\n');
+  s.git('add', '-A'); s.git('commit', '-qm', 'base');
+  w('m/two.go', fs.readFileSync(path.join(s.dir, 'm/two.go'), 'utf8').replace('must(a int) int', 'must(a int, err error) int'));
+  w('app/g.py', fs.readFileSync(path.join(s.dir, 'app/g.py'), 'utf8').replace(/get_command\(self, ctx\):/g, 'get_command(self, ctx, name=None):'));
+  assert.deepEqual(JSON.parse(s.neurolane('review', '--json')).breaks, []);
+  const { scanText } = await import('../engine/codeindex.mjs');
+  const java = scanText('class G {\n  public <T> T fromJson(String s, Class<T> c) {\n    return null;\n  }\n}\n', 'G.java');
+  assert.deepEqual(java.find((x) => x.name === 'fromJson').sig.names, ['s', 'c']);
+});
+
+test('a flipped outcome, a dropped step or a new order under a fact is raised, not called drift', async () => {
+  const { factTouch } = await import('../engine/ask.mjs');
+  const v = (f, a, b) => factTouch(f, a, b).verdict;
+  assert.equal(v('admins skip the approval step', 'def can(u):\n  if u.admin:\n    return True\n  return False', 'def can(u):\n  if u.admin:\n    return False\n  return False'), 'touches');
+  assert.equal(v('emails go out before the order is saved', 'def p(o):\n  send(o)\n  save(o)', 'def p(o):\n  save(o)\n  send(o)'), 'touches');
+  assert.equal(v('old refunds need approval', 'def r(o):\n  require_approval(o)\n  pay(o)', 'def r(o):\n  pay(o)'), 'touches');
+  assert.equal(v('orders are priced in cents', 'def r(o):\n  x = one(o)\n  return x', 'def r(o):\n  x = two(o)\n  return x'), 'nearby');
+  assert.equal(v('orders are priced in cents', 'def r(o):\n  return o', 'def r(o):\n  count("orders")\n  return o'), 'drift');
+});
+
+test('a change to startup files alone is reviewed, and a command naming something gone is a break', () => {
+  const s = sandbox(); seedBoot(s);
+  fs.writeFileSync(path.join(s.dir, 'Dockerfile'), 'FROM python:3.12\nCMD ["uvicorn", "app.mian:app"]\n');
+  const out = s.neurolane('review');
+  assert.match(out, /BREAK Dockerfile:2 CMD: there is no module app\.mian: the service may not start/);
+  assert.match(out, /start command changed: Dockerfile CMD: \["uvicorn", "app\.main:app"\]\s+->\s+\["uvicorn", "app\.mian:app"\]/);
+  s.git('checkout', '-q', '--', 'Dockerfile');
+  // Moving the file it starts breaks it too, with the Dockerfile untouched.
+  s.git('mv', 'app/main.py', 'app/server.py');
+  assert.match(s.neurolane('review'), /BREAK Dockerfile:2 CMD: there is no module app\.main/);
+});
+
+test('boot reads command files of no known kind, and names the chains and files it could not follow', () => {
+  const s = sandbox(); seed(s);
+  const w = (f, body) => { fs.mkdirSync(path.dirname(path.join(s.dir, f)), { recursive: true }); fs.writeFileSync(path.join(s.dir, f), body); };
+  w('app/web.rb', 'puts 1\n');
+  w('Rakefile', 'task :serve do\n  sh "ruby app/web.rb"\nend\n');
+  w('Earthfile', 'api:\n  CMD ["bundle","exec","puma"]\n');
+  w('Dockerfile', 'FROM ruby\nCMD ["./go.sh"]\n');
+  w('go.sh', '#!/bin/sh\nset -e\nmake backend\n');
+  w('Makefile', 'backend:\n\tbundle exec puma\n\nodd:\n\truby app/web.rb\n');
+  s.git('add', '-A'); s.git('commit', '-qm', 'x');
+  const out = s.neurolane('boot');
+  assert.match(out, /app\/web\.rb:1\s+started by Rakefile serve/);
+  assert.match(out, /NOT TRACED[^\n]*\n\s+Dockerfile:2 CMD: bundle exec puma\s+\(via Dockerfile -> go\.sh go\.sh -> Makefile backend\)/);
+  assert.match(out, /ALSO RUN REPO CODE[^\n]*\n\s+Makefile:5 odd: ruby app\/web\.rb/);
+  assert.match(out, /HOLD COMMANDS THIS COULD NOT FOLLOW[^\n]*\n\s+Earthfile:2/);
+});
+
+test('an env read is required only where a missing value stops the program', async () => {
+  const { envReads } = await import('../engine/boot.mjs');
+  const kind = (src) => envReads(src.split('\n')).map((v) => `${v.name} ${v.required ? 'required' : v.bare ? 'bare' : 'default'}`).join();
+  assert.equal(kind('const a = process.env.APP_NAME;'), 'APP_NAME bare');
+  assert.equal(kind('const a = process.env.APP_NAME;\nif (!a) throw new Error("x");'), 'APP_NAME required');
+  assert.equal(kind('let r = flag ? flag : process.env.REG;\nif (!r) {\n  if (strict) throw new Error("x");\n  return null;\n}').includes('required'), false); // only some starts need it
+  assert.equal(kind('u := os.Getenv("DB_URL")\nif u == "" {\n  panic("DB_URL")\n}'), 'DB_URL required');
+  assert.equal(kind('let u = std::env::var("DB_URL").unwrap();'), 'DB_URL required');
+  assert.equal(kind('let u = env::var("DB_URL").unwrap_or_default();'), 'DB_URL default');
+  assert.equal(kind('port = ENV.fetch("PORT")'), 'PORT required');
+  assert.equal(kind('port = ENV.fetch("PORT", 80)'), 'PORT default');
+});
+
+test('definitions are found in every language the README names, and unread files are reported', async () => {
+  const { scanText } = await import('../engine/codeindex.mjs');
+  const has = (f, src, names) => { const got = scanText(src, f).map((x) => x.name); for (const n of names) assert.ok(got.includes(n), `${f}: ${n} not in ${got}`); };
+  has('a.ts', 'export class C {\n  private readonly x = (a: number) => a;\n  async find<T>(\n    id: string,\n  ): Promise<{ a: T }> {\n    return go(id);\n  }\n  save = async (a: number): Promise<void> => {\n  };\n}\nexport interface I {\n  load(id: string): void;\n}\nexport const f = (a: number): string => "x";\n', ['C', 'x', 'find', 'save', 'I', 'load', 'f']);
+  has('a.cs', 'public class Pay {\n    public async Task<int> Charge(int x)\n    {\n    }\n    public int Two() => 2;\n}\n', ['Pay', 'Charge', 'Two']);
+  has('a.rs', 'pub struct Pay {\n}\npub(crate) enum Kind {\n}\nimpl Pay {\n    pub const fn lim(&self) {}\n}\n', ['Pay', 'Kind', 'lim']);
+  has('a.rb', 'class Pay\n  def charge\n    h = { a: 1 }\n  end\n  def self.build(y)\n  end\n  def ok?\n  end\nend\n', ['Pay', 'charge', 'build', 'ok?']);
+  has('a.php', '<?php\nfinal class Pay {\n    public static function charge($x) {\n    }\n}\n', ['Pay', 'charge']);
+  has('a.cpp', 'int Pay::charge(int x) {\n  return x;\n}\n', ['charge']);
+  has('a.swift', 'protocol Gate {\n}\nactor Bank {\n    private static func open() {\n    }\n}\n', ['Gate', 'Bank', 'open']);
+  has('a.vue', '<template>\n  <p @click="x(1)"/>\n</template>\n<script setup lang="ts">\nfunction pay(a: number): void {\n}\n</script>\n', ['pay']);
+  assert.equal(scanText('<script>\nfunction pay() {\n}\n</script>\n', 'a.vue').find((x) => x.name === 'pay').line, 2);
+  // A ternary or a call is not a member; a `/*` in a line comment hides nothing after it.
+  assert.deepEqual(scanText('function a(x) {\n  return x\n    ? foo(x)\n    : bar(x);\n}\n', 'b.ts').map((x) => x.name), ['b.ts', 'a']);
+  has('c.go', 'package c\n\n// serves /files/* only\nfunc After() {\n}\n', ['After']);
+  const s = sandbox(); seed(s);
+  fs.writeFileSync(path.join(s.dir, 'core.zig'), 'fn main() void {}\n');
+  fs.writeFileSync(path.join(s.dir, 'big.py'), 'def small():\n    pass\n' + '# pad\n'.repeat(80000));
+  assert.match(s.neurolane('index'), /Not indexed: file types with no patterns: \.zig \(1\); over 400 KB: big\.py/);
+});
+
+test('asks that change code are never read as a review or a question', async () => {
+  const { readOnlyAsk } = await import('../engine/hooks.mjs');
+  for (const t of ['Address the review comments', 'Apply the review suggestions', 'Review page should show the order total', 'The audit log shows the wrong user', 'There is a regression in checkout: totals are wrong',
+    'the login breaks anything older than IE', 'PR #12 left the tax rounding wrong, sort it out', 'Can you correct the tax rounding?', 'Can you handle empty carts?', 'should reject passwords under 12 characters', 'Show fixed-price plans first', 'Revisa este PR']) assert.equal(readOnlyAsk(t), '', t);
+  for (const t of ['Can you review this PR?', 'please review the diff', 'What could break if this ships?', 'Audit this branch for regressions']) assert.equal(readOnlyAsk(t), 'review', t);
+  for (const t of ['Can you explain how refunds work?', 'who calls validateSignup?']) assert.equal(readOnlyAsk(t), 'question', t);
+});
+
+test('terms match in any script, and a symptom counts as a bug report', async () => {
+  const s = sandbox(); seed(s);
+  s.neurolane('add', 'be.pay', '--kind', 'impl-be', '--parent', 'story.signup', '--title', 'Pay', '--summary', 'Pay', '--terms', '支付,भुगतान,prüfung');
+  for (const t of ['支付如何工作', 'भुगतान कैसे काम करता है', 'Wie funktioniert die Prüfung']) assert.match(s.neurolane('ignite', '--text', t, '--dry'), /be\.pay/, t);
+  const { askIntents } = await import('../engine/ignite.mjs');
+  const { DEFAULT_SCHEMA } = await import('../engine/store.mjs');
+  for (const t of ['Login throws a 500 for new users', 'The total is wrong on the invoice page', 'Checkout does not work on Safari', 'Payments fail when the card is expired']) assert.ok(askIntents(DEFAULT_SCHEMA.ignition, t).includes('bugfix'), t);
+  for (const t of ['Add a refund button', 'Show the invoice total in euros']) assert.ok(!askIntents(DEFAULT_SCHEMA.ignition, t).includes('bugfix'), t);
+});
+
+test('the main branch is the one the project sets, for the merge hook too', () => {
+  const s = sandbox(); seed(s);
+  s.git('add', '-A'); s.git('commit', '-qm', 'base'); s.git('branch', '-m', 'develop');
+  assert.equal(s.neurolane('lane', 'sync', '--if-main'), '');
+  fs.appendFileSync(path.join(s.dir, 'brain/schema.yaml'), 'lanes:\n  main_branches: [develop]\n');
+  assert.match(s.neurolane('lane', 'sync', '--if-main'), /No open lanes arrived via merge/);
 });

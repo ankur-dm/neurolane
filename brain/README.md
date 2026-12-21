@@ -37,11 +37,18 @@ A Claude Code hook feeds every prompt (and every edited file) to `neurolane igni
 3. Neurons above `threshold` fire. Only the `top_k` strongest are kept, within `token_budget`. A neuron that fired in the last `refractory_turns` turns is reported as "still active" rather than repeated in full.
 4. The fired neurons, each with why it fired and its `on_fire` note, are injected into the agent's context.
 
-All tuning values live in `schema.yaml` under `ignition`.
+All tuning values live in `schema.yaml` under `ignition`. The built-in word lists and thresholds are English-leaning defaults, not rules; override the ones that don't fit your team:
+
+| Key | Default | What it does |
+|---|---|---|
+| `ignition.intents` | `bugfix`: English words and symptoms | A regex per kind of ask. Neurons with `pin_on: [<name>]` always fire for it. Set your own for other languages or shorthand. |
+| `lanes.main_branches` | `main`, `master` and the remote's default branch | The branches whose merges settle a lane, and what `review` compares against. |
+| `ask.confidence_margin` | `1.15` | How far the best code line must beat the next file's before `ask` drops the low-confidence note. |
+| `ecosystem.signature_kinds`, `ecosystem.auth_kinds` | none | Kinds of contract and auth to accept besides the built-in ones. |
 
 ## Questions and the code index
 
-`ask "<question>"` answers in one call. It cuts every live neuron's `summary`, `on_fire`, digest and `facts` into sentences, and reads `brain/.index/code.json`: every function, class, method, route and SQL table in the repo's code files with its line range, the comment above it, the names it calls and a hash of its body (rescanned per file when its size or mtime changes; `terms.json` beside it holds the word lists). One BM25 ranking over sentences and symbols, plus the neurons' receptors, picks the neuron and the lines. The question's first words choose the shape: `where` (code lines first), `how`, `why`/rules (concept neurons first), `what depends` (links and callers). An answer whose best match covers under half the question's words says it is low confidence.
+`ask "<question>"` answers in one call. It cuts every live neuron's `summary`, `on_fire`, digest and `facts` into sentences, and reads `brain/.index/code.json`: every function, class, method, route and SQL table in the repo's code files with its line range, the comment above it, the names it calls and a hash of its body (rescanned per file when its size or mtime changes; `terms.json` beside it holds the word lists). It is built from per-language patterns, not a compiler: metaprogrammed and generated definitions are missed. Files in a language it doesn't know, or over 400 KB, are reported by `index`, `ask` and `review`. One BM25 ranking over sentences and symbols, plus the neurons' receptors, picks the neuron and the lines. The question's first words choose the shape: `where` (code lines first), `how`, `why`/rules (concept neurons first), `what depends` (links and callers). An answer whose best match covers under half the question's words says it is low confidence.
 
 A fact's anchors (`@name`, a function, class or a file path) are stamped with the hash of what they name when the fact is added. When that hash no longer matches, `ask` marks the fact, `check` warns, and the post-edit and post-bash hooks name it. For notes without anchors, `ask` compares the neuron's `updated` date with the last commit to the files it shows.
 
