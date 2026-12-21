@@ -178,6 +178,10 @@ export async function onPrompt(brain) {
     emit('UserPromptSubmit', safe(() => reviewPointer(brain)) || '');
     return;
   }
+  if (kind === 'attack') {
+    emit('UserPromptSubmit', `[brain] An audit of code that may already be broken: run \`${CLI} attack\` first. One call lists the use cases the code implements, the edge cases it can show from the code alone (FINDINGS, with the lines they rest on), GUARD GAPS to check and HUNT NEXT: entry points that change state, unguarded first. Verify each finding in the code, then work the hunt list: try to reach each change past its guards, and check what reads what it writes. Handled negatives (a validation error, a refusal) are not bugs. An audit needs no lane and no other brain commands.`);
+    return;
+  }
   const fired = formatIgnition(res);
   if (fired) parts.push(fired);
   if (kind === 'question') {
@@ -216,6 +220,8 @@ export function readOnlyAsk(text) {
   const t = String(text || '').trim();
   if (!t) return '';
   const core = t.replace(POLITE, ''), you = /^\s*(?:\w+[,\s]+)*(?:can|could|would|will)\s+you\b/i.test(t);
+  // An audit of code as it is (no diff): main may already be broken. Self-attack answers it.
+  if (/\b(?:edge cases?|hidden bugs?|existing bugs?|latent bugs?|bugs? (?:in|on) (?:main|the code(?:base)?|this (?:code(?:base)?|repo))|self-attack|security audit|(?:audit|attack|pentest|red-team)\s+(?:the|this|our|my)\s+(?:code(?:base)?|repo(?:sitory)?|app(?:lication)?|service|system|project|main)|where (?:it|the code|this) (?:already )?breaks)\b/i.test(core) && /\b(?:find|hunt|audit|look for|search|list|attack|scan|uncover|spot)\b/i.test(core) && !/\b(?:pull request|PRs?|diff|this change|the change|this commit)\b/i.test(core) && !CHANGE_VERB.test(core)) return 'attack';
   const review = /^(?:re-?)?(?:review|audit|vet|inspect|critique|look (?:over|through|at)|go (?:over|through)|check|double-check)\s+(?:(?:the|this|that|these|those|my|our|all|every|each|what|whether|if|for)\b|PRs?\b|pull requests?\b|MRs?\b|#?\d+|code\b|changes?\b|diffs?\b|commits?\b|branch\b)/i.test(core)
     && /\b(?:review|audit|vet|critique|PRs?|MRs?|pull requests?|merge requests?|diffs?|changes?|commits?|branch|patch|regressions?|break(?:s|ing|age)?|broke)\b/i.test(core)
     || /^(?:find|look for|hunt for|spot|list|tell me|show me)\b.{0,60}\b(?:regressions?|breaking changes?|what (?:broke|breaks|could break))\b/i.test(core)

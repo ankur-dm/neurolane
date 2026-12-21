@@ -1506,6 +1506,9 @@ test('a settings class is read as env vars, and a new required field is a startu
 test('a review or a question is read-only; asks that change code are not', async () => {
   const { readOnlyAsk } = await import('../engine/hooks.mjs');
   assert.equal(readOnlyAsk('Review this PR for regressions'), 'review');
+  assert.equal(readOnlyAsk('Audit this codebase: its main branch may already have bugs. Find the edge cases where it breaks.'), 'attack');
+  assert.equal(readOnlyAsk('find hidden bugs in this repo'), 'attack');
+  assert.equal(readOnlyAsk('fix the edge cases in login'), '');
   assert.equal(readOnlyAsk('Could anything break for existing callers of the diff?'), 'review');
   assert.equal(readOnlyAsk('Is it safe to merge?'), 'review');
   assert.equal(readOnlyAsk('Where is the password length checked?'), 'question');
