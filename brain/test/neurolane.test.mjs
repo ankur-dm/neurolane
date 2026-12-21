@@ -1358,7 +1358,7 @@ test('boot finds the entry points, the startup chain, the env it reads and the c
   const s = sandbox(); seedBoot(s);
   const out = s.neurolane('boot');
   assert.match(out, /Dockerfile:2\s+CMD \["uvicorn", "app\.main:app"\]/);
-  assert.match(out, /app\/main\.py:1\s+started by Dockerfile/);
+  assert.match(out, /app\/main\.py:1\s+started by docker-compose\.yml api -> Dockerfile/);
   assert.match(out, /1 app\/factory\.py:5 create_app\s+<- app\/main\.py \(module code\)/);
   assert.match(out, /2 app\/dirs\.py:1 build_directory\s+<- create_app/);
   assert.match(out, /DATABASE_URL required\s+at app\/settings\.py:5/);
@@ -1366,6 +1366,57 @@ test('boot finds the entry points, the startup chain, the env it reads and the c
   assert.match(out, /api\s+waits for db/);
   assert.match(out, /db \(postgres:16\)/);
   assert.doesNotMatch(out, /monthly_report/); // not on the way up
+});
+
+test('boot discovers starts from any launcher and follows chains to code, and says what it could not trace', () => {
+  const s = sandbox(); seed(s);
+  const w = (f, body) => { fs.mkdirSync(path.dirname(path.join(s.dir, f)), { recursive: true }); fs.writeFileSync(path.join(s.dir, f), body); };
+  // Makefile run -> scripts/start.sh -> python -m svc.server (no main block, no Dockerfile)
+  w('Makefile', 'PY ?= python3\n\nrun: migrate\n\t@./scripts/start.sh\n\nmigrate:\n\t$(PY) svc/migrate.py\n\ntest:\n\tpytest\n');
+  w('scripts/start.sh', '#!/usr/bin/env bash\nset -e\nexec $PY -m svc.server --port 8080\n');
+  w('svc/__init__.py', '');
+  w('svc/server.py', 'import os\n\n\ndef serve():\n    port = os.environ["PORT"]\n    return port\n\n\nserve()\n');
+  w('svc/migrate.py', 'def migrate():\n    return 1\n');
+  // justfile worker -> go run ./cmd/worker
+  w('justfile', 'worker:\n    go run ./cmd/worker\n');
+  w('cmd/worker/main.go', 'package main\n\nfunc main() {\n}\n');
+  // k8s manifest starting a binary nothing in the repo builds: not traced
+  w('deploy/k8s/api.yaml', 'spec:\n  containers:\n    - name: api\n      command: ["/opt/bin/legacy-api", "--serve"]\n');
+  // console script
+  w('pyproject.toml', '[project]\nname = "svc"\n\n[project.scripts]\nsvc-admin = "svc.admin:cli"\n');
+  w('svc/admin.py', 'def cli():\n    return 0\n');
+  s.git('add', '-A'); s.git('commit', '-qm', 'launchers');
+  const out = s.neurolane('boot');
+  assert.match(out, /svc\/server\.py:1\s+started by Makefile run -> scripts\/start\.sh/);
+  assert.match(out, /svc\/migrate\.py:1\s+started by Makefile run -> Makefile migrate/);
+  assert.match(out, /cmd\/worker\/main\.go:1\s+started by justfile worker/);
+  assert.match(out, /svc\/admin\.py:1\s+started by pyproject\.toml script svc-admin/);
+  assert.match(out, /LAUNCHERS READ: [^\n]*make 1/);
+  assert.match(out, /LAUNCHERS READ: [^\n]*shell 1/);
+  assert.match(out, /NOT TRACED[^\n]*\n\s+deploy\/k8s\/api\.yaml:4 api: \/opt\/bin\/legacy-api --serve/);
+  assert.match(out, /PORT required\s+at svc\/server\.py:5/);
+  assert.doesNotMatch(out, /pytest/); // test targets don't start anything
+  // Teach what the repo can't show; boot follows it.
+  assert.match(s.neurolane('boot', 'add', 'python svc/migrate.py', '--why', 'release step in the cloud console'), /Recorded in brain\/boot\.yaml/);
+  assert.match(s.neurolane('boot'), /taught: python svc\/migrate\.py/);
+});
+
+test('the boot sequence is kept in the brain as facet.boot, with facts on startup code, and check says when it drifts', () => {
+  const s = sandbox(); seedBoot(s);
+  const out = s.neurolane('boot', '--write');
+  assert.match(out, /Wrote facet\.boot: Starts at app\/main\.py[^\n]*required env: DATABASE_URL/);
+  const facts = s.neurolane('fact', 'facet.boot', '--list');
+  assert.match(facts, /startup runs create_app[^\n]*@create_app#v2\./);
+  assert.match(facts, /load_settings needs DATABASE_URL set at start[^\n]*@load_settings#v2\./);
+  assert.match(s.neurolane('read', 'facet.boot', '--tier', 'full'), /Dockerfile:2 CMD/);
+  assert.doesNotMatch(s.neurolane('check'), /how the system starts has changed/);
+  // A new required env var on the way up: the recorded sequence no longer matches.
+  const st = path.join(s.dir, 'app/settings.py');
+  fs.writeFileSync(st, fs.readFileSync(st, 'utf8').replace('    return url', '    key = os.environ["SIGNING_KEY"]\n    return url'));
+  assert.match(s.neurolane('check'), /facet\.boot: how the system starts has changed since it was recorded/);
+  assert.match(s.neurolane('boot', '--write'), /Refreshed facet\.boot[^\n]*SIGNING_KEY/);
+  // An edit to a launcher fires it.
+  assert.match(s.neurolane('ignite', '--files', 'Dockerfile', '--dry'), /facet\.boot/);
 });
 
 test('review puts a break on the startup path and a new required env var first', () => {

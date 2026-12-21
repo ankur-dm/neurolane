@@ -7,6 +7,7 @@ import { uncoveredNewFiles } from './layout.mjs';
 import { reviewNeeded, formatReview } from './ecosystem.mjs';
 import { staleFacts, unverifiedFacts, badText } from './ask.mjs';
 import { loadCodeIndex } from './codeindex.mjs';
+import { bootMap, bootSignature, BOOT_ID } from './boot.mjs';
 
 const words = (s) => String(s || '').trim().split(/\s+/).filter(Boolean).length;
 const daysSince = (d) => (Date.now() - Date.parse(d)) / 864e5;
@@ -76,6 +77,9 @@ export function check(brain) {
   } catch { /* the code index is a help, never a blocker */ }
   const stale = staleSummaries(brain, idx);
   for (const s of stale) warnings.push(`${s}: summary is stale (children changed); run /brain-rollup`);
+  // The recorded boot sequence against the repo as it is now.
+  const bootNode = brain.get(BOOT_ID);
+  if (bootNode?.boot_signature) { try { if (bootSignature(bootMap(brain)) !== bootNode.boot_signature) warnings.push(`${BOOT_ID}: how the system starts has changed since it was recorded (entry points, required env, services or untraced starts): run boot to see it, then boot --write`); } catch { /* the boot map is a help */ } }
   return { errors, warnings, candidates, stale };
 }
 
