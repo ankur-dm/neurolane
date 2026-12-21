@@ -11,6 +11,7 @@ import { ignite, formatIgnition } from './engine/ignite.mjs';
 import { review, formatCodeReview, reviewJson } from './engine/review.mjs';
 import { bootMap, formatBoot, writeBoot, BOOT_ID } from './engine/boot.mjs';
 import { bootAdd } from './engine/launch.mjs';
+import { attackMap, formatAttack, writeUsecases, USECASES_ID } from './engine/attack.mjs';
 import { ask, formatAnswer, answerJson, staleFacts, stampFact, parseFact, buildCodeIndex } from './engine/ask.mjs';
 import { loadCodeIndex, HASH_V } from './engine/codeindex.mjs';
 import { openLane, currentLane, currentLane as laneOf, markRemoval, mergeLane, syncMain, promoteLane, promoteMerged, dropLane, laneStatus } from './engine/lanes.mjs';
@@ -51,6 +52,15 @@ Explore (pull)
                                         the start commands it could not trace. review ranks changes
                                         on this path first. --write saves it as facet.boot (init
                                         does this when the brain is built)
+  attack [--write] [--json] [--limit 25]
+                                        self-attack: treat the code as possibly broken, find its use
+                                        cases (routes, commands, jobs -> guards they pass, changes they
+                                        make) and the edge cases it already has: paths that reach a
+                                        change without the guard the others pass, calls that don't fit
+                                        their definition, keys read as always present that the rest of
+                                        the code treats as optional, accepted-value tables missing a
+                                        form something sends. Handled negatives are not findings.
+                                        --write saves the use cases as facet.usecases
   boot add "<command or file>" [--why ...] [--dir <folder>]
                                         record a way it starts that the repo can't show (brain/boot.yaml)
   search <words>                        find neurons (same ranking as ask), with their best code line
@@ -203,6 +213,8 @@ function init(brain, flags) {
   // Building the brain records how the system starts (facet.boot) when the repo has code.
   let boot = '';
   try { if (!brain.get(BOOT_ID)) { const b = bootMap(brain); if (b.entries.length || b.launch?.untraced.length) { const n = writeBoot(brain, b); boot = ` Recorded how it starts in ${BOOT_ID}${b.launch?.untraced.length ? ` (${b.launch.untraced.length} start command(s) not traced: run boot to see them)` : ''}.`; void n; } } } catch { /* no code yet */ }
+  // And the use cases the code implements (facet.usecases), for self-attack.
+  try { if (!brain.get(USECASES_ID)) { const a = attackMap(brain); if (a.cases.length) { writeUsecases(brain, a); boot += ` Recorded ${a.cases.length} use case(s) in ${USECASES_ID}.`; } } } catch { /* no code yet */ }
   buildIndex(brain);
   return `Brain ready at ${path.relative(process.cwd(), brain.dir) || '.'}.${boot} Next: neurolane layout --write to record the repo's structure, then /brain-map to grow it, or neurolane add ...`;
 }
@@ -523,6 +535,12 @@ async function main() {
       const b = bootMap(brain, { depth: num(flags.depth, 4) });
       if (flags.write) { const n = writeBoot(brain, b); buildIndex(brain); return console.log(`${n.version > 1 ? 'Refreshed' : 'Wrote'} ${BOOT_ID}: ${n.on_fire}${b.launch?.untraced.length ? `\nNot traced (find what each starts, then boot add "<command or file>" --why "..."):\n${b.launch.untraced.slice(0, 10).map((u) => `  ${u.file}:${u.line} ${u.name}: ${u.cmd}`).join('\n')}` : ''}`); }
       return console.log(flags.json ? JSON.stringify({ entries: b.entries, chain: b.chain.map((c) => ({ depth: c.depth, file: c.s.file, line: c.s.line, name: c.s.name, via: c.via })), env: b.env, infra: b.infra, launchers: b.launch?.kinds, untraced: b.launch?.untraced }, null, 1) : formatBoot(b, { limit: num(flags.limit, 30) }));
+    }
+    case 'attack': {
+      const a = attackMap(brain, { depth: num(flags.depth, 3) });
+      if (flags.write && !a.cases.length) return console.log('No entry surfaces (routes, commands, jobs) found, so no use cases to record.');
+      if (flags.write) { const n = writeUsecases(brain, a); buildIndex(brain); return console.log(`${n.version > 1 ? 'Refreshed' : 'Wrote'} ${USECASES_ID}: ${n.on_fire}`); }
+      return console.log(flags.json ? JSON.stringify({ findings: a.findings, claims: a.claims, usecases: a.cases.map((u) => ({ file: u.s.file, line: u.s.line, name: u.s.name, kind: u.kind, guards: [...u.guards], writes: [...u.writes] })) }, null, 1) : formatAttack(a, { limit: num(flags.limit, 25) }));
     }
     case 'fact': return console.log(factCmd(brain, pos, flags));
     case 'index': { const r = buildCodeIndex(brain); if (!flags.quiet) console.log(`Code index: ${r.files} files, ${r.symbols} symbols, ${r.ms} ms (brain/.index/).${r.skipped ? `\nNot indexed: ${r.skipped}. Search those with grep.` : ''}`); return; }

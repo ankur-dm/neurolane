@@ -1451,6 +1451,27 @@ test('the boot sequence is kept in the brain as facet.boot, with facts on startu
   assert.match(s.neurolane('ignite', '--files', 'Dockerfile', '--dry'), /facet\.boot/);
 });
 
+test('attack finds edge cases in code with no diff: a call that no longer fits, a key the rest treats as optional, a missing alias something sends', () => {
+  const s = sandbox(); seed(s);
+  const w = (f, body) => { fs.mkdirSync(path.dirname(path.join(s.dir, f)), { recursive: true }); fs.writeFileSync(path.join(s.dir, f), body); };
+  w('svc/store.py', 'class Store:\n    async def row_counts(self, *, tables=None, time_limit_ms=10):\n        return {}\n');
+  w('svc/app.py', 'from svc.store import Store\n\n\nasync def startup(store):\n    await store.row_counts(limit=60)\n\n\nasync def ok(store):\n    await store.row_counts(tables=["a"])\n');
+  w('svc/events.py', 'class Event:\n    def __init__(self, actor):\n        self.actor_id = self.actor["id"]\n');
+  w('svc/auth.py', 'def who(actor):\n    return actor.get("id")\n\n\ndef root(actor):\n    return actor and actor.get("id") == "root"\n');
+  w('svc/perm.py', 'def owner(actor, row):\n    return actor.get("id") == row\n');
+  w('svc/units.py', 'UNITS = {\n    a: s\n    for s, names in (\n        (1, ("s", "sec", "second", "seconds")),\n        (60, ("m", "min", "minute", "minutes")),\n        (3600, ("h", "hour", "hours")),\n        (86400, ("d", "day")),\n    )\n    for a in names\n}\n');
+  w('svc/templates/form.html', '<select name="unit"><option value="hours">hours</option><option value="days">days</option></select>\n');
+  w('svc/views.py', 'class ItemView:\n    def post(self, request):\n        return request.form.get("unit")\n');
+  s.git('add', '-A'); s.git('commit', '-qm', 'svc');
+  const out = s.neurolane('attack');
+  assert.match(out, /svc\/app\.py:5 row_counts\(\) is called in a way its definition no longer accepts/);
+  assert.doesNotMatch(out, /svc\/app\.py:9/); // a fitting call is fine
+  assert.match(out, /svc\/events\.py:3 self\.actor\["id"\] assumes actor always has "id"/);
+  assert.match(out, /svc\/units\.py:7 "days" is not accepted next to "day"[\s\S]*form\.html:1/);
+  assert.match(out, /Handled negatives/);
+  assert.match(s.neurolane('attack', '--write'), /Wrote facet\.usecases: 1 use cases \(http 1/);
+});
+
 test('review puts a break on the startup path and a new required env var first', () => {
   const s = sandbox(); seedBoot(s);
   const dirs = path.join(s.dir, 'app/dirs.py'), st = path.join(s.dir, 'app/settings.py'), rep = path.join(s.dir, 'app/report.py');

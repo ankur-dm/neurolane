@@ -26,7 +26,9 @@ const CALLABLE = new Set(['function', 'method', 'constructor']);
 // Plain JavaScript lets a call pass fewer or more arguments than a function names: no misfit to
 // report there. TypeScript, Python, Java, Go, Kotlin, C#, Dart, Rust and the like check arity.
 const LOOSE = /\.(m?js|cjs|jsx)$/i;
-const TESTY = (f) => /(^|\/)(test|tests|spec|__tests__|testing)\/|[._-](test|spec)\.\w+$|Tests?\.\w+$|(^|\/)test_[^/]*\.py$/.test(f);
+const LANGS = [/\.py$/i, /\.(m?[jt]sx?|cjs|mts|cts|vue|svelte|astro)$/i, /\.go$/i, /\.(java|kt|kts|scala|groovy)$/i, /\.cs$/i, /\.rb$/i, /\.php$/i, /\.swift$/i, /\.dart$/i, /\.rs$/i, /\.(c|cc|cpp|h|hpp)$/i];
+const langOf = (f) => LANGS.findIndex((re) => re.test(f));
+export const TESTY = (f) => /(^|\/)(test|tests|spec|__tests__|testing)\/|[._-](test|spec)\.\w+$|Tests?\.\w+$|(^|\/)test_[^/]*\.py$/.test(f);
 // The definitions around a line of a file.
 const enclosingAt = (code, file, no) => allSymbols(code).filter((p) => p.file === file && p.kind !== 'file' && p.line <= no && p.end >= no);
 // The functions a nested one sits in.
@@ -98,7 +100,7 @@ const bodyOf = (text, s) => text.split('\n').slice(s.line - 1, s.end).join('\n')
 
 // What can be called by this name now: functions and methods with a signature, and a class's
 // constructor (__init__, constructor, or the class's own name).
-function callables(code) {
+export function callables(code) {
   if (code._callables) return code._callables;
   const by = new Map();
   const add = (name, s) => { if (!by.has(name)) by.set(name, []); by.get(name).push(s); };
@@ -130,7 +132,9 @@ function moved(was, now, call) {
   return '';
 }
 
-function checkCalls(root, code, file, lines, lineNos, defsHere, skip = () => {}, wasSig = () => null) {
+// `loose`: also judge x.name(...) on a receiver of unknown type when the repo defines that method
+// name exactly once and the name is distinctive (self-attack has no diff to narrow the calls down).
+export function checkCalls(root, code, file, lines, lineNos, defsHere, skip = () => {}, wasSig = () => null, { loose = false } = {}) {
   const by = callables(code), out = [], inString = multilineStrings(lines, file);
   for (const no of lineNos) {
     const line = lines[no - 1];
@@ -145,6 +149,7 @@ function checkCalls(root, code, file, lines, lineNos, defsHere, skip = () => {},
       if (defsHere.some((d) => d.line === no && d.name === name)) continue; // its definition, not a call
       const before = line.slice(0, m.index);
       if (/\b(?:def|function|fun|func|fn)\s+$/.test(before)) continue;
+      if (/#$/.test(before)) continue; // this.#name(): a JS private method, not the function of that name
       const dotted = /(?:\?\.|\.|::|->)\s*$/.test(before);
       const recv = dotted ? (before.match(/([A-Za-z_$][\w$]*)\s*(?:\?\.|\.|::|->)\s*$/)?.[1] || '') : null;
       // A local of the same name (let stop = start(...), a parameter) hides the function.
@@ -158,7 +163,8 @@ function checkCalls(root, code, file, lines, lineNos, defsHere, skip = () => {},
         const why = c && all.length ? all.map((d) => misfit(d.sig, c)) : [];
         skip(name, no, reason, why.length && why.every(Boolean) ? why[0] : '', line.trim().slice(0, 140));
       };
-      let cands = by.get(name).filter((c) => !LOOSE.test(c.file));
+      // A call reaches definitions in its own language: a Python User() is not a TSX component.
+      let cands = by.get(name).filter((c) => !LOOSE.test(c.file) && langOf(c.file) === langOf(file));
       if (!cands.length) { pass('plain JavaScript accepts any number of arguments'); continue; }
       // Constructors only where a class has one (Python __init__, JS/TS constructor): Java, Kotlin,
       // C#, Dart and Swift overload them or declare them in the class header, which a regex misses.
@@ -172,6 +178,10 @@ function checkCalls(root, code, file, lines, lineNos, defsHere, skip = () => {},
       cands = cands.filter((c) => !c.nested || c.file === file && enclosing(code, c).some((p) => p.line <= no && p.end >= no));
       const isClass = (n) => /^[A-Z]/.test(n || '') && classNames(code).has(n);
       const here = cands.filter((c) => c.file === file);
+      // `from lib import name` in this file, then a call before this file defines its own `name`:
+      // the call reaches the imported one.
+      const importedHere = recv === null && importStatements(lines).some((st) => new RegExp(`\\bimport\\b[^\\n]*(?<![\\w.])${name.replace(/\$/g, '\\$')}(?![\\w$])(?!\\s+as\\b)`).test(st) && !/^\s*(?:export\s+)?(?:def|function|class)\b/.test(st));
+      if (importedHere && here.length && here.every((d) => d.line > no)) { pass('the name is imported from elsewhere where it is called'); continue; }
       if (own && here.length) cands = here;
       else if (dotted && !own) {
         // x.name(...): a known class's own member, or a module's function (dirs.build()); any other
@@ -183,7 +193,11 @@ function checkCalls(root, code, file, lines, lineNos, defsHere, skip = () => {},
         // Go: c.Run() inside a method whose receiver is c, of the type that defines Run.
         const goRecv = /\.go$/i.test(file) ? enclosingAt(code, file, no).find((p) => p.recvVar === recv)?.recvType : null;
         const typed = goRecv ? cands.filter((c) => c.recvType === goRecv) : [];
-        if (cls.length) cands = cls; else if (mod.length) cands = mod; else if (typed.length) cands = typed; else { pass(`the type of ${recv || 'the receiver'} is not known here`); continue; }
+        const only = by.get(name).filter((c) => !TESTY(c.file));
+        const distinctive = name.length >= 6 && /_|[a-z][A-Z]/.test(name) && !/^(get|set|to|is|has|on|as)_?[a-z]+$/i.test(name);
+        if (cls.length) cands = cls; else if (mod.length) cands = mod; else if (typed.length) cands = typed;
+        else if (loose && distinctive && only.length === 1 && only[0].member && cands.length === 1 && only[0].file !== file && !/^[A-Z]/.test(recv || '') && !new RegExp(`[.\\w)\\]]\\s*\\.\\s*${recv}\\s*(?:\\?\\.|\\.)\\s*$`).test(before)) { cands = only; cands.loose = true; }
+        else { pass(`the type of ${recv || 'the receiver'} is not known here`); continue; }
       } else if (!here.length) {
         // A bare call to a name defined in another file: the file imports it, or (Go, Java, Kotlin,
         // C#, Scala) it lives in the same package folder.
@@ -215,7 +229,7 @@ function checkCalls(root, code, file, lines, lineNos, defsHere, skip = () => {},
         if ([...byFile.keys()].some((f) => { let t = ''; try { t = fs.readFileSync(path.join(root, f), 'utf8'); } catch { /* gone */ } return defLikeLines(t, name, f) > known(f); })) { pass('that file seems to hold another definition of it'); continue; }
       }
       if (!why.every(Boolean)) { const m = cands.length === 1 && moved(wasSig(cands[0], no), cands[0].sig, call); if (m) skip(name, no, 'the number of arguments fits, but parameters moved', m, line.trim().slice(0, 140)); }
-      if (why.every(Boolean)) out.push({ file, line: no, name, why: why[0], target: cands[0], recv, code: line.trim().slice(0, 140) });
+      if (why.every(Boolean)) out.push({ file, line: no, name, why: why[0], target: cands[0], recv, code: line.trim().slice(0, 140), loose: Boolean(cands.loose) });
     }
   }
   return out;

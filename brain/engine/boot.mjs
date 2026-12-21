@@ -62,7 +62,7 @@ function entryPoints(brain, files) {
 }
 
 // Calls made by a range of lines (strings blanked).
-function callsIn(lines, from, to, prose = new Set()) {
+export function callsIn(lines, from, to, prose = new Set()) {
   const out = new Set();
   for (let i = from; i <= to && i <= lines.length; i++) {
     const l = lines[i - 1];
@@ -74,7 +74,7 @@ function callsIn(lines, from, to, prose = new Set()) {
 
 // What a name called from `file` means: a definition in the same file, else in a file it imports
 // the name from, else the one definition of that (distinctive) name in the repo.
-function resolve(code, file, lines, name) {
+export function resolve(code, file, lines, name) {
   const all = symbolsNamed(code, name).filter((s) => CALLABLE.has(s.kind) && !VENDORED.test(s.file));
   if (!all.length) return [];
   const here = all.filter((s) => s.file === file);
