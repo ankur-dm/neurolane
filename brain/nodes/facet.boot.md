@@ -4,7 +4,7 @@ kind: facet
 title: "Boot sequence: how the system starts"
 parent: vision
 lifecycle: active
-version: 3
+version: 4
 created: 2026-12-21
 updated: 2026-12-21
 summary: "How this system starts: the launchers (Dockerfile, Makefile, scripts, compose, CI, manifests), the entry code they run, the definitions and modules on the way up, the env it needs and the services it waits for. Read before changing startup code or config."
@@ -31,7 +31,10 @@ receptors:
 facets: []
 refs: []
 tags: []
-changelog: ["2026-12-21 v2: boot sequence refreshed", "2026-12-21 v3: boot sequence refreshed"]
+changelog:
+  - "2026-12-21 v2: boot sequence refreshed"
+  - "2026-12-21 v3: boot sequence refreshed"
+  - "2026-12-21 v4: boot sequence refreshed"
 boot_signature: e347c3315285
 ---
 
@@ -42,7 +45,7 @@ Starts at brain/neurolane.mjs. launched by package.json:7 bin neurolane: node br
 ## Boot map
 
 ```
-boot: 2 entry point(s), 339 definition(s) on the startup chain, 5 env var(s), 0 service(s)
+boot: 2 entry point(s), 341 definition(s) on the startup chain, 5 env var(s), 0 service(s)
 
 ENTRY
   brain/neurolane.mjs:1  started by package.json bin neurolane: node brain/neurolane.mjs
@@ -61,26 +64,26 @@ STARTUP CHAIN (depth, definition, called from)
   2 brain/engine/store.mjs:12 findBrain  <- main
   2 brain/engine/peers.mjs:48 publishLane  <- main
   2 brain/engine/hooks.mjs:44 setAgent  <- main
-  2 brain/engine/hooks.mjs:221 onSession  <- main
-  2 brain/engine/hooks.mjs:252 onPreSearch  <- main
-  2 brain/engine/hooks.mjs:282 onSubagent  <- main
+  2 brain/engine/hooks.mjs:271 onSession  <- main
+  2 brain/engine/hooks.mjs:304 onPreSearch  <- main
+  2 brain/engine/hooks.mjs:353 onSubagent  <- main
   2 brain/engine/hooks.mjs:159 onPrompt  <- main
-  2 brain/engine/hooks.mjs:318 onPreEdit  <- main
-  2 brain/engine/hooks.mjs:330 onPostEdit  <- main
-  2 brain/engine/hooks.mjs:377 onPostBash  <- main
-  2 brain/engine/hooks.mjs:434 onStop  <- main
+  2 brain/engine/hooks.mjs:389 onPreEdit  <- main
+  2 brain/engine/hooks.mjs:401 onPostEdit  <- main
+  2 brain/engine/hooks.mjs:448 onPostBash  <- main
+  2 brain/engine/hooks.mjs:505 onStop  <- main
   2 brain/engine/store.mjs:209 UserError  <- main
   2 brain/neurolane.mjs:187 init  <- main
   2 brain/engine/install.mjs:110 install  <- main
   2 brain/engine/install.mjs:57 parseTargets  <- main
   2 brain/engine/install.mjs:154 doctor  <- main
-  2 brain/engine/hooks.mjs:297 gate  <- main
-  ... 319 more (--limit N)
+  2 brain/engine/hooks.mjs:368 gate  <- main
+  ... 321 more (--limit N)
 
 ENV READ ON THE WAY (required: read with no default, so a missing value fails the start)
   NEUROLANE_BRANCH  at brain/engine/store.mjs:204
   NEUROLANE_BRAIN  at brain/engine/store.mjs:13
-  NEUROLANE_GATE  at brain/engine/hooks.mjs:323
+  NEUROLANE_GATE  at brain/engine/hooks.mjs:394
   NEUROLANE_ECO_DIR  at brain/neurolane.mjs:341
   NEUROLANE_REGISTRY  at brain/engine/registry.mjs:33
 ```

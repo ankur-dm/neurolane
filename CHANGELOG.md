@@ -16,6 +16,8 @@ All notable changes to neurolane are recorded here. The format follows [Keep a C
 
 ### Changed
 
+- Context diet for read-only asks. A review ask ("review this PR", "could anything break", "safe to merge?") gets one pointer to `review` with the owners and rules of the changed files, instead of the fired notes and lane bookkeeping. A question keeps its notes but loses the lane text. Code-search notes stop after 4 per request, and a read-only ask gets only exact lines, never notes. On this repo, the hook text for a review session (start, prompt, ten searches) went from 10.7 KB to 3.7 KB.
+- A code search for one function or method is answered with its definition and every call site (from one `git grep`), so the agent can skip its own sweep.
 - A fact is flagged as stale only when the change touches what it says: a number, quoted value or code name from the fact left the code or sits in the changed lines, or two of its words do. The earlier version of the code is found from the stamp's hash in recent git history. A change elsewhere in the same function is drift: `check` counts it, and edits, `ask` and `review` stay quiet. Stale messages say why.
 - Python definitions whose header spans lines (`def f(\n    a,\n) -> T:`) end at their body, not at the closing bracket. Definitions inside block comments (javadoc prose) are no longer indexed, `Name() {` counts as a shell function only in shell scripts, and Kotlin and Scala expression-body functions (`fun f() = ...`) end where their expression does.
 

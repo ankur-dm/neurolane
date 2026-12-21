@@ -4,11 +4,13 @@ kind: impl-be
 title: neurolane CLI and engine
 parent: vision
 lifecycle: active
-version: 9
+version: 11
 created: 2026-12-05
-updated: 2026-12-20
+updated: 2026-12-21
 summary: "The zero-dependency Node CLI (brain/neurolane.mjs) and its engine modules: storage, graph queries, ignition, lanes, hooks, maintenance and viewer. Everything users run, and what the /brain-* skills call."
-on_fire: "Entry brain/neurolane.mjs; modules in brain/engine/*.mjs. ignite ranks by charge plus idf-weighted match score, concepts get own slots, pin_on pins rules to ask intents. hooks.mjs: session (brain map primer), prompt, subagent (primer + fired neurons), pre-search (notes for Grep/Glob/grep the brain covers, seeds only, once per ask), pre-edit gate, post-edit (also Codex apply_patch), post-bash, stop finish check; --agent dialects; heartbeats for doctor. Tests in brain/test. Command or output changes are semver contract changes."
+on_fire: "Entry brain/neurolane.mjs; modules in brain/engine/*.mjs. ignite ranks by charge plus idf-weighted match score, concepts get own slots, pin_on pins rules to ask intents. hooks.mjs: session primer, prompt (readOnlyAsk: a review gets reviewPointer only, a question notes without lane text), subagent, pre-search (max 4 notes per ask, exact lines and a function's call sites), pre-edit gate, post-edit, post-bash, stop finish check; --agent dialects. Tests in brain/test. Command or output changes are semver contract changes."
+facts:
+  - "a review ask gets only the review pointer and owners from the prompt hook; a question gets notes without the lane text; anything with a change verb is a change @readOnlyAsk#v2.51607dfe"
 receptors:
   terms: [cli, command, engine, neurolane.mjs]
   symbols:
@@ -36,6 +38,8 @@ changelog:
   - "2026-12-07 v7: ranking, rule slots, intent pins and the stop hook from the v5 benchmark"
   - "2026-12-19 v8: new hooks and doctor"
   - "2026-12-20 v9: fact command"
+  - "2026-12-21 v10: read-only asks (review, question) get a pointer, not notes; search notes capped per ask; a function search gets its call sites"
+  - "2026-12-21 v11: added a fact"
 ---
 
 ## Digest

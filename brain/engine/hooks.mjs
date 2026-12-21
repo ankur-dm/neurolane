@@ -11,7 +11,7 @@ import { currentLane, openLane } from './lanes.mjs';
 import { newFileAdvice, covers, submodulePaths } from './layout.mjs';
 import { relatedPeers, formatPeers, unseen } from './peers.mjs';
 import { ask, staleFacts, badText } from './ask.mjs';
-import { loadCodeIndex, ownersOf } from './codeindex.mjs';
+import { loadCodeIndex, ownersOf, symbolsNamed } from './codeindex.mjs';
 
 // Related lanes from other sessions not shown yet. Never lets a peer lookup break a hook.
 function peerNotice(brain, opts) {
@@ -170,8 +170,23 @@ export async function onPrompt(brain) {
     brain.saveState(st);
   }
   const parts = [];
+  // A review or a question changes no code: one call answers it, and the lane and rule bookkeeping
+  // below is noise. On a real-world review benchmark, brain notes plus commands cost 65% more
+  // context than a plain agent for the same findings.
+  const kind = readOnlyAsk(prompt);
+  if (kind === 'review') {
+    emit('UserPromptSubmit', safe(() => reviewPointer(brain)) || '');
+    return;
+  }
   const fired = formatIgnition(res);
   if (fired) parts.push(fired);
+  if (kind === 'question') {
+    const eco = safe(() => ecoPointer(brain, prompt));
+    if (eco) parts.push(eco);
+    if (!fired && tokens(prompt).length >= 3) parts.push(`[brain] No neuron matched. One call answers most questions: \`${CLI} ask "<the question>"\`.`);
+    emit('UserPromptSubmit', parts.join('\n\n'));
+    return;
+  }
   if (fired && res.fired.some((f) => f.n.receptors?.paths?.length)) parts.push('[brain] Open the code: files above directly; a small change needs no brain commands.');
   const peers = peerNotice(brain, { lane: currentLane(brain), text: prompt });
   if (peers) parts.push(peers);
@@ -190,6 +205,41 @@ export async function onPrompt(brain) {
 }
 
 const CLI = 'node brain/neurolane.mjs';
+
+// Is this ask read-only? 'review' (review a change, look for regressions or what could break),
+// 'question' (where, how, why, what: and no change verb), or '' for anything that may change code.
+const CHANGE_VERB = /\b(add|fix|implement|change|update|remove|delete|refactor|create|build|write|rename|migrate|make|move|replace|introduce|support|enable|disable|bump|upgrade|wire|hook up|clean up)\b/i;
+export function readOnlyAsk(text) {
+  const t = String(text || '').trim();
+  if (!t) return '';
+  const review = /\b(review|reviewing|regressions?|audit|what (?:could|can|might|would) break|break(?:s|ing)? anything|anything (?:break|broken)|safe to (?:merge|ship|deploy)|pull request|PR\s*#?\d+|this diff|the diff)\b/i.test(t);
+  if (review && !/^\s*(?:please\s+)?(?:fix|add|implement|change|update|remove|refactor|create|write|make)\b/i.test(t) && !/\b(?:and|then)\s+(?:fix|add|implement|change|update|remove|refactor)\b/i.test(t)) return 'review';
+  if (CHANGE_VERB.test(t)) return '';
+  if (/^\s*(?:what|where|how|why|which|who|when|is|are|does|do|can|could|should|explain|show|list|tell|describe|find)\b/i.test(t) || /\?\s*$/.test(t)) return 'question';
+  return '';
+}
+
+// For a review ask: the one command that answers it, and who owns what changed (ids only).
+export function reviewPointer(brain) {
+  let owners = [], rules = [];
+  try {
+    const idx = loadIndex(brain);
+    const head = brain.git(['rev-parse', 'HEAD']);
+    let base = head;
+    for (const m of ['origin/HEAD', 'origin/main', 'origin/master', 'main', 'master']) { const mb = brain.git(['merge-base', 'HEAD', m]); if (!mb) continue; base = mb; break; }
+    const files = [...new Set([...(brain.git(['diff', '--name-only', base]) || '').split('\n'), ...(brain.git(['ls-files', '--others', '--exclude-standard']) || '').split('\n')])].filter((f) => f && !f.startsWith('brain/'));
+    const count = new Map();
+    for (const f of files) for (const id of ownersOf(idx, f)) count.set(id, (count.get(id) || 0) + 1);
+    owners = [...count.entries()].sort((a, b) => b[1] - a[1]).map(([id]) => id).slice(0, 6);
+    const r = new Set();
+    for (const id of owners) for (const s of idx.synapses) { const o = s.from === id ? s.to : s.to === id ? s.from : null; if (o && idx.nodes[o]?.kind === 'concept' && isLive(idx.nodes[o])) r.add(o); }
+    rules = [...r].slice(0, 5);
+  } catch { /* the pointer alone still helps */ }
+  return [
+    `[brain] A review: run \`${CLI} review\` first (add \`--base <ref>\` for another base). One call lists what changed with its callers, calls that no longer fit, the startup path, facts the change touches and the owners. Then read the diff and the lines it names. A review needs no lane and no other brain commands.`,
+    owners.length ? `Owners of the changed files: ${owners.join(', ')}${rules.length ? `. Rules on them: ${rules.join(', ')}` : ''} (\`read <id>\` for one you need).` : '',
+  ].filter(Boolean).join('\n');
+}
 
 // The short map every session (and subagent) starts from: what the brain is, how to ask it,
 // and its top two levels, so the agent knows there is an answer here before it searches.
@@ -246,6 +296,8 @@ export function searchWords(input) {
   return [...new Set([...ids, ...words])].slice(0, 12).join(' ');
 }
 
+const SEARCH_NOTES_PER_ASK = 4;
+const id0 = (words) => words.split(' ')[0];
 // PreToolUse on code search (Grep, Glob; a grep or rg in the shell): when neurons already cover
 // what is searched for, say so next to the search, so the agent opens their files instead of
 // sweeping the tree. Silent when nothing new matches; never blocks.
@@ -257,11 +309,16 @@ export async function onPreSearch(brain) {
   const words = searchWords(input);
   if (!words) return;
   // Notes already shown since this request began are in the agent's context: never repeat them.
-  const shown = brain.loadState().shown || {}, since = lastAsk(brain)?.at || 0;
+  const st0 = brain.loadState(), shown = st0.shown || {}, since = lastAsk(brain)?.at || 0;
+  // A few notes per request is help; one on every search is a tax. And a read-only ask gets only
+  // exact lines, never notes: `review` or `ask` already gave the map.
+  const used = st0.search_notes && st0.search_notes.since === since ? st0.search_notes.n : 0;
+  if (used >= SEARCH_NOTES_PER_ASK) return;
+  const readOnly = readOnlyAsk(st0.ask || '');
   const res = safe(() => ignite(brain, { text: words, brief: true }));
   // Only neurons the searched words match themselves: a neighbour reached by spreading is
   // context for a request, not an answer to this search.
-  const hits = (res?.fired || []).filter((f) => f.seed && !(shown[f.id] >= since));
+  const hits = readOnly ? [] : (res?.fired || []).filter((f) => f.seed && !(shown[f.id] >= since));
   // Where the searched names are defined, and the lines of the matching notes' code that fit the
   // words best: often the line the search was looking for.
   const at = safe(() => {
@@ -270,11 +327,25 @@ export async function onPreSearch(brain) {
     const idx = r.idx;
     return r.lines.filter((x) => r.q.length && (words.split(' ').includes(x.name) || ownersOf(idx, x.file).some((o) => mine.has(o)))).slice(0, 3).map((x) => `${x.file}:${x.line} ${x.name}`).join(', ');
   });
+  // A search for one defined function or method is a search for its callers: answer it. Every
+  // call site, from one git grep, so the agent can skip its own sweep (and the read that follows).
+  const callers = safe(() => {
+    const id = words.split(' ')[0];
+    if (!/^[A-Za-z_$][\w$]{3,}$/.test(id) || !/[a-z][A-Z]|_/.test(id)) return '';
+    const code = loadCodeIndex(brain, { quick: true });
+    const defs = symbolsNamed(code, id).filter((x) => ['function', 'method', 'constructor'].includes(x.kind));
+    if (!defs.length) return '';
+    const sites = (brain.git(['grep', '-n', '-I', '--untracked', '-E', `(^|[^A-Za-z0-9_$])${id.replace(/\$/g, '\\$')}\\(`]) || '').split('\n').filter(Boolean)
+      .map((l) => l.match(/^(.*?):(\d+):/)).filter((m) => m && !m[1].startsWith('brain/nodes/') && !defs.some((d) => d.file === m[1] && d.line === Number(m[2])));
+    if (sites.length > 15) return `defined ${defs.slice(0, 2).map((d) => `${d.file}:${d.line}`).join(', ')}; ${sites.length} call sites (too many to list)`;
+    return `defined ${defs.slice(0, 2).map((d) => `${d.file}:${d.line}`).join(', ')}; ${sites.length ? `called at ${sites.map((m) => `${m[1]}:${m[2]}`).join(', ')}` : 'no call sites'}`;
+  });
   const key = `at:${words}`;
-  if (!hits.length && (!at || shown[key] >= since)) return;
-  if (at) { const st = brain.loadState(); st.shown = { ...(st.shown || {}), [key]: Date.now() }; brain.saveState(st); }
+  if (!hits.length && (!at && !callers || shown[key] >= since)) return;
+  { const st = brain.loadState(); if (at) st.shown = { ...(st.shown || {}), [key]: Date.now() }; st.search_notes = { since, n: used + 1 }; brain.saveState(st); }
   const notes = hits.length ? `These notes may answer it without a search; their \`code:\` files are where it lives:\n${hits.map((f) => f.text).join('\n')}` : '';
-  emit('PreToolUse', `[brain] The brain already covers "${words}". ${notes}${at ? `${notes ? '\n' : ''}Exact lines: ${at}` : ''}`);
+  const lines = [at ? `Exact lines: ${at}` : '', callers ? `${id0(words)}: ${callers}` : ''].filter(Boolean).join('\n');
+  emit('PreToolUse', `[brain] The brain already covers "${words}". ${notes}${lines ? `${notes ? '\n' : ''}${lines}` : ''}`);
 }
 
 // SubagentStart: a subagent never sees the prompt hook's notes. Give it the primer and the
