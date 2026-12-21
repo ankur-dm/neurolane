@@ -70,8 +70,11 @@ export function check(brain) {
   try {
     const facts = staleFacts(brain, loadCodeIndex(brain), undefined, { drift: true });
     for (const f of facts.filter((x) => x.bad.length)) warnings.push(`${f.id}: fact "${f.text}" may be out of date (${f.bad.map(badText).join(', ')}): check it, then fact ${f.id} --refresh or edit it`);
-    const drift = facts.filter((x) => !x.bad.length);
-    if (drift.length) warnings.push(`${drift.length} fact(s) sit on code that changed elsewhere than what they say (${drift.slice(0, 3).map((f) => f.id).join(', ')}${drift.length > 3 ? ', ...' : ''}): likely still true; fact <id> --refresh after a look`);
+    const near = facts.filter((x) => !x.bad.length && x.drift.some((d) => d.touch === 'nearby'));
+    for (const f of near.slice(0, 5)) warnings.push(`${f.id}: the logic under fact "${f.text}" changed (${f.drift.filter((d) => d.touch === 'nearby').map(badText).join(', ')}): not judged broken, confirm it, then fact ${f.id} --refresh`);
+    if (near.length > 5) warnings.push(`${near.length - 5} more fact(s) sit on code whose logic changed: ${near.slice(5, 15).map((f) => f.id).join(', ')}${near.length > 15 ? ', ...' : ''}`);
+    const drift = facts.filter((x) => !x.bad.length && !near.includes(x));
+    if (drift.length) warnings.push(`${drift.length} fact(s) sit on code that only gained lines, comments or formatting (${drift.slice(0, 3).map((f) => f.id).join(', ')}${drift.length > 3 ? ', ...' : ''}): fact <id> --refresh after a look`);
     const old = unverifiedFacts(brain, loadCodeIndex(brain));
     if (old.length) warnings.push(`${old.length} fact(s) were stamped by an older neurolane (${[...new Set(old.map((f) => f.id))].slice(0, 5).join(', ')}${old.length > 5 ? ', ...' : ''}): their code can't be compared until you check each one and run fact <id> --refresh`);
   } catch { /* the code index is a help, never a blocker */ }

@@ -54,7 +54,14 @@ export const DEFAULT_SCHEMA = {
     // Kinds of ask; a neuron with pin_on: [<name>] always fires for a matching ask.
     intents: {
       // "fixed" alone is usually an adjective (fixed price, fixed width), so it counts only as a verb.
-      bugfix: '\\b(bugs?|bugfix|hotfix|broken|regression|crash(es|ed|ing)?|fix(es|ing)?|fixed(?= (it|this|that|these|the|an?|by|in)\\b)|GH-\\d+|BUG-\\w+|issue #?\\d+)\\b',
+      // The rest are ways people report a bug without the word: a symptom (throws a 500, is wrong,
+      // does not load) or a repair verb. English only: a team that writes asks in another language,
+      // or in its own shorthand, sets its own pattern under ignition.intents in schema.yaml.
+      bugfix: '\\b(bugs?|bugfix|hotfix|broken|regression|crash(es|ed|ing)?|fix(es|ing)?|fixed(?= (it|this|that|these|the|an?|by|in)\\b)|GH-\\d+|BUG-\\w+|issue #?\\d+'
+        + '|(throws?|throwing|returns?|returning|gives?|giving|gets?|getting|shows?|showing) (an? |the )?(5\\d\\d|errors?|exceptions?|wrong|incorrect|blank|nan|undefined)'
+        + '|(is|are|was|were|looks?|comes? out|left the [\\w ]{1,30}) (wrong|incorrect|off|missing|stuck|blank|duplicated|doubled|corrupted|out of sync)'
+        + '|(does|do|did|is|are|was|will|can)( not|n.t) (work|load|open|save|show|update|start|respond|send|submit|render|appear|match|refresh|sync|log|let|add up)(ing)?|won.t (work|load|open|save|start|respond|send|submit)|cannot (log|sign|open|save|load|submit|pay)|no longer works?|stopped working'
+        + '|fails? (when|if|on|for|with|to|after|in)|failing|hangs|freezes|times? out|sort out|debug|troubleshoot|(correct|resolve) the)\\b',
     },
   },
   lanes: {
@@ -64,6 +71,14 @@ export const DEFAULT_SCHEMA = {
     stale_after_days: 30,
     peer_threshold: 0.5, // how related another session's lane must be before it is shown
   },
+  ask: {
+    // How far the best code line must beat the next file's before `ask` calls its answer confident.
+    // Set from 70 questions on one app (1.05 let 15 wrong answers through there), so it is a
+    // starting point: raise it where `ask` is sure and wrong, lower it where it hedges for nothing.
+    confidence_margin: 1.15,
+  },
+  // Kinds a service can add to the built-in ones: { signature_kinds: [mqtt], auth_kinds: [saml] }.
+  ecosystem: { signature_kinds: [], auth_kinds: [] },
   summary_words: { summary: 40, digest: 250, on_fire: 60 },
 };
 
@@ -90,6 +105,17 @@ export class Brain {
     }
     return this._schema;
   }
+
+  // The branches that count as the main line: lanes.main_branches, else main, master and whatever
+  // the remote calls its default (develop, trunk).
+  mainBranches() {
+    const set = this.schema.lanes?.main_branches;
+    if (Array.isArray(set) && set.length) return set.map(String);
+    const head = (this.git(['symbolic-ref', '--short', 'refs/remotes/origin/HEAD']) || '').replace(/^origin\//, '').trim();
+    return [...new Set([head, 'main', 'master'].filter(Boolean))];
+  }
+  // The same, as refs to look for a merge base with, the remote's copy first.
+  mainRefs() { return [...new Set(['origin/HEAD', ...this.mainBranches().map((b) => `origin/${b}`), ...this.mainBranches()])]; }
 
   // ---------- nodes ----------
   nodeFile(id, archived = false) { return path.join(archived ? this.archiveDir : this.nodesDir, `${id}.md`); }

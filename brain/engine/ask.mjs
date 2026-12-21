@@ -8,7 +8,7 @@ import path from 'node:path';
 import { isLive, section, hash, globMatch } from './store.mjs';
 import { loadIndex, tokens, lightStem, pathTo } from './graph.mjs';
 import { matchSeeds, contentScores } from './ignite.mjs';
-import { loadCodeIndex, allSymbols, symbolsNamed, ownersOf, filesOwnedBy, symbolParts, splitWords, indexDir, HASH_V, scanText } from './codeindex.mjs';
+import { loadCodeIndex, allSymbols, symbolsNamed, ownersOf, filesOwnedBy, symbolParts, splitWords, indexDir, HASH_V, scanText, skippedText } from './codeindex.mjs';
 
 // Words that say what kind of question it is, not what it is about.
 const STOP = new Set(('a an and any are as at be by can could do does did for from get has have how i if in into is it its me my of on or our should so that the their them then there these this those to us was we were what when where which who why will with would you your '
@@ -117,7 +117,7 @@ export function buildCodeIndex(brain) {
   const code = loadCodeIndex(brain);
   postings(brain, code);
   try { fs.rmSync(path.join(brain.dir, '.index', 'building'), { force: true }); } catch { /* fine */ }
-  return { files: Object.keys(code.files).length, symbols: allSymbols(code).length, ms: Date.now() - t0 };
+  return { files: Object.keys(code.files).length, symbols: allSymbols(code).length, skipped: skippedText(code), ms: Date.now() - t0 };
 }
 
 function bm25All(brain, code, q) {
@@ -203,7 +203,11 @@ export function ask(brain, question, { limit = 3, idx, code } = {}) {
   // "Where" wants code: a note with no matching code line yields to one that has some.
   if (intent === 'where' && symBy.size) for (const id of rank.keys()) if (!symBy.has(id)) rank.set(id, rank.get(id) * 0.6);
   const ranked = [...rank].sort((a, b) => b[1] - a[1]);
-  if (!ranked.length || !q.length && !named.length) return { question, intent, q, top: [], lines: [], confident: false, idx, code, nodes };
+  // No neuron covers it: the code that matches is still an answer.
+  if (!ranked.length || !q.length && !named.length) {
+    const found = [...new Set([...named, ...symHits.filter((h) => h.hit.size >= Math.max(1, q.length / 2)).map((h) => h.d.s)])].filter((x) => x.kind !== 'file').slice(0, 5);
+    return { question, intent, q, top: [], lines: found, confident: false, idx, code, nodes };
+  }
 
   // 3. For the top neurons: their code lines and sentences. A symbol counts for a neuron when the
   // neuron owns its file or lists it, and more when one of its matching sentences names it.
@@ -280,7 +284,7 @@ export function ask(brain, question, { limit = 3, idx, code } = {}) {
   const linked = (a, b) => idx.synapses.some((x) => (x.from === a && x.to === b) || (x.from === b && x.to === a));
   const agrees = first && top[0] && owners.some((o) => top.some((t) => t.n.id === o) || linked(o, top[0].n.id));
   const backed = first && (fromNotes.has(first) || named.includes(first) || (symCover.get(first) || 0) >= 0.5);
-  const margin = !rival || scoreOf(first) >= 1.15 * scoreOf(rival); // 1.05 let 15 of 70 wrong answers through on DheeMoney
+  const margin = !rival || scoreOf(first) >= (brain.schema.ask?.confidence_margin ?? 1.15) * scoreOf(rival); // see DEFAULT_SCHEMA.ask
   const best = Math.max(0, ...factHits.slice(0, 5).map((h) => cover(h.hit)), first ? symCover.get(first) || 0 : 0, named.length ? 1 : 0);
   const confident = Boolean(named.length && first && named.includes(first)) || Boolean(agrees && backed && margin && best >= 0.5);
   return { question, intent, q, top, lines, confident, coverage: best, why: confident ? '' : !first ? 'no code line matched' : !agrees ? 'the first code line belongs to none of the neurons named here' : !backed ? 'no note names the first code line and it covers few of the words' : !margin ? 'another file scores almost as high' : 'few of the question\'s words matched', idx, code, nodes, rank };
@@ -367,7 +371,16 @@ export function claimTokens(text, skip = []) {
 }
 const codeLines = (body) => String(body).split('\n').map((l) => l.trim()).filter((l) => l && !/^(?:\/\/|#|\*|\/\*|--)/.test(l));
 const hasToken = (line, tok) => /^-?[\d.]+$/.test(tok) ? new RegExp(`(?<![\\w.])${tok.replace(/\./g, '\\.')}(?![\\w])`).test(line) : /^[\w$.]+$/.test(tok) ? new RegExp(`(?<![\\w$])${tok.replace(/[$.]/g, '\\$&')}(?![\\w$])`).test(line) : line.includes(tok);
-// Does the change from oldBody to newBody touch what the fact says? { verdict: touches|drift|unknown, why }
+// A line with what decides its outcome masked: literals, comparisons, negations. Two lines equal
+// once masked are one line whose outcome changed (return True -> return False, > -> >=).
+const outcomeMask = (l) => l.replace(/\b(?:true|false|null|none|nil|undefined)\b/gi, '#').replace(/[!=]==?|[<>]=?/g, '#').replace(/\bnot\s+|!(?=[\w(])/g, '').replace(/\b(?:and|or)\b|&&|\|\|/g, '#').replace(/\b\d[\w.]*\b/g, '#').replace(/\s+/g, '');
+const LEAVES = /^\s*(?:return|raise|throw|break|continue|panic|abort|exit)\b/;
+const ORDERED = /\b(before|after|first|last|then|until|once|prior|order|earlier|later)\b/i;
+// Does the change from oldBody to newBody touch what the fact says? { verdict, why }:
+//   touches  the change is about what the fact says: treat the fact as broken
+//   nearby   the code's logic changed and nothing ties that to the fact: say so, let a reader judge
+//   drift    formatting, comments, or lines only added beside the old ones
+//   unknown  no earlier version to compare with
 export function factTouch(factText, oldBody, newBody, skip = []) {
   const { strong, plain } = claimTokens(factText, skip);
   const now = codeLines(newBody);
@@ -378,9 +391,14 @@ export function factTouch(factText, oldBody, newBody, skip = []) {
     return wasThere.length ? { verdict: 'touches', why: `no longer in the code: ${wasThere.slice(0, 3).join(', ')}` } : { verdict: 'drift', why: `still has ${strong.slice(0, 3).join(', ')}` };
   }
   const before = codeLines(oldBody);
-  const oldSet = new Set(before), newSet = new Set(now);
-  const changed = [...before.filter((l) => !newSet.has(l)), ...now.filter((l) => !oldSet.has(l))];
-  if (!changed.length) return { verdict: 'drift', why: 'only formatting or comments changed' };
+  // Lines compared by how often each occurs: a second `return False` where `return True` stood is a change.
+  const minus = (xs, ys) => { const n = new Map(); for (const y of ys) n.set(y, (n.get(y) || 0) + 1); return xs.filter((x) => { const k = n.get(x) || 0; if (k) n.set(x, k - 1); return !k; }); };
+  const removed = minus(before, now), added = minus(now, before);
+  const changed = [...removed, ...added];
+  if (!changed.length) {
+    if (before.join('\n') === now.join('\n') || before.length !== now.length) return { verdict: 'drift', why: 'only formatting or comments changed' };
+    return { verdict: ORDERED.test(factText) ? 'touches' : 'nearby', why: 'its lines run in a different order now' };
+  }
   const left = strong.filter((t) => before.some((l) => hasToken(l, t)) && !now.some((l) => hasToken(l, t)));
   if (left.length) return { verdict: 'touches', why: `no longer in the code: ${left.slice(0, 3).join(', ')}` };
   const hit = strong.filter((t) => changed.some((l) => hasToken(l, t)));
@@ -388,7 +406,16 @@ export function factTouch(factText, oldBody, newBody, skip = []) {
   const changedWords = new Set(changed.flatMap((l) => words(l)));
   const wordHits = plain.filter((w) => changedWords.has(w));
   if (wordHits.length >= 2 && wordHits.length >= 0.3 * plain.length) return { verdict: 'touches', why: `changed lines mention ${wordHits.slice(0, 3).join(', ')}` };
-  return { verdict: 'drift', why: `${changed.length} changed line(s), none about what the fact says` };
+  const cut = (l) => (l.length > 60 ? `${l.slice(0, 57)}...` : l);
+  // The fact names something the code still has, untouched: whatever changed is elsewhere.
+  const held = strong.some((t) => now.some((l) => hasToken(l, t)));
+  const flip = removed.map((l) => [l, added.find((a) => outcomeMask(a) === outcomeMask(l))]).find((p) => p[1]);
+  if (flip) return { verdict: !held && (before.length <= 12 || wordHits.length) ? 'touches' : 'nearby', why: `\`${cut(flip[0])}\` became \`${cut(flip[1])}\`` };
+  // A step that went away whose words the fact uses (approval, for "refunds need approval").
+  const dropped = removed.find((l) => /\(|^\s*(?:if|raise|throw|return)\b/.test(l) && !added.some((a) => outcomeMask(a) === outcomeMask(l)) && words(l).some((w) => plain.includes(w) && !added.some((a) => words(a).includes(w))));
+  if (dropped) return { verdict: held ? 'nearby' : 'touches', why: `removed: \`${cut(dropped)}\`` };
+  if (!removed.length && !added.some((l) => LEAVES.test(l))) return { verdict: 'drift', why: `${added.length} line(s) added, none changed` };
+  return { verdict: 'nearby', why: `${changed.length} changed line(s), none naming what the fact says` };
 }
 
 // The body of `sym` as it was when its hash began with `stamp`: the working tree's HEAD first, then
@@ -426,14 +453,14 @@ export const badText = (b) => `${b.name} ${b.state}${b.at ? ` at ${b.at}` : ''}$
 
 // Facts whose code no longer matches them: `bad` holds anchors that are gone or whose change touches
 // the fact (or can't be judged). With { drift: true }, facts whose code changed only elsewhere come
-// back too, with `drift` and no `bad`.
+// back too, with `drift` and no `bad`; each of those says whether it is `nearby` (logic changed) or `drift`.
 export function staleFacts(brain, code, nodes = [...brain.loadNodes().values()].filter(isLive), { drift: withDrift = false } = {}) {
   const out = [];
   for (const n of nodes) for (const raw of n.facts || []) {
     const f = parseFact(raw);
     const states = f.anchors.map((a) => judgeChanged(brain, f, anchorState(brain, code, n, a)));
-    const bad = states.filter((s) => s.state === 'gone' || s.state === 'changed' && s.touch !== 'drift');
-    const drift = states.filter((s) => s.state === 'changed' && s.touch === 'drift');
+    const bad = states.filter((s) => s.state === 'gone' || s.state === 'changed' && s.touch !== 'drift' && s.touch !== 'nearby');
+    const drift = states.filter((s) => s.state === 'changed' && (s.touch === 'drift' || s.touch === 'nearby'));
     if (bad.length) out.push({ id: n.id, text: f.text, bad });
     else if (withDrift && drift.length) out.push({ id: n.id, text: f.text, bad: [], drift });
   }
@@ -462,8 +489,14 @@ const shortSig = (s) => `${s.name}${['function', 'method'].includes(s.kind) ? '(
 export function formatAnswer(brain, res) {
   const { question, intent, top, lines, idx, code } = res;
   const out = [`? ${question.trim()}  [${intent}]`];
+  if (!top.length && lines.length) {
+    out.push('No neuron covers this. Code that matches:');
+    for (const s of lines) out.push(`at   ${s.file}:${s.line} ${shortSig(s)}`);
+    return out.join('\n');
+  }
   if (!top.length) {
     out.push('No neuron or code matched. Try other words, or `overview` for the map; grep is the fallback.');
+    if (skippedText(code)) out.push(`Not indexed here, so it could be in one of these: ${skippedText(code)}.`);
     return out.join('\n');
   }
   if (!res.confident) out.push(`(low confidence: ${res.why}; check before relying on it)`);
@@ -477,7 +510,7 @@ export function formatAnswer(brain, res) {
     out.push(`at   ${s.file}:${s.line} ${shortSig(s)}${calls.length ? `  calls ${calls.join(', ')}` : ''}${o ? `  [${o}]` : ''}${doc ? `\n       ${doc}` : ''}`);
   });
   // 2. The notes: the neuron that owns it and the sentences that answer.
-  const stale = new Map(staleFacts(brain, code, top.map((t) => t.n)).map((s) => [s.text, s]));
+  const stale = new Map(staleFacts(brain, code, top.map((t) => t.n), { drift: true }).map((s) => [s.text, s]));
   top.forEach((t, i) => {
     const n = t.n;
     const head = `${i + 1} ${n.id} (${n.kind}${n.lifecycle !== 'active' ? `, ${n.lifecycle}` : ''})  ${n.title || ''}`;
@@ -496,7 +529,8 @@ export function formatAnswer(brain, res) {
     out.push(head);
     for (const f of facts) {
       const st = stale.get(f.text);
-      const mark = st ? `  (code changed since this was written: ${st.bad.map(badText).join(', ')})` : '';
+      const near = (st?.drift || []).filter((b) => b.touch === 'nearby');
+      const mark = st?.bad.length ? `  (code changed since this was written: ${st.bad.map(badText).join(', ')})` : near.length ? `  (its code changed since; confirm it there: ${near.map(badText).join(', ')})` : '';
       out.push(`  ${f.src === 'fact' ? 'fact' : f.src === 'now' ? 'now ' : 'note'} ${f.text.length > 220 ? `${f.text.slice(0, 217)}...` : f.text}${mark}`);
     }
     // A note is only as current as the code it describes.

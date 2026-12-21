@@ -2,10 +2,11 @@
 // Double-click a neuron to expand it; click to see its summary, state and synapses.
 import fs from 'node:fs';
 import path from 'node:path';
+import { tokens, UNSPACED } from './graph.mjs';
 
 export function writeViewer(brain, idx) {
   const data = { nodes: idx.nodes, children: idx.children, synapses: idx.synapses, receptors: idx.receptors, cfg: brain.schema.ignition, types: brain.schema.synapse_types };
-  const html = PAGE.replace('__DATA__', JSON.stringify(data).replace(/</g, '\\u003c'));
+  const html = PAGE.replace('__DATA__', () => JSON.stringify(data).replace(/</g, '\\u003c')).replace('__TOKENS__', () => `const UNSPACED=${UNSPACED};\n${tokens}`);
   const file = path.join(brain.dir, 'viewer.html');
   fs.writeFileSync(file, html);
   return file;
@@ -42,7 +43,8 @@ const D=__DATA__;const open=new Set();let sel=null,fire=new Map();
 const live=n=>n&&!['obsolete','archived'].includes(n.lifecycle);
 const SUF=['ations','ation','ating','ated','ates','ions','ion','ings','ing','ers','er','ed','es','ate','s','e'];
 const stem=w=>{if(w.length<=4)return w;for(const s of SUF)if(w.endsWith(s)&&w.length-s.length>=4)return w.slice(0,-s.length);return w};
-const sline=s=>' '+String(s).toLowerCase().split(/[^a-z0-9]+/).filter(Boolean).map(stem).join(' ')+' ';
+__TOKENS__
+const sline=s=>' '+tokens(s).map(stem).join(' ')+' ';
 const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 function ignite(text){const seeds=new Map(),line=sline(text);
  for(const[k,l]of Object.entries(D.receptors.terms))if(line.includes(' '+k+' '))for(const[id,w,o]of l){const p=seeds.get(id);if(!p||w>p.c)seeds.set(id,{c:Math.min(1,w),why:'matched "'+(o||k)+'"'})}

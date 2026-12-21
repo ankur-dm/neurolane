@@ -10,7 +10,22 @@ export function stem(w) {
   for (const s of SUFFIXES) if (w.endsWith(s) && w.length - s.length >= 4) return w.slice(0, -s.length);
   return w;
 }
-export const tokens = (s) => String(s).toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
+// Words of any script. Scripts written without spaces (Chinese, Japanese, Thai, Khmer, Lao, Burmese)
+// become overlapping pairs of characters, so a term matches wherever it sits in a sentence.
+export const UNSPACED = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}\p{Script=Lao}\p{Script=Khmer}\p{Script=Myanmar}]+/gu;
+export function tokens(s) {
+  s = String(s).toLowerCase();
+  // Plain ASCII first: this runs on every word of the index.
+  if (/^[\x00-\x7f]*$/.test(s)) return s.split(/[^a-z0-9]+/).filter(Boolean);
+  const out = [];
+  for (const w of s.normalize('NFC').split(/[^\p{L}\p{M}\p{N}]+/u)) {
+    if (!w) continue;
+    if (w.search(UNSPACED) < 0) { out.push(w); continue; }
+    out.push(...w.replace(UNSPACED, ' ').split(' ').filter(Boolean));
+    for (const run of w.match(UNSPACED)) { const c = [...run]; if (c.length < 3) out.push(run); else for (let i = 0; i + 1 < c.length; i++) out.push(c[i] + c[i + 1]); }
+  }
+  return out;
+}
 export const stemmedLine = (s) => ` ${tokens(s).map(stem).join(' ')} `;
 // Plurals and verb endings only. stem() also joins different words ("project" and "projection",
 // "screens" and "screener"), so a match that holds only there counts for less (see ignite).

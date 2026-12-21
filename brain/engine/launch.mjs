@@ -1,11 +1,12 @@
 // How a repo gets started, discovered rather than assumed. A service can be started by a Dockerfile,
-// a Makefile target, a justfile, a shell script, an npm script, a compose service, a CI step, a
-// Kubernetes manifest, a systemd unit, a platform file (render, fly, railway...), a console script
-// in pyproject, a Gradle main class, or a chain of these (CMD -> ./start.sh -> make run ->
-// python -m app). No list can be complete, so this reads every file that holds commands, follows
-// each start-like command through the launchers it calls to the code it runs, and reports the
-// start commands it could NOT trace to code, so the agent reads those instead of trusting a map
-// with a hole in it. People (or agents) add what the repo can't show with `boot add`.
+// a Makefile target, a script, an npm script, a compose service, a CI step, a manifest, or a chain
+// of these (CMD -> ./start.sh -> make run -> python -m app). Two passes, because no list is complete:
+//   1. Launchers whose format is known here (launcherKind) are parsed: targets, services, steps.
+//   2. Every other text file in the repo is read for lines that run repo code or hold a command,
+//      whatever the file is called. What can't be followed is named, never dropped.
+// Each start command is followed through the launchers it calls to the code it runs. The parts this
+// can't see (a command that reaches no code, a file it can't follow, a limit it hit) are reported,
+// and working those out is the job of whoever builds the brain: `boot add` records the answer.
 import fs from 'node:fs';
 import path from 'node:path';
 import { parseYaml, stringifyYaml } from './yaml.mjs';
@@ -17,7 +18,7 @@ const SKIP_DIR = /(^|\/)(node_modules|vendor|third_party|\.venv|venv|site-packag
 const CMD_KEY = /^(command|cmd|cmds|entrypoint|entryPoint|args|script|run|exec|ExecStart|startCommand|start_command|start|program|web|worker|release|main)$/;
 const KIND_STARTS = new Set(['docker', 'procfile', 'compose', 'systemd', 'supervisor', 'k8s', 'platform', 'taught', 'pyproject', 'gradle', 'maven', 'pm2']);
 
-// What kind of launcher a file is, or null. One pass over the file list, no reads (except a shebang).
+// What kind of launcher a file is, when its format is one parsed here, or null (then pass 2 reads it). One pass over the file list, no reads (except a shebang).
 export function launcherKind(f, root) {
   if (SKIP_DIR.test(f)) return null;
   const b = path.basename(f);
@@ -42,6 +43,29 @@ export function launcherKind(f, root) {
     try { const fd = fs.openSync(path.join(root, f), 'r'); const buf = Buffer.alloc(64); fs.readSync(fd, buf, 0, 64, 0); fs.closeSync(fd); if (/^#!.*\b(sh|bash|zsh|dash)\b/.test(buf.toString())) return 'shell'; } catch { /* unreadable */ }
   }
   return null;
+}
+
+// ---------- pass 2: files of no known kind ----------
+const NOT_COMMANDS = /\.(md|mdx|rst|txt|adoc|lock|sum|svg|png|jpe?g|gif|webp|ico|pdf|woff2?|ttf|otf|eot|csv|tsv|css|s[ac]ss|less|html?|snap|map|zip|gz|tar|jar|pem|crt|key|po|pot|patch|diff|sql|jsonl|log)$|(^|\/)(package-lock|npm-shrinkwrap|composer\.lock|LICENSE|NOTICE|CODEOWNERS|\.gitignore|\.dockerignore|\.gitattributes|\.editorconfig)/i;
+const PROGRAM = /\.(m?[jt]sx?|cjs|cts|py|java|kts?|scala|groovy|dart|go|rs|rb|php|cs|swift|c|cc|cpp|h|hpp|exs?|lua|vue|svelte|astro)$/i;
+const RUNNER = /(?:^|[\s"'`/=(\[])(python[\d.]*|node|nodemon|tsx|ts-node|deno|bun|ruby|php|java|go run|cargo run|dotnet|perl|lua|elixir|mix|bundle exec|gunicorn|uvicorn|hypercorn|celery|flask|fastapi|streamlit|puma|rails|npm|npx|pnpm|yarn|make|just|bash|sh)\s*["']?(?=[\s,"'`)\]]|$)/;
+const RUN_KEY = /(?:^|[\s"'.{-])(command|cmds?|entrypoint|args|script|run|exec|shell|main|start|program)["']?\s*[:=({[]|^\s*(CMD|ENTRYPOINT|RUN|exec|sh)\b/i;
+export function mayHoldCommands(f) { return !NOT_COMMANDS.test(f) && !PROGRAM.test(f) && !SKIP_DIR.test(f) && !f.startsWith('brain/'); }
+// Lines of a file of any format that hold a command: { name, line, cmd, alts (the strings quoted in it), key }.
+function anyCommands(f, text) {
+  const out = [];
+  let name = path.basename(f);
+  text.split('\n').forEach((l, i) => {
+    if (l.length > 500 || !l.trim() || /^\s*(#(?!!)|\/\/|;|REM\b)/.test(l)) return;
+    // A heading above says what the command is: [tasks.start], task :start do, target "api" {, start:
+    const h = l.match(/^\s*\[+["']?([\w.:/-]+)["']?\]+\s*$|^\s*(?:task|job|target|service|resource|group|def|function)\s+:?["']?([\w.:/-]+)|^\s*(?:-\s+)?["']?([\w.:/-]+)["']?\s*[:=]?\s*\{?\s*$|^\s*-\s+name:\s*(.+)$/);
+    if (h) name = (h[1] || h[2] || h[3] || h[4]).trim();
+    const run = RUNNER.test(l), key = RUN_KEY.test(l);
+    if (!run && !key) return;
+    const body = l.replace(/^\s*(?:-\s+)?["']?[\w.-]+["']?\s*[:=]\s*/, '').replace(/^\s*(CMD|ENTRYPOINT|RUN|exec|sh)\s+/i, '').trim();
+    out.push({ name, line: i + 1, cmd: body, alts: [...l.matchAll(/["'`]([^"'`]{3,})["'`]/g)].map((m) => m[1]), run, key, copy: /^\s*(COPY|ADD|SAVE|FROM|import|include|source)\b/i.test(l) });
+  });
+  return out;
 }
 
 // Make-style variables: NAME = value, NAME ?= value, NAME := value, export NAME=value.
@@ -90,7 +114,7 @@ function keyedCommands(lines, kind) {
 function commandsOf(f, kind, text) {
   const lines = text.split('\n'), dir = path.dirname(f);
   const out = [];
-  const push = (name, line, cmd, start) => out.push({ name, line, cmd, start });
+  const push = (name, line, cmd, start, more) => out.push({ name, line, cmd, start, ...more });
   if (kind === 'make' || kind === 'just') {
     const vars = variables(lines);
     let cur = null;
@@ -136,11 +160,12 @@ function commandsOf(f, kind, text) {
   } else if (kind === 'systemd' || kind === 'supervisor') {
     lines.forEach((l, i) => { const m = l.match(/^\s*(ExecStart|ExecStartPre|command)\s*=\s*(.*)$/); if (m) push(m[1], i + 1, m[2].replace(/^[-@+!]+/, ''), true); });
   } else if (kind === 'compose') {
-    // A service that runs someone else's image (image:, no build:) runs no code of this repo.
+    // A service on someone else's image (image:, no build:) usually runs none of this repo's code:
+    // its command is followed all the same, and left out only when it reaches none.
     const own = new Set(), imageOnly = new Set();
     { let svc = null, img = false, built = false; const flush = () => { if (svc && img && !built) imageOnly.add(svc); else if (svc) own.add(svc); };
       for (const l of lines) { const sv = l.match(/^ {2}([\w.-]+):\s*$/); if (sv) { flush(); svc = sv[1]; img = false; built = false; } if (/^\s{4}image:/.test(l)) img = true; if (/^\s{4}build:/.test(l)) built = true; } flush(); }
-    for (const c of keyedCommands(lines, kind)) if (!imageOnly.has(c.name) && /^\s*-?\s*(command|entrypoint)\s*:/.test(lines[c.line - 1]) || !imageOnly.has(c.name) && /^\s*-\s/.test(lines[c.line - 1]) && /^\s*(command|entrypoint)\s*:/.test(lines.slice(0, c.line - 1).reverse().find((x) => !/^\s*-\s/.test(x)) || '')) push(c.name, c.line, c.cmd, true);
+    for (const c of keyedCommands(lines, kind)) if (/^\s*-?\s*(command|entrypoint)\s*:/.test(lines[c.line - 1]) || /^\s*-\s/.test(lines[c.line - 1]) && /^\s*(command|entrypoint)\s*:/.test(lines.slice(0, c.line - 1).reverse().find((x) => !/^\s*-\s/.test(x)) || '')) push(c.name, c.line, c.cmd, true, imageOnly.has(c.name) ? { image: true } : undefined);
     // build: ./backend (or context:/dockerfile:) starts that folder's Dockerfile.
     let svc = null, ctx = null;
     lines.forEach((l, i) => {
@@ -156,7 +181,7 @@ function commandsOf(f, kind, text) {
     for (const c of keyedCommands(keyed, kind)) push(c.name, c.line, c.cmd, KIND_STARTS.has(kind) || (kind === 'ci' ? CI_START.test(c.name) : START_WORD.test(c.name)));
   }
   // Remove the obvious non-starts: tests, lint, format, install.
-  for (const c of out) if (/^(test|tests|lint|fmt|format|check|install|clean|docs?|ci|coverage|typecheck|release|publish|bump)\b|\b(tests?|lint|pre-commit|coverage|playwright|e2e)\b/i.test(c.name)) c.start = false;
+  for (const c of out) if (/^(test|tests|lint|fmt|format|check|install|clean|docs?|ci|coverage|typecheck|release|publish|bump)\b|\b(tests?|lint|pre-commit|coverage|playwright|e2e)\b/i.test(c.name)) { c.start = false; c.off = true; }
   return out;
 }
 
@@ -222,18 +247,45 @@ export function bootAdd(brain, what, { why = '', dir = '' } = {}) {
   return `Recorded in brain/boot.yaml: ${what}${why ? ` (${why})` : ''}. \`boot\` now follows it.`;
 }
 
+// Setup steps in a script: they start nothing, so one that reaches no code is no gap.
+const SETUP = /^(?:sudo\s+)?(?:cd|mkdir|cp|mv|rm|ln|chmod|chown|echo|printf|set|export|source|\.|sleep|wait|trap|true|false|:|exit|touch|cat|test|\[+|if|then|else|fi|pip3?|apt(?:-get)?|apk|yum|dnf|brew|git|curl|wget|tar|unzip|(?:npm|yarn|pnpm|bun|bundle|composer|poetry|uv|go mod|mix deps\S*|cargo) (?:ci|i|install|sync|fetch|download|build|add)|docker(?: compose|-compose)? (?:build|pull|push|down|stop|rm|network|volume)|docker-compose (?:build|pull|down))\b/;
+
 // Discover: launchers, their commands, and what each start-like command reaches.
-// Returns { entries: [{ file, line, why, sym? }], untraced: [{ file, line, name, cmd }], kinds: {kind: n}, starts: n }.
+// Returns { entries: [{ file, line, why, sym? }], untraced: [{ file, line, name, cmd, via? }] (start commands
+// that reach no code, with the chain that led there), others: commands that run repo code under a name
+// that doesn't say it starts anything, unread: files that hold commands nothing here could follow,
+// limits: where a cap stopped the search, kinds: {kind: n}, starts: n, traced: n }.
 export function discoverLaunch(root, allFiles, known) {
-  const launchers = new Map();
+  const launchers = new Map(), limits = [];
   for (const f of allFiles) { const k = launcherKind(f, root); if (k) launchers.set(f, k); }
   const t = taught(root);
   for (const g of Array.isArray(t.launchers) ? t.launchers : []) for (const f of allFiles) if (f === g || f.startsWith(`${String(g).replace(/\/$/, '')}/`)) launchers.set(f, 'shell');
   const cmds = new Map();
   const cmdsOf = (f) => {
-    if (!cmds.has(f)) { let text = ''; try { text = fs.readFileSync(path.join(root, f), 'utf8'); } catch { /* gone */ } cmds.set(f, text.length > 400000 ? [] : commandsOf(f, launchers.get(f), text)); }
+    if (!cmds.has(f)) { let text = ''; try { text = fs.readFileSync(path.join(root, f), 'utf8'); } catch { /* gone */ } if (text.length > 400000) limits.push(`${f} is over 400 KB and was not read`); cmds.set(f, text.length > 400000 ? [] : commandsOf(f, launchers.get(f), text)); }
     return cmds.get(f);
   };
+  // Pass 2: any other text file. One whose lines run repo code is a launcher too; one that only
+  // holds commands this can't follow is reported as unread.
+  const unread = [];
+  for (const f of allFiles) {
+    if (launchers.has(f) || !mayHoldCommands(f)) continue;
+    let text = '';
+    try { const st = fs.statSync(path.join(root, f)); if (!st.isFile()) continue; if (st.size > 200_000) { if (/\.(ya?ml|toml|json|conf|cfg|ini)$/i.test(f)) continue; limits.push(`${f} is over 200 KB and was not read`); continue; } text = fs.readFileSync(path.join(root, f), 'utf8'); } catch { continue; }
+    if (text.includes('\0')) continue;
+    const dir = path.dirname(f) === '.' ? '' : path.dirname(f), found = [];
+    const held = anyCommands(f, text);
+    for (const c of held) {
+      if (c.copy) continue;
+      for (const cmd of [c.cmd, ...c.alts]) {
+        const { files, next } = resolveOne(cmd, { known, launchers, dir });
+        const code = files.filter((x) => PROGRAM.test(x.file) && !SKIP_DIR.test(x.file));
+        if (code.length || next.length) { found.push({ name: c.name, line: c.line, cmd, start: START_WORD.test(c.name) || START_WORD.test(path.basename(f)) || /^\s*(CMD|ENTRYPOINT)\b/i.test(text.split('\n')[c.line - 1]) || c.key && !/\b(test|lint|build|migrat\w*|seed)\b/i.test(`${c.name} ${cmd}`) }); break; }
+      }
+    }
+    if (found.length) { launchers.set(f, 'other'); cmds.set(f, found); }
+    else if (held.some((c) => c.run && !c.copy && !SETUP.test(c.cmd)) || /^#!/.test(text)) { const c = held.find((x) => x.run && !SETUP.test(x.cmd)) || held[0]; unread.push({ file: f, line: c?.line || 1, cmd: (c?.cmd || text.split('\n')[0]).slice(0, 100) }); }
+  }
   const roots = [];
   for (const [f] of launchers) for (const c of cmdsOf(f)) if (c.start) roots.push({ file: f, ...c });
   for (const s of Array.isArray(t.starts) ? t.starts : []) if (s?.run) roots.push({ file: 'brain/boot.yaml', line: 1, name: s.why || 'taught', cmd: String(s.run), start: true, dir: s.dir || '' });
@@ -243,8 +295,12 @@ export function discoverLaunch(root, allFiles, known) {
     if (n.file) return cmdsOf(n.file).map((c) => ({ file: n.file, ...c }));
     if (n.kind === 'compose') { const out = []; for (const [f, k] of launchers) if (k === 'compose') out.push(...cmdsOf(f).filter((c) => !n.name || c.name === n.name).map((c) => ({ file: f, ...c }))); return out; }
     for (let d = path.normalize(n.dir || '.'); ; d = path.dirname(d)) {
-      for (const b of KFILES[n.kind] || []) { const f = d === '.' ? b : path.join(d, b); if (launchers.has(f)) return cmdsOf(f).filter((c) => c.name === n.name || !n.name && cmdsOf(f).indexOf(c) === 0).map((c) => ({ file: f, ...c })); }
-      if (d === '.' || d === '/' || d === '') return [];
+      for (const b of KFILES[n.kind] || []) { const f = d === '.' ? b : path.join(d, b); if (launchers.has(f)) { const hit = cmdsOf(f).filter((c) => c.name === n.name || !n.name && c.name === cmdsOf(f)[0].name); if (hit.length) return hit.map((c) => ({ file: f, ...c })); } }
+      if (d === '.' || d === '/' || d === '') {
+        // Not in the nearest file: an included one of the same kind (rules.mk) may define it.
+        for (const [f, k] of launchers) if (k === n.kind && n.name) { const hit = cmdsOf(f).filter((c) => c.name === n.name); if (hit.length) return hit.map((c) => ({ file: f, ...c })); }
+        return [];
+      }
     }
   };
   const entries = [], untraced = [];
@@ -262,32 +318,126 @@ export function discoverLaunch(root, allFiles, known) {
     for (const n of resolveOne(part.trim(), { known, launchers, dir }).next) for (const c2 of findTarget(n)) if (keyOf(c2) !== keyOf(r)) inner.add(keyOf(c2));
   }
   roots.sort((a, b) => Number(inner.has(keyOf(a))) - Number(inner.has(keyOf(b))));
-  for (const r of roots) {
-    const isInner = inner.has(keyOf(r));
-    let reached = false;
+  // Follow one command to code. { reached: some code was found, last: what its final real step came
+  // to (null when that reached code): a chain that migrates a database and then runs something this
+  // can't follow has not been traced, whatever its first step reached. }
+  const follow = (r, onFile) => {
     const visited = new Set();
     const walk = (c, trail, depth) => {
-      const key = `${c.file}:${c.line}:${c.cmd}`;
-      if (visited.has(key) || depth > 6) return;
-      visited.add(key);
+      const key = keyOf(c);
       const here = `${c.file === 'brain/boot.yaml' ? 'boot.yaml' : c.file}${c.name && !/^(CMD|ENTRYPOINT)$/.test(c.name) ? ` ${c.name}` : ''}`;
       const label = trail ? `${trail} -> ${here}` : here;
+      if (visited.has(key)) return { reached: false, last: null, setup: true };
+      if (depth > 12) { limits.push(`the chain ${label} is over 12 steps`); return { reached: false, last: { via: label, cmd: c.cmd } }; }
+      visited.add(key);
+      const all = (list, via, cmd) => {
+        const got = list.map((x) => walk(x, label, depth + 1)).filter((x) => !x.setup);
+        if (!list.length) return { reached: false, last: { via, cmd } };
+        return got.length ? { reached: got.some((x) => x.reached), last: got[got.length - 1].last } : { reached: false, last: null, setup: true };
+      };
       const df = c.cmd.match(/^@dockerfile (.+)$/);
-      if (df) { const f = path.normalize(df[1]); if (launchers.has(f)) { for (const n of cmdsOf(f)) walk({ file: f, ...n }, label, depth + 1); } return; }
+      if (df) { const f = path.normalize(df[1]); return all(launchers.has(f) ? cmdsOf(f).map((n) => ({ file: f, ...n })) : [], label, `build ${f}`); }
       const dir = c.dir !== undefined && c.dir !== '' ? c.dir : path.dirname(c.file);
-      for (const part of c.cmd.split(/\s*(?:&&|\|\||;|\|)\s*/)) {
-        const ctx = { known, launchers, dir: dir === '.' ? '' : dir };
-        const { files, next } = resolveOne(part.trim(), ctx);
-        for (const x of files) { reached = true; add(x.file, `started by ${label}: ${part.trim().slice(0, 60)}`, x.sym); }
-        for (const n of next) for (const c2 of findTarget(n)) { reached = true; walk(c2, label, depth + 1); }
+      let reached = false, last = null, real = false;
+      for (const raw of c.cmd.split(/\s*(?:&&|\|\||;|(?<!\|)\|(?!\|))\s*/)) {
+        const part = raw.trim();
+        if (!part) continue;
+        const { files, next } = resolveOne(part, { known, launchers, dir: dir === '.' ? '' : dir });
+        for (const x of files) { reached = true; real = true; last = null; onFile(x, label, part); }
+        for (const n of next) { const g = all(findTarget(n), label, part); if (g.setup) continue; real = true; reached ||= g.reached; last = files.length ? null : g.last; }
+        if (!files.length && !next.length && !SETUP.test(part)) { real = true; last = { via: label, cmd: part }; }
       }
+      return real ? { reached, last } : { reached: false, last: null, setup: true };
     };
-    walk(r, '', 0);
-    if (reached && r.file !== 'brain/boot.yaml') add(r.file, `${r.name && !/^(CMD|ENTRYPOINT)$/.test(r.name) ? `${r.name}: ` : `${r.name} `}${r.cmd.replace(/^@dockerfile /, 'builds ').slice(0, 80)}`, undefined, r.line);
-    else if (reached) add('brain/boot.yaml', `taught: ${r.cmd.slice(0, 80)}`, undefined, 1);
-    if (!reached && !/^@dockerfile /.test(r.cmd)) untraced.push({ file: r.file, line: r.line, name: r.name, cmd: r.cmd.slice(0, 100) });
+    return walk(r, '', 0);
+  };
+  let traced = 0;
+  const thirdParty = [];
+  for (const r of roots) {
+    const isInner = inner.has(keyOf(r));
+    const got = follow(r, (x, label, part) => add(x.file, `started by ${label}: ${part.slice(0, 60)}`, x.sym));
+    if (got.reached && r.file !== 'brain/boot.yaml') add(r.file, `${r.name && !/^(CMD|ENTRYPOINT)$/.test(r.name) ? `${r.name}: ` : `${r.name} `}${r.cmd.replace(/^@dockerfile /, 'builds ').slice(0, 80)}`, undefined, r.line);
+    else if (got.reached) add('brain/boot.yaml', `taught: ${r.cmd.slice(0, 80)}`, undefined, 1);
+    if (got.reached && !got.last) { traced++; continue; }
+    if (got.setup) continue;
+    if (r.image && !got.reached) { thirdParty.push(`${r.file} ${r.name}`); continue; }
+    // An inner step is told once, from the outermost command that leads to it.
+    if (isInner && roots.some((o) => o !== r && !inner.has(keyOf(o)))) continue;
+    const end = got.last || { via: '', cmd: r.cmd };
+    untraced.push({ file: r.file, line: r.line, name: r.name, cmd: end.cmd.replace(/^@dockerfile /, 'builds ').slice(0, 100), ...(end.via && end.cmd !== r.cmd ? { via: end.via } : {}), ...(got.reached ? { partly: true } : {}) });
+  }
+  // Commands that run repo code under a name that doesn't say so (make backend, npm run go): listed,
+  // so a start with an unfamiliar name is seen. With no start command at all, they are the starts.
+  const others = [];
+  for (const [f] of launchers) for (const c of cmdsOf(f)) if (!c.start && !inner.has(keyOf({ file: f, ...c }))) {
+    const hits = [];
+    const got = follow({ file: f, ...c }, (x, label, part) => { if (PROGRAM.test(x.file) && !SKIP_DIR.test(x.file)) hits.push([x, label, part]); });
+    if (!got.reached || !hits.length || c.off) continue;
+    if (!traced && !entries.length) for (const [x, label, part] of hits) add(x.file, `run by ${label}: ${part.slice(0, 60)} (its name doesn't say it starts the service)`, x.sym);
+    others.push({ file: f, line: c.line, name: c.name, cmd: c.cmd.slice(0, 100), runs: hits[0][0].file });
   }
   const kinds = {};
   for (const k of launchers.values()) kinds[k] = (kinds[k] || 0) + 1;
-  return { entries, untraced, kinds, starts: roots.length, launcherFiles: [...launchers.keys()] };
+  return { entries, untraced, others, unread, limits: [...new Set(limits)], thirdParty, kinds, starts: roots.length, traced, launcherFiles: [...launchers.keys(), ...unread.map((u) => u.file)], commands: [...launchers.keys()].flatMap((f) => cmdsOf(f).map((c) => ({ file: f, kind: launchers.get(f), ...c }))), known, launchers };
+}
+
+// ---------- what a diff does to the way the system starts ----------
+const ENV_TEMPLATE = /(^|\/)\.?env([.-][\w.-]+)?$|(^|\/)[\w-]+\.env([.-][\w-]+)?$/i;
+const BUILT = /(^|\/)(dist|build|out|target|bin|\.next|lib)\//;
+// What a command names that the repo doesn't have: [{ what, path? }]. Quiet when unsure: container
+// paths, build output and variables are not judged.
+function missingIn(c, launch, texts) {
+  const { known, launchers } = launch, have = [...new Set([...known, ...launchers.keys()])], out = [];
+  const dir = path.dirname(c.file) === '.' ? '' : path.dirname(c.file);
+  const boxed = ['docker', 'compose', 'k8s', 'platform', 'systemd', 'supervisor'].includes(c.kind);
+  const there = (p) => { const q = path.normalize(p).replace(/^\/+/, ''); return have.some((f) => f === q || f === path.normalize(path.join(dir, q)) || f.endsWith(`/${q}`) || q.endsWith(`/${f}`) || boxed && path.basename(f) === path.basename(q)); };
+  const toks = c.cmd.replace(/^@dockerfile .*/, '').replace(/["'[\],]/g, ' ').split(/\s+/).filter(Boolean);
+  toks.forEach((t, i) => {
+    if (/[$*{}<>|=]|:\/\//.test(t) || t.startsWith('-') && t !== '-m') return;
+    if (/^[\w@./-]+\.(py|m?js|cjs|m?ts|tsx|rb|php|sh|bash|pl|lua|exs?|go|rs|ps1)$/.test(t)) { if (!BUILT.test(t) && !there(t)) out.push({ what: `${t} is not in the repo`, path: t.replace(/^\.?\//, '') }); return; }
+    const mod = t === '-m' ? toks[i + 1] : t.match(/^([A-Za-z_]\w*(?:\.\w+)*):([A-Za-z_]\w*)(?:\(\))?$/)?.[1];
+    if (!mod || !/^[A-Za-z_][\w.]*$/.test(mod)) return;
+    const rel = mod.replace(/\./g, '/'), top = rel.split('/')[0];
+    const file = have.find((f) => [`${rel}.py`, `${rel}/__init__.py`, `${rel}/__main__.py`].some((x) => f === x || f.endsWith(`/${x}`)));
+    if (!file) { if (rel.includes('/') && have.some((f) => f.startsWith(`${top}/`) && f.endsWith('.py') || f.includes(`/${top}/`) && f.endsWith('.py'))) out.push({ what: `there is no module ${mod}`, path: `${rel}.py` }); return; }
+    const attr = t !== '-m' && t.split(':')[1].replace(/\(\)$/, '');
+    if (attr && !new RegExp(`(?<![\\w.])${attr}(?!\\w)`).test(texts(file)) && !/import\s+\*/.test(texts(file))) out.push({ what: `${file} has no \`${attr}\``, path: file });
+  });
+  const m = toks.join(' ').match(/(?:^|&&|;)\s*(?:\S*\/)?(make|npm run|yarn run|pnpm run|just)\s+([A-Za-z][\w:-]*)/);
+  if (m) {
+    const names = { make: /(^|\/)(GNU)?makefile$|\.mk$/i, just: /(^|\/)\.?justfile$/i }[m[1]] || /(^|\/)package\.json$/;
+    const files = [...launchers.keys()].filter((f) => names.test(f));
+    const has = (f) => (names.test('package.json') ? new RegExp(`"${m[2]}"\\s*:`) : new RegExp(`^${m[2]}(\\s[^:=]*)?:`, 'm')).test(texts(f));
+    if (files.length && !files.some(has) && !files.some((f) => /^\s*-?include\b|^%|^\.DEFAULT/m.test(texts(f)))) out.push({ what: `no ${m[1]} target named ${m[2]}`, target: true });
+  }
+  return out;
+}
+// Startup files this diff changed, the commands in them that changed, and the start commands that
+// now name something the repo no longer has.
+export function startupChange(brain, sha, boot, changed) {
+  const L = boot.launch, cache = new Map();
+  const texts = (f) => { if (!cache.has(f)) { let t = ''; try { t = fs.readFileSync(path.join(brain.root, f), 'utf8'); } catch { /* gone */ } cache.set(f, t); } return cache.get(f); };
+  const launcher = new Set(L.launcherFiles);
+  const files = changed.filter((c) => launcher.has(c.file) || ENV_TEMPLATE.test(c.file) || (c.status === 'D' || c.old) && launcherKind(c.old || c.file)).map((c) => c.file);
+  const touched = new Set(changed.map((c) => c.file)), gone = changed.filter((c) => c.status === 'D' || c.status === 'R').map((c) => c.old || c.file);
+  const broken = [], moved = [];
+  for (const c of L.commands) {
+    if (c.off) continue;
+    for (const m of missingIn(c, L, texts)) {
+      const mine = touched.has(c.file) || m.path && (touched.has(m.path) || gone.some((g) => g === m.path || g.endsWith(`/${m.path}`) || m.path.endsWith(`/${g}`))) || m.target && [...touched].some((f) => launcher.has(f));
+      if (mine && !broken.some((b) => b.file === c.file && b.line === c.line && b.why === m.what)) broken.push({ file: c.file, line: c.line, name: c.name, cmd: c.cmd.slice(0, 120), why: m.what });
+    }
+  }
+  // What each changed launcher starts, before and after.
+  for (const c of changed.filter((x) => files.includes(x.file) && x.old && launcherKind(x.old))) {
+    const was = brain.git(['show', `${sha}:${c.old}`]);
+    if (was == null) continue;
+    const now = L.commands.filter((x) => x.file === c.file && x.start);
+    for (const o of commandsOf(c.old, launcherKind(c.old), was).filter((x) => x.start)) {
+      if (now.some((n) => n.name === o.name && n.cmd === o.cmd)) continue;
+      const n = now.find((x) => x.name === o.name && !commandsOf(c.old, launcherKind(c.old), was).some((y) => y.name === x.name && y.cmd === x.cmd));
+      moved.push({ file: c.file, line: n?.line || 0, name: o.name, was: o.cmd.slice(0, 100), now: n ? n.cmd.slice(0, 100) : '' });
+    }
+  }
+  return { files: [...new Set(files)], broken, moved };
 }

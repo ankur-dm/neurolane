@@ -14,7 +14,12 @@ import { parseWeighted, lightStem, tokens } from './graph.mjs';
 // The scanner's own source decides the cache format: a change to how code is read rescans every file.
 const FORMAT = hash(fs.readFileSync(fileURLToPath(import.meta.url), 'utf8'));
 const MAX_BYTES = 400_000; // generated or minified files say nothing useful and cost a lot to scan
-export const CODE_EXT = /\.(m?[jt]sx?|cjs|py|java|kt|kts|scala|groovy|dart|go|rs|rb|php|cs|swift|c|cc|cpp|h|hpp|sql|gradle|sh|ya?ml|properties|toml)$/i;
+export const CODE_EXT = /\.(m?[jt]sx?|cjs|py|java|kt|kts|scala|groovy|dart|go|rs|rb|php|cs|swift|c|cc|cpp|h|hpp|sql|gradle|sh|bash|exs?|lua|vue|svelte|astro|ya?ml|properties|toml)$/i;
+// Files that hold no code: data, docs, assets, locks. Any other type the scanner can't read is
+// counted and reported by `index` and `ask`, so a gap is never mistaken for "not in the repo".
+const NOT_SOURCE = /\.(md|mdx|markdown|rst|txt|adoc|json|jsonc|json5|jsonl|lock|sum|mod|csv|tsv|xml|html?|css|s[ac]ss|less|svg|png|jpe?g|gif|webp|ico|bmp|pdf|woff2?|ttf|otf|eot|mp[34]|wav|zip|gz|tar|jar|keystore|pem|crt|key|snap|map|log|patch|diff|editorconfig|cfg|conf|ini|env|example|template|tmpl|po|pot|mo|arb|plist|bin|dat|db|sqlite)$/i;
+// Components with a <script> block: that block is read as TypeScript, the markup is left out.
+const SCRIPT_BLOCK = /\.(vue|svelte|astro)$/i;
 // Config files: their keys are indexed (app.jwt.expiry-ms), never their values.
 const CONFIG_EXT = /\.(ya?ml|properties|toml)$/i;
 
@@ -25,7 +30,7 @@ const SHELL_DEF = /^\s*(?:function\s+)?([A-Za-z_][\w-]*)\s*\(\)\s*\{/;
 // Definition patterns, most specific first. Each returns [name, kind] or null for one line.
 const DEFS = [
   // JS/TS
-  [/^\s*(?:export\s+)?(?:default\s+)?(?:async\s+)?function\s*\*?\s*([A-Za-z_$][\w$]*)\s*\(/, 'function'],
+  [/^\s*(?:export\s+)?(?:default\s+)?(?:declare\s+)?(?:async\s+)?function\s*\*?\s*([A-Za-z_$][\w$]*)\s*(?:<[^()]*>)?\s*\(/, 'function'],
   [/^\s*(?:export\s+)?(?:default\s+)?(?:abstract\s+)?class\s+([A-Za-z_$][\w$]*)/, 'class'],
   [/^\s*(?:export\s+)?(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:async\s+)?(?:function\b|\([^)]*\)\s*=>|[A-Za-z_$][\w$]*\s*=>)/, 'function'],
   [/^\s*(?:export\s+)?(?:interface|type|enum|typedef)\s+(_?[A-Z][\w$]*)/, 'type'],
@@ -34,15 +39,15 @@ const DEFS = [
   [/^\s*class\s+([A-Za-z_]\w*)\s*[(:]/, 'class'],
   // Go
   [/^func\s+(?:\([^)]*\)\s*)?([A-Za-z_]\w*)\s*[([]/, 'function'],
-  [/^type\s+([A-Z]\w*)\s+(?:struct|interface)\b/, 'type'],
+  [/^\s*type\s+([A-Za-z_]\w*)(?:\[[^\]]*\])?\s+(?:struct|interface|func)\b/, 'type'],
   // Rust, Kotlin, Swift
-  [/^\s*(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?fn\s+([A-Za-z_]\w*)/, 'function'],
+  [/^\s*(?:pub(?:\([^)]*\))?\s+)?(?:default\s+)?(?:const\s+)?(?:async\s+)?(?:unsafe\s+)?(?:extern\s+(?:"[^"]*"\s+)?)?fn\s+([A-Za-z_]\w*)/, 'function'],
   // Shell: name() {  or  function name {
   [SHELL_DEF, 'function'], // only in shell scripts: elsewhere `Name() {` is a constructor or method
-  [/^\s*(?:(?:public|private|protected|internal|open|override|suspend|inline|operator|static|final)\s+)*fun\s+(?:<[^>]*>\s*)?(?:[\w.]+\.)?([A-Za-z_]\w*)\s*\(/, 'function'],
-  [/^\s*(?:(?:public|private|internal|open|fileprivate)\s+)*func\s+([A-Za-z_]\w*)/, 'function'],
+  [/^\s*(?:(?:public|private|protected|internal|open|override|suspend|inline|operator|static|final|abstract|tailrec|infix|external|actual|expect)\s+)*fun\s+(?:<[^>]*>\s*)?(?:[\w.]+\.)?([A-Za-z_]\w*)\s*\(/, 'function'],
+  [/^\s*(?:@\w+(?:\([^)]*\))?\s+)*(?:(?:public|private|internal|open|fileprivate|static|class|final|override|mutating|nonmutating|isolated|nonisolated|async|infix|prefix|postfix)\s+)*func\s+([A-Za-z_]\w*)/, 'function'],
   // Java, C#, Kotlin, Dart, Scala classes
-  [/^\s*(?:@\w+(?:\([^)]*\))?\s+)*(?:(?:public|private|protected|internal|abstract|final|sealed|static|open|data|partial|base|interface|mixin|inline|value|enum|annotation)\s+)*(?:class|interface|@interface|enum|record|object|struct|mixin|trait|extension)\s+(_?[A-Z]\w*)/, 'class'],
+  [/^\s*(?:@\w+(?:\([^)]*\))?\s+)*(?:(?:public|private|protected|internal|abstract|final|sealed|static|open|data|partial|base|interface|mixin|inline|value|enum|annotation|fun|readonly|public|unsafe|actual|expect|indirect|fileprivate)\s+)*(?:class|interface|@interface|enum|record|object|struct|mixin|trait|extension|protocol|actor)\s+(_?[A-Z]\w*)/, 'class'],
   [/^\s*extension\s+(\w+)(?:<[^>]*>)?\s+on\b/, 'class'],
   // SQL
   [/^\s*create\s+(?:or\s+replace\s+)?(?:table|view|function|procedure)\s+(?:if\s+not\s+exists\s+)?[`"[]?([\w.]+)/i, 'table'],
@@ -58,7 +63,7 @@ const TYPED = [
   // Dart getters: double get textScale => ...;  List<X> get items {
   [/^\s*(?:static\s+)?(?:[\w<>?,\s]+\s+)?get\s+([A-Za-z_]\w*)\s*(?:=>|\{|async)/, 'method'],
   // Interface or abstract methods: ActionIntent intent();  abstract Future<void> save(Goal g);
-  [/^\s{1,8}(?:(?:public|protected|abstract|default|static|override|Future<[^>]*>|Stream<[^>]*>|[A-Z][\w.]*(?:<[^()]*>)?(?:\[\])*\??|void|int|long|double|float|bool|boolean|String|num|dynamic)\s+)+([a-z_]\w*)\s*\([^=]*\)\s*(?:throws\s+[\w.,\s]+)?;\s*$/, 'method'],
+  [/^\s{1,8}(?:(?:public|protected|abstract|default|static|override|Future<[^>]*>|Stream<[^>]*>|[A-Z][\w.]*(?:<[^()]*>)?(?:\[\])*\??|<[^()]*>|void|int|long|double|float|bool|boolean|String|num|dynamic)\s+)+([a-z_]\w*)\s*\([^=]*\)\s*(?:throws\s+[\w.,\s]+)?;\s*$/, 'method'],
   // Constants: static final int MAX = 3;  const val LIMIT = 5;  static const timeout = ...
   [/^\s*(?:(?:public|private|protected|internal)\s+)?(?:static\s+final|final\s+static|const\s+val|static\s+const)\s+(?:[\w<>\[\],?]+\s+)?([A-Za-z_]\w*)\s*=/, 'const'],
   // Dart top-level values (Riverpod providers and the like): final themeProvider = ...
@@ -68,9 +73,68 @@ const TYPED = [
 const JS_CONST = /^export\s+(?:const|let)\s+([A-Za-z_$][\w$]*)\s*(?::[^=]+)?=/;
 
 // A method in a C-like language: modifiers or a return type, then name(...), not ending in ";".
-const METHOD = /^\s*(?:@\w+(?:\([^)]*\))?\s+)*(?:(?:public|private|protected|internal|static|final|abstract|override|async|synchronized|virtual|Future<[^>]*>|Stream<[^>]*>|[A-Za-z_][\w.]*(?:<[^()]*>)?(?:\[\])*\??)\s+)+([a-z_]\w*)\s*\([^;]*$/;
+const METHOD = /^\s*(?:@\w+(?:\([^)]*\))?\s+)*(?:(?:public|private|protected|internal|static|final|abstract|override|async|synchronized|virtual|Future<[^>]*>|Stream<[^>]*>|<[^()]*>|[A-Za-z_][\w.]*(?:<[^()]*>)?(?:\[\])*\??)\s+)+([a-z_]\w*)\s*\([^;]*$/;
+// C#, C and C++ name functions with a capital too; C# has expression bodies (=> x;).
+const METHOD_ANY = /^\s*(?:\[[^\]]*\]\s*)*(?:(?:public|private|protected|internal|static|final|abstract|override|async|virtual|sealed|partial|extern|unsafe|new|inline|constexpr|const|unsigned|struct|[A-Za-z_][\w.:]*(?:<[^()]*>)?(?:\[,*\])*\??)[\s*&]+)+([A-Za-z_]\w*)\s*(?:<[^()]*>)?\s*\((?:[^;]*$|.*\)\s*(?:where\s[^{]*)?=>.*;\s*$)/;
+// A C++ member defined outside its class: int Pay::charge(int x) {
+const CPP_MEMBER = /^(?:[\w:<>,*&\s]+[\s*&]+)?(?:\w+(?:<[^()]*>)?::)+(~?\w+)\s*\([^;]*$/;
+// Languages whose definitions look like no other's: tried first, and alone, for their files.
+const OWN = [
+  [/\.rb$/i, [[/^\s*def\s+(?:self\.|[A-Za-z_]\w*\.)?([A-Za-z_]\w*[?!=]?)(?=[\s(;]|$)/, 'function'], [/^\s*(?:class|module)\s+(?:\w+::)*([A-Z]\w*)/, 'class'], [/^\s*([A-Z][A-Z0-9_]+)\s*=(?!=)/, 'const']]],
+  [/\.exs?$/i, [[/^\s*def(?:p|macrop?|guardp?)?\s+([a-z_]\w*[?!]?)/, 'function'], [/^\s*def(?:module|protocol|impl)\s+(?:\w+\.)*([A-Z]\w*)/, 'class']]],
+  [/\.lua$/i, [[/^\s*(?:local\s+)?function\s+(?:\w+[.:])*([A-Za-z_]\w*)\s*\(/, 'function'], [/^\s*(?:local\s+)?(?:\w+\.)*([A-Za-z_]\w*)\s*=\s*function\s*\(/, 'function']]],
+  [/\.php$/i, [[/^\s*(?:(?:public|private|protected|static|final|abstract)\s+)*function\s+&?\s*([A-Za-z_]\w*)\s*\(/, 'function'], [/^\s*(?:(?:final|abstract|readonly)\s+)*(?:class|interface|trait|enum)\s+([A-Za-z_]\w*)/, 'class'], [/^\s*(?:(?:public|private|protected|final)\s+)*const\s+(?:\w+\s+)?([A-Z_]\w*)\s*=/, 'const']]],
+  [/\.rs$/i, [[/^\s*(?:pub(?:\([^)]*\))?\s+)?(?:unsafe\s+)?(?:auto\s+)?(?:struct|enum|trait|union)\s+([A-Za-z_]\w*)/, 'class'], [/^\s*macro_rules!\s*([A-Za-z_]\w*)/, 'function'], [/^\s*(?:pub(?:\([^)]*\))?\s+)?(?:const|static)\s+([A-Z][A-Z0-9_]*)\s*:/, 'const']]],
+];
+OWN.push([/\.py$/i, [[/^([A-Z][A-Z0-9_]+)\s*(?::[^=]+)?=(?!=)/, 'const']]], [/\.scala$/i, [[/^\s*(?:(?:override|private|protected|final|implicit|inline|lazy)(?:\[\w+\])?\s+)*def\s+([A-Za-z_]\w*)/, 'function']]],
+  [/\.(c|cc|cpp|h|hpp)$/i, [[/^\s*(?:typedef\s+)?(?:struct|class|union|enum(?:\s+class)?)\s+([A-Za-z_]\w*)\s*(?:final\s*)?(?::[^;]*)?\{?\s*$/, 'class']]]);
+// Of those, the languages whose files need none of the shared patterns.
+const ONLY_OWN = /\.(rb|exs?|lua|php)$/i;
+const NO_BRACES = /\.(py|rb|exs?|lua)$/i;
 // A JS class method or object method: name(args) {
-const JS_METHOD = /^\s+(?:static\s+)?(?:async\s+)?(?:get\s+|set\s+)?\*?([A-Za-z_$][\w$]*)\s*\([^)]*\)\s*\{\s*$/;
+// TypeScript adds modifiers, generics, a return type, and parameter lists over several lines, so the
+// brackets are followed to their end: what comes after them says whether this is a definition.
+const JS_FAMILY = /\.(m?[jt]sx?|cjs|cts)$/i;
+const JS_MEMBER = /^(\s+)(?:(?:public|private|protected|static|async|override|abstract|readonly|declare|accessor|get|set)\s+)*\*?\s*#?([A-Za-z_$][\w$]*)\s*\??\s*(?:<[^()]*>)?\s*\(/;
+const JS_FIELD_FN = /^(\s+)(?:(?:public|private|protected|static|override|readonly|declare)\s+)*#?([A-Za-z_$][\w$]*)\s*(?::[^=]+)?=\s*(?:async\s*)?(?:<[^()]*>\s*)?(?:\(|[A-Za-z_$][\w$]*\s*=>)/;
+const JS_CONST_FN = /^\s*(?:export\s+)?(?:default\s+)?(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::[^=]+)?=\s*(?:async\s*)?(?:<[^()]*>\s*)?\(/;
+// What follows a closed parameter list: 'body' ({, or a return type then {), 'arrow' (=>),
+// 'decl' (a return type then ; or the line's end) or '' (an ordinary call).
+function afterParams(rest) {
+  let t = rest.replace(/^\s+/, '');
+  if (t.startsWith('{')) return 'body';
+  if (t.startsWith('=>')) return 'arrow';
+  if (!t.startsWith(':')) return '';
+  let depth = 0, seen = false;
+  t = stripStrings(t);
+  for (let k = 1; k < t.length; k++) {
+    const c = t[k];
+    if (c === '=' && t[k + 1] === '>') { if (depth === 0 && seen && !/\)\s*$/.test(t.slice(1, k))) return 'arrow'; k++; continue; }
+    if (c === '{' && depth === 0 && seen && !/[|&:<,]\s*$/.test(t.slice(0, k))) return 'body';
+    if ('([{<'.includes(c)) { depth++; seen = true; continue; }
+    if (')]}>'.includes(c)) { depth--; if (depth < 0) return ''; continue; }
+    if (depth === 0 && c === ';') return seen ? 'decl' : '';
+    if (depth === 0 && c === '\n' && seen && !/[|&:]\s*$/.test(t.slice(0, k)) && !/^\s*[|&{]/.test(t.slice(k + 1))) return 'decl';
+    if (/\S/.test(c)) seen = true;
+  }
+  return seen && depth === 0 ? 'decl' : '';
+}
+function jsDef(lines, i) {
+  const l = lines[i];
+  const from = (m, name, kind) => {
+    const at = m[0].length - 1;
+    if (l[at] !== '(') return { name, kind, how: 'arrow' }; // x => ...
+    const text = lines.slice(i, i + 60).join('\n'), inner = bracketed(text, at);
+    return inner == null ? null : { name, kind, how: afterParams(text.slice(at + inner.length + 2)) };
+  };
+  let m = l.match(JS_CONST_FN);
+  if (m) { const d = from(m, m[1], 'function'); if (d?.how === 'arrow') return d; }
+  m = l.match(JS_MEMBER);
+  if (m && !KEYWORDS.has(m[2])) { const d = from(m, m[2], 'method'); if (d && (d.how === 'body' || d.how === 'decl')) return d; }
+  m = l.match(JS_FIELD_FN);
+  if (m && !KEYWORDS.has(m[2])) { const d = from(m, m[2], 'method'); if (d?.how === 'arrow') return { ...d, how: 'field' }; }
+  return null;
+}
 // Routes: Spring, JAX-RS, Express/Fastify/Koa, Flask/FastAPI, Gin/Echo.
 // Each with the languages it belongs to, and a route path must start with "/" (a dict's
 // r.get('monthly') is not a route).
@@ -78,6 +142,14 @@ const ROUTES = [
   [/@(Get|Post|Put|Delete|Patch|Request)Mapping\s*\(\s*(?:value\s*=\s*|path\s*=\s*)?["']([^"']*)["']/, /\.(java|kt|kts|groovy|scala)$/i],
   [/\b(?:app|router|server|api|routes)\.(get|post|put|delete|patch|all)\s*\(\s*["'`]([^"'`]+)["'`]/i, /\.(m?[jt]sx?|cjs)$/i],
   [/@(?:app|router|bp|api|blueprint)\.(get|post|put|delete|patch|route)\s*\(\s*["']([^"']+)["']/i, /\.py$/i],
+  // NestJS, ASP.NET, Rust (Actix, Rocket), Symfony attributes; Laravel and Rails route files.
+  [/^\s*@(Get|Post|Put|Delete|Patch|All)\(\s*(?:["'`]([^"'`]*)["'`])?\s*\)/, /\.tsx?$/i, true],
+  [/^\s*\[(?:Http)?(Get|Post|Put|Delete|Patch|Route)\s*\(\s*"([^"]*)"/, /\.cs$/i, true],
+  [/\.Map(Get|Post|Put|Delete|Patch)\s*\(\s*"([^"]*)"/, /\.cs$/i, true],
+  [/^\s*#\[(get|post|put|delete|patch)\s*\(\s*"([^"]*)"/, /\.rs$/i],
+  [/^\s*#\[(Route)\s*\(\s*(?:path:\s*)?["']([^"']*)["']/, /\.php$/i],
+  [/\bRoute::(get|post|put|delete|patch|any)\s*\(\s*["']([^"']*)["']/, /\.php$/i, true],
+  [/^\s*(get|post|put|delete|patch)\s+["']([^"']+)["']\s*(?:,|=>)/, /routes[\w/]*\.rb$/i, true],
   [/\b(?:r|e|g|router|group|mux)\.(GET|POST|PUT|DELETE|PATCH|Handle|HandleFunc)\s*\(\s*"([^"]+)"/, /\.go$/i],
 ];
 
@@ -101,7 +173,10 @@ const indentOf = (l) => l.match(/^\s*/)[0].replace(/\t/g, '    ').length;
 // number keeps a trailing capital (80C, 2FA) and splits only before a word (Http2Client -> Http 2 Client).
 const splitWords = (s) => s.replace(/([a-z])([A-Z0-9])/g, '$1 $2').replace(/([0-9])([A-Z][a-z])/g, '$1 $2').replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2').replace(/[_$-]/g, ' ');
 
-function defAt(line, ext) {
+function defAt(line, ext, lines = [line], i = 0) {
+  const own = OWN.find(([re]) => re.test(ext));
+  if (own) for (const [re, kind] of own[1]) { const m = line.match(re); if (m) return [m[1], kind]; }
+  if (ONLY_OWN.test(ext)) return routeAt(line, ext);
   for (const [re, kind] of DEFS) { if (re === SHELL_DEF && !/\.(sh|bash|zsh)$/i.test(ext)) continue; const m = line.match(re); if (m && !KEYWORDS.has(m[1])) return [m[1], kind]; }
   if (/\.(java|cs|dart|kt|kts|scala|groovy|swift)$/i.test(ext)) {
     for (const [re, kind] of TYPED) { const m = line.match(re); if (m && !KEYWORDS.has(m[1])) return [m[1], kind]; }
@@ -110,15 +185,20 @@ function defAt(line, ext) {
     const m = line.match(/^\s{1,4}(?:@\w+(?:\([^)]*\))?\s+)*([A-Z]\w*)\s*\([^;]*\)\s*(?:throws\s+[\w.,\s]+)?\{\s*$/);
     if (m) return [m[1], 'constructor'];
   }
+  if (/\.(cpp|cc|hpp|h)$/i.test(ext)) { const m = line.match(CPP_MEMBER); if (m && !/^\s*(return|throw|new|delete|else|case)\b/.test(line) && !/=/.test(line.split('(')[0])) return [m[1], 'method']; }
   if (/\.(java|cs|dart|kt|scala|groovy|cpp|cc|c|hpp|h)$/i.test(ext)) {
-    const m = line.match(METHOD);
-    if (m && !KEYWORDS.has(m[1]) && !/^\s*(return|new|else|throw|await)\b/.test(line) && !/[=]\s*[^=]/.test(line.split('(')[0])) return [m[1], 'method'];
+    const m = line.match(/\.(cs|cpp|cc|c|hpp|h)$/i.test(ext) ? METHOD_ANY : METHOD);
+    if (m && !KEYWORDS.has(m[1]) && !/^\s*(return|new|else|throw|await|using|goto|delete|case|typedef|namespace)\b/.test(line) && !/[=]\s*[^=]/.test(line.split('(')[0])) return [m[1], 'method'];
   }
-  if (/\.(m?[jt]sx?|cjs)$/i.test(ext)) {
-    const m = line.match(JS_METHOD); if (m && !KEYWORDS.has(m[1])) return [m[1], 'method'];
+  if (JS_FAMILY.test(ext)) {
+    const d = jsDef(lines, i); if (d) return [d.name, d.kind, d.how];
     const c = line.match(JS_CONST); if (c) return [c[1], 'const'];
   }
-  for (const [re, langs] of ROUTES) { if (!langs.test(ext)) continue; const m = line.match(re); if (m && (m[2] === '' || m[2].startsWith('/'))) return [`${m[1].toUpperCase().replace(/MAPPING$/, '')} ${m[2] || '/'}`, 'route']; }
+  return routeAt(line, ext);
+}
+function routeAt(line, ext) {
+  // `bare`: that framework writes paths without the leading slash, relative to a prefix.
+  for (const [re, langs, bare] of ROUTES) { if (!langs.test(ext)) continue; const m = line.match(re); if (m && (!m[2] || bare || m[2].startsWith('/'))) return [`${m[1].toUpperCase().replace(/MAPPING$/, '')} ${m[2] ? (m[2].startsWith('/') ? m[2] : `/${m[2]}`) : '/'}`, 'route']; }
   return null;
 }
 
@@ -132,7 +212,7 @@ function codeOnly(body, indented = false) {
   const out = [], base = indented ? indentOf(body[0] || '') : 0;
   let block = false;
   for (const orig of body) {
-    let mask = stripStrings(orig), start = 0;
+    let mask = orig.replace(STR, blank), start = 0; // strings only: also blanking regexes would change stamped hashes
     if (block) { const e = mask.indexOf('*/'); if (e < 0) continue; start = e + 2; block = false; }
     mask = ' '.repeat(start) + mask.slice(start).replace(/\/\*.*?\*\//g, (m) => '\0'.repeat(m.length));
     let cut = mask.length;
@@ -149,7 +229,16 @@ function codeOnly(body, indented = false) {
 // String contents blanked (quotes kept), so braces and comment markers inside them don't count.
 // The hash keeps their text: only brace counting and comment finding use this. Same length as l.
 const STR = /"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|`(?:[^`\\]|\\.)*`/g;
-export function stripStrings(l) { return l.replace(STR, (m) => `${m[0]}${'_'.repeat(Math.max(0, m.length - 2))}${m[0]}`); }
+// A regex literal too: `/` where a value is expected can't be a division, so /[{(]/ or /['"]/ is one
+// token (its brackets once ran a function to the end of the file, hiding every one after it).
+// Template literals nest (`a ${b ? `c ${d}` : ''}`): three levels are read as one token.
+const TEMPLATE = [1, 2].reduce((t) => `\`(?:[^\`\\\\$]|\\\\.|\\$(?!\\{)|\\$\\{(?:[^\`{}]|${t}|\\{[^{}]*\\})*\\})*\``, '`[^`]*`');
+const STR_OR_REGEX = new RegExp(`${TEMPLATE}|${STR.source}|${/(?<=(?:^|[(,=:[!&|?{};>]|\breturn)\s*)\/(?![/*])(?:[^\\/[]|\\.|\[(?:[^\]\\]|\\.)*\])+\/\w*/.source}`, 'g');
+const blank = (m) => `${m[0]}${'_'.repeat(Math.max(0, m.length - 2))}${m[0]}`;
+export function stripStrings(l) { return l.replace(STR_OR_REGEX, blank); }
+
+// A line up to its `//` comment, strings blanked (a `//` inside a block comment doesn't count).
+function beforeLineComment(l) { const m = stripStrings(l), c = m.match(/^((?:[^/]|\/(?![/*])|\/\*.*?\*\/)*)\/\//); return c ? c[1] : m; }
 
 // The line (1-based) where a definition starting on line i ends, from its brackets: a block body
 // ends where its braces balance, an arrow or expression body (`=> expr;`) at its closing `;`.
@@ -211,6 +300,19 @@ function configKeys(lines, file) {
 
 // The definitions in one file's text.
 export function scanText(text, file) {
+  if (SCRIPT_BLOCK.test(file)) {
+    // Only the script (and Astro's --- block) is code; blank the rest, keeping line numbers.
+    let on = false, fence = 0;
+    const kept = text.split('\n').map((l, i) => {
+      if (/\.astro$/i.test(file) && /^---\s*$/.test(l)) { fence++; on = fence === 1; return ''; }
+      if (/<script\b[^>]*>/i.test(l)) { on = !/<\/script>/i.test(l); const m = l.match(/<script\b[^>]*>(.*?)(?:<\/script>|$)/i); return m[1]; }
+      if (/<\/script>/i.test(l)) { on = false; return ''; }
+      return on ? l : '';
+    });
+    const syms = scanText(kept.join('\n'), `${file}.ts`);
+    syms[0].name = path.basename(file);
+    return syms;
+  }
   const lines = text.split('\n');
   if (CONFIG_EXT.test(file)) {
     const keys = configKeys(lines, file);
@@ -219,23 +321,24 @@ export function scanText(text, file) {
     return keys;
   }
   const found = [];
-  const cLike = !/\.(py|sh|rb|sql)$/i.test(file);
+  const cLike = !/\.(py|sh|bash|rb|sql|exs?|lua)$/i.test(file);
   let inBlock = false;
   for (let i = 0; i < lines.length; i++) {
     const l = lines[i];
     // Inside a block comment (a javadoc line with no leading *), prose can look like a definition.
     const wasIn = inBlock;
     if (cLike && (inBlock || l.includes('/*'))) {
-      const m = stripStrings(l);
+      // A `/*` after `//` opens nothing (a route like /files/* named in a line comment hid the rest of a file).
+      const m = inBlock ? stripStrings(l) : beforeLineComment(l);
       for (let k = 0; ;) { const at = m.indexOf(inBlock ? '*/' : '/*', k); if (at < 0) break; inBlock = !inBlock; k = at + 2; }
     }
     if (wasIn) continue;
     if (l.length > 400 || !l.trim() || lineComment.test(l) && !/^\s*create\s/i.test(l)) continue;
-    const d = defAt(l, file);
+    const d = defAt(l, file, lines, i);
     // Go methods: the receiver's variable and type (func (c *Command) Run(...)), so a call c.Run()
     // inside another method of Command can be tied to this one.
     const gr = /\.go$/i.test(file) && l.match(/^func\s*\(\s*(\w+)?\s*\*?\s*([A-Za-z_]\w*)/);
-    if (d) found.push({ name: d[0], kind: d[1], line: i + 1, indent: indentOf(l), ...(gr ? { member: true, recvType: gr[2], ...(gr[1] ? { recvVar: gr[1] } : {}) } : {}) });
+    if (d) found.push({ name: d[0], kind: d[1], line: i + 1, indent: indentOf(l), ...(d[2] ? { how: d[2] } : {}), ...(gr ? { member: true, recvType: gr[2], ...(gr[1] ? { recvVar: gr[1] } : {}) } : {}) });
   }
   // A constructor-shaped line counts only when its class is defined in the same file (Dart
   // widget trees are full of `Text(` lines at shallow indents).
@@ -244,13 +347,14 @@ export function scanText(text, file) {
   // Where a definition ends. Brace languages: where its braces balance again, counted from its
   // first line (strings and comments left out), so `}) {` closing a parameter list doesn't end it.
   // Python, or a definition with no brace in its first lines: when the code returns to its indent.
-  const py = /\.py$/i.test(file);
+  const py = /\.py$/i.test(file), noBraces = NO_BRACES.test(file);
   for (let k = 0; k < found.length; k++) {
     const s = found[k];
     let end = lines.length;
     if (s.kind === 'route' || s.kind === 'key' || s.kind === 'table' && !/\(/.test(lines[s.line - 1])) end = s.line;
-    else if (!py && (end = braceEnd(lines, s.line - 1, /\.(kt|kts|scala)$/i.test(file))) > 0) { /* found */ }
-    else if (/;\s*$/.test(lines[s.line - 1]) && !py) end = s.line;
+    else if (s.how === 'decl') { const t = lines.slice(s.line - 1, s.line + 60).join('\n'), o = t.indexOf('('), inner = bracketed(t, o); end = s.line + (inner == null ? 0 : inner.split('\n').length - 1); }
+    else if (!noBraces && (end = braceEnd(lines, s.line - 1, /\.(kt|kts|scala)$/i.test(file))) > 0) { /* found */ }
+    else if (/;\s*$/.test(lines[s.line - 1]) && !noBraces) end = s.line;
     else {
       end = lines.length;
       // A header over several lines (def f(\n    a,\n) -> T:) ends where its brackets close.
@@ -266,7 +370,8 @@ export function scanText(text, file) {
         const l = lines[j];
         if (!l.trim() || indentOf(l) > s.indent || lineComment.test(l) && indentOf(l) >= s.indent) continue;
         if (!py && /^\s*[}\])]/.test(l)) { end = j + 1; break; }
-        if (/^\s*(else|elif|except|finally|catch)\b/.test(l)) continue;
+        if (/^\s*(else|elif|except|finally|catch|elsif|rescue|ensure|after)\b/.test(l)) continue;
+        if (noBraces && !py && /^\s*end\b/.test(l)) { end = j + 1; break; }
         end = j; break;
       }
     }
@@ -282,7 +387,7 @@ export function scanText(text, file) {
       for (const m of b.matchAll(/([A-Za-z_$][\w$]*)\s*\(/g)) if (!KEYWORDS.has(m[1]) && m[1] !== s.name) calls.add(m[1]);
       for (const m of b.matchAll(/[A-Za-z_$][\w$]{3,}/g)) for (const w of tokens(splitWords(m[0]))) if (w.length > 2) words.add(lightStem(w));
     }
-    s.calls = [...calls].slice(0, 16);
+    s.calls = [...calls].slice(0, 400);
     s.words = [...words].slice(0, 40);
     if (['function', 'method', 'constructor'].includes(s.kind)) { const g = signatureAt(lines, s.line - 1, s.name, file); if (g) s.sig = g; }
   }
@@ -293,6 +398,16 @@ export function scanText(text, file) {
     const s = found[k];
     if ((s.kind === 'constructor' || s.kind === 'method' && classes.has(s.name)) && inBody(s)) found.splice(k, 1);
   }
+  // A member with no body, or a field holding a function, is one only directly inside a class or
+  // interface: elsewhere the same shape is a ternary, a label or an assignment.
+  for (let k = found.length - 1; k >= 0; k--) {
+    const s = found[k];
+    if (s.how !== 'decl' && s.how !== 'field' || s.kind !== 'method') { delete s.how; continue; }
+    const around = found.filter((o) => o !== s && o.line < s.line && o.end >= s.line).sort((a, b) => b.line - a.line)[0];
+    if (!around || !(around.kind === 'class' || around.kind === 'type')) found.splice(k, 1); else { if (s.how === 'decl') s.decl = true; delete s.how; }
+  }
+  // Rust: a function in an impl or trait block is called through its type or a value of it.
+  if (/\.rs$/i.test(file)) for (const s of found) if (s.kind === 'function' && s.indent > 0) s.member = true;
   // A helper defined inside another function is rarely what a question is about.
   for (const s of found) {
     if (found.some((o) => o !== s && o.line < s.line && o.end >= s.line && o.kind !== 'class' && s.kind !== 'method')) s.nested = true;
@@ -348,7 +463,7 @@ export function signatureAt(lines, i, name, file) {
   // The parameter list right after the name on the definition line (name(, name<T>(, or a function
   // value: name = (a, b) =>, name = async function (, name: (a) =>); a one-parameter arrow (x =>) too.
   const short = name.split('.').pop().replace(/\$/g, '\\$');
-  const m = lines[i].match(new RegExp(`(?:^|[^\\w$])${short}(\\s*(?:<[^()]*>)?\\s*|\\s*[:=]\\s*(?:async\\s*)?(?:function\\s*\\*?\\s*)?)(\\(|[A-Za-z_$][\\w$]*\\s*=>)`));
+  const m = lines[i].match(new RegExp(`(?:^|[^\\w$])${short}(\\??\\s*(?:<[^()]*>)?\\s*|\\s*[:=]\\s*(?:async\\s*)?(?:function\\s*\\*?\\s*)?)(\\(|[A-Za-z_$][\\w$]*\\s*=>)`));
   if (!m) return null;
   if (m[2] !== '(') return { min: 1, max: 1, names: [m[2].replace(/\s*=>$/, '')], kw: [], req: [], anyKw: false, text: m[2].replace(/\s*=>$/, '') };
   const open = m.index + m[0].length - 1;
@@ -382,6 +497,9 @@ export function signatureAt(lines, i, name, file) {
       return;
     }
     if (/^(?:this\s*:)/.test(p)) return; // TS `this` parameter
+    if (ext === '.rs' && /^&?\s*(?:'\w+\s+)?(?:mut\s+)?self\b/.test(p)) return; // x.method(...): the receiver is not an argument
+    if (ext === '.cs' && k === 0 && /^this\s/.test(p)) return; // an extension method's receiver
+    if (JS_FAMILY.test(ext)) p = p.replace(/^(?:(?:public|private|protected|readonly|override)\s+)+/, ''); // constructor(private x: T)
     if (/\.\.\.|^params\s|^vararg\s/.test(p)) { sig.max = null; return; } // ...rest, Type... xs, C# params, Kotlin vararg
     const dflt = /=(?!>)/.test(p.replace(/[=!<>]=/g, '')) || /^[\w$]+\?\s*:/.test(p);
     const nm = (ext === '.go' || /\.(kt|kts|ts|tsx|mts|cts|js|jsx|mjs|cjs|swift|rs|scala)$/.test(ext) ? p.split(/[\s:=]/)[0] : p.replace(/=.*$/, '').trim().split(/\s+/).pop()).replace(/^[&*]+/, '').replace(/\?$/, '');
@@ -404,14 +522,18 @@ export function callArgs(text, open, file) {
     if (/^(?:\*{1,2}|\.\.\.)\s*[\w$([{]/.test(a)) { out.spread = true; continue; }
     const m = kwEq ? a.match(/^([A-Za-z_]\w*)\s*=(?!=)/) : kwColon ? a.match(/^([A-Za-z_]\w*)\s*:(?!:)/) : null;
     if (m) out.kw.push(m[1]); else out.pos++;
+    // Go: f(g()) hands every result of g to f, so one written argument may be several.
+    if (ext === '.go' && /^[\w.]+(?:\[[^\]]*\])?\(/.test(a) && /\)$/.test(a)) out.multi = out.pos;
   }
+  if (out.multi && out.pos === 1 && !out.kw.length) out.passes = true;
+  delete out.multi;
   if (trailing) out.pos++;
   return out;
 }
 
 // Why a call doesn't fit a signature, or '' when it does (or can't be told: a spread argument).
 export function misfit(sig, call) {
-  if (!sig || !call || call.spread) return '';
+  if (!sig || !call || call.spread || call.passes && sig.max !== 0) return '';
   if (sig.max !== null && call.pos > sig.max) return `${call.pos} positional argument(s), takes at most ${sig.max}`;
   const given = new Set(call.kw);
   // Positional arguments fill the required slots that no keyword filled (Kotlin lets a positional
@@ -454,10 +576,10 @@ export function multilineStrings(lines, file) {
   const marks = /\.py$/i.test(file) ? /"""|'''/g : /\.(go|m?[jt]sx?|cjs)$/i.test(file) ? /`/g : /\.(kt|kts|java|scala|groovy|swift|dart)$/i.test(file) ? /"""/g : null;
   // Block comments (/** javadoc */) in C-like languages: prose that names methods. A line counts
   // when it starts inside one or starts one.
-  if (!/\.py$/i.test(file)) {
+  if (!/\.(py|rb|sh|bash|exs?|lua|ya?ml|toml|properties)$/i.test(file)) {
     let inBlock = false;
     lines.forEach((l, i) => {
-      const m = stripStrings(l);
+      const m = inBlock ? stripStrings(l) : beforeLineComment(l);
       if (inBlock || /^\s*\/\*/.test(m)) out.add(i + 1);
       for (let k = 0; ;) {
         const at = m.indexOf(inBlock ? '*/' : '/*', k);
@@ -470,6 +592,8 @@ export function multilineStrings(lines, file) {
   let open = null;
   lines.forEach((l, i) => {
     const started = open;
+    // An odd backtick in a `//` comment opens nothing.
+    if (!open && /^\s*\/\//.test(l)) return;
     for (const h of [...l.replace(/\\./g, '__').matchAll(marks)].map((m) => m[0])) { if (!open) open = h; else if (h === open) open = null; }
     if (started || open) out.add(i + 1);
   });
@@ -496,7 +620,12 @@ export function loadCodeIndex(brain, { files, quick = false } = {}) {
   let cache;
   try { cache = JSON.parse(fs.readFileSync(cacheFile(brain), 'utf8')); } catch { cache = null; }
   if (!cache || cache.format !== FORMAT) cache = { format: FORMAT, files: {} };
-  const list = (files || (quick && Object.keys(cache.files).length ? Object.keys(cache.files) : codeFiles(brain))).filter((f) => CODE_EXT.test(f));
+  const isQuick = !files && quick && Object.keys(cache.files).length > 0;
+  const every = files || (isQuick ? Object.keys(cache.files) : codeFiles(brain));
+  const list = every.filter((f) => CODE_EXT.test(f));
+  // What this index can't show: file types it has no patterns for, and files too big to scan.
+  const skipped = isQuick && cache.skipped ? cache.skipped : { types: {}, big: [] };
+  if (!isQuick) for (const f of every) { const ext = path.extname(f).toLowerCase(); if (ext && ext.length < 9 && !path.basename(f).startsWith('.') && !CODE_EXT.test(f) && !NOT_SOURCE.test(f)) skipped.types[ext] = (skipped.types[ext] || 0) + 1; }
   const keep = {};
   // Names that left the code, with when this checkout noticed: kept a few hours, so a hook that
   // runs after some other command already rescanned still sees what the last edit removed.
@@ -507,7 +636,8 @@ export function loadCodeIndex(brain, { files, quick = false } = {}) {
   for (const rel of new Set(list)) {
     let st;
     try { st = fs.statSync(path.join(brain.root, rel)); } catch { continue; }
-    if (!st.isFile() || st.size > MAX_BYTES) continue;
+    if (!st.isFile()) continue;
+    if (st.size > MAX_BYTES) { if (!isQuick && !/\.(ya?ml|toml|properties)$/i.test(rel)) skipped.big.push(rel); continue; }
     const prev = cache.files[rel];
     if (prev && prev.size === st.size && prev.mtime === Math.floor(st.mtimeMs)) { keep[rel] = prev; continue; }
     let syms = [];
@@ -518,13 +648,21 @@ export function loadCodeIndex(brain, { files, quick = false } = {}) {
   }
   for (const [rel, prev] of Object.entries(cache.files)) if (!keep[rel]) { removed.add(rel); for (const x of prev.syms) removed.add(x.name); }
   if (Object.keys(cache.files).length !== Object.keys(keep).length) dirty = true;
-  const out = { format: FORMAT, gen: dirty || !cache.gen ? hash(`${Date.now()}:${Math.random()}`) : cache.gen, files: keep, removed: removedAt };
+  const out = { format: FORMAT, gen: dirty || !cache.gen ? hash(`${Date.now()}:${Math.random()}`) : cache.gen, files: keep, removed: removedAt, skipped };
+  if (JSON.stringify(cache.skipped) !== JSON.stringify(skipped)) dirty = true;
   if (!cache.gen) dirty = true;
   if (dirty) {
     try { indexDir(brain); fs.writeFileSync(cacheFile(brain), JSON.stringify(out)); } catch { /* read-only checkout: work from memory */ }
   }
   Object.defineProperty(brain, '_code', { value: out, writable: true, configurable: true, enumerable: false });
   return out;
+}
+
+// One line on what the index could not read, or ''.
+export function skippedText(code) {
+  const t = Object.entries(code.skipped?.types || {}).sort((a, b) => b[1] - a[1]), big = code.skipped?.big || [];
+  return [t.length ? `file types with no patterns: ${t.slice(0, 6).map(([e, n]) => `${e} (${n})`).join(', ')}${t.length > 6 ? `, ${t.length - 6} more` : ''}` : '',
+    big.length ? `over ${MAX_BYTES / 1000} KB: ${big.slice(0, 4).join(', ')}${big.length > 4 ? `, ${big.length - 4} more` : ''}` : ''].filter(Boolean).join('; ');
 }
 
 export const hasCodeIndex = (brain) => fs.existsSync(cacheFile(brain));

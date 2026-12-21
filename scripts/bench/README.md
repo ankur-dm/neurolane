@@ -104,3 +104,16 @@ Parallel pairs: `stagger_sec` on either scenario starts the second session that 
 `kind` is free text used to group the report (feature, bugfix, refactor, question, parallel, cross-service...). Answer patterns are plain text, or `/regex/flags`. For hallucination probes, ask about something that doesn't exist and require the answer to say so.
 
 Agent runs vary. Use 3 or more repeats before trusting a difference, and check each metric's standard deviation (`sd`) in `summary.json`.
+
+## How accurate is `review`?
+
+`review-accuracy.mjs` needs no agent and no target repo. Give it two or more unpacked releases of one public package, oldest first:
+
+```sh
+node scripts/bench/review-accuracy.mjs pkgs/flask/2.3.3 pkgs/flask/3.0.3 pkgs/flask/3.1.0
+node scripts/bench/review-accuracy.mjs --brain ../other-checkout/brain ...    # another neurolane version
+```
+
+It counts false alarms on the real release diffs, and plants a required parameter into 15 called definitions to see how many `review` reports, lists as not checked, or misses. A miss is printed with its place.
+
+The numbers in the changelog come from these source archives (PyPI, npm, the Go proxy, Maven sources): click 8.1.3 8.1.7 8.2.1, httpx 0.25.2 0.26.0 0.27.2, starlette 0.36.3 0.37.2 0.38.6, flask 2.3.3 3.0.3 3.1.0, requests 2.31.0 2.32.3, rich 13.7.1 13.9.4, rxjs 7.8.0 7.8.1 7.8.2, immer 10.0.3 10.1.1, @reduxjs/toolkit 2.0.1 2.2.7 2.5.0, chi v5.0.10 v5.0.12 v5.1.0, pflag v1.0.5 v1.0.6, cobra v1.7.0 v1.8.1 v1.9.1, gin v1.9.1 v1.10.0, gson 2.10 2.10.1 2.11.0, commons-csv 1.10.0 1.11.0 1.12.0, commons-lang3 3.13.0 3.14.0 3.17.0, okio-jvm 3.6.0 3.9.0. Planted parameters are the easy kind of break: they say nothing about changes in behaviour, which `review` does not judge.

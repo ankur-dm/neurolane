@@ -1,0 +1,42 @@
+name: claude-project-thread-gkieqx
+branch: claude/project-thread-gkieqx
+status: open
+opened: 2026-12-21
+ask: Fix the audit findings on review, boot, hooks, code index and main
+validation:
+  fired:
+    - id: concept.extend-first
+      charge: 0.68
+      why: "about (reverse) from impl-be.ask: answers point at the exact lines to extend"
+    - id: concept.any-agent
+      charge: 0.68
+      why: "about (reverse) from impl-be.skills: skills are converted to each platform's format"
+    - id: impl-be.boot
+      charge: 1
+      why: "matched \"boot\""
+    - id: impl-be.review
+      charge: 1
+      why: mentions symbol review
+    - id: facet.boot
+      charge: 1
+      why: "matched \"boot\""
+    - id: impl-be.ask
+      charge: 1
+      why: "matched \"code index\""
+    - id: impl-be.skills
+      charge: 1
+      why: "matched \"hooks\""
+    - id: impl-be.cli
+      charge: 0.6
+      why: "depends_on from impl-be.ask: ask, search and fact are CLI commands; ignite and hooks call codeHits, staleFacts and factNudge"
+    - id: impl-infra.release
+      charge: 0.6
+      why: "depends_on (reverse) from impl-be.skills: ships the skills in the same versioned archive"
+    - id: impl-be.ecosystem
+      charge: 0.46
+      why: "about from concept.any-agent: open format and card.json let any agent or tool read a service's edges"
+nodes: []
+links: []
+removals: []
+files: []
+updates: [impl-be.review, impl-be.boot, impl-be.ask, impl-be.cli, facet.boot]
