@@ -10,7 +10,7 @@ import { loadIndex, codeOf, tokens } from './graph.mjs';
 import { currentLane, openLane } from './lanes.mjs';
 import { newFileAdvice, covers, submodulePaths } from './layout.mjs';
 import { relatedPeers, formatPeers, unseen } from './peers.mjs';
-import { ask, staleFacts } from './ask.mjs';
+import { ask, staleFacts, badText } from './ask.mjs';
 import { loadCodeIndex, ownersOf } from './codeindex.mjs';
 
 // Related lanes from other sessions not shown yet. Never lets a peer lookup break a hook.
@@ -367,7 +367,7 @@ export function factNudge(brain, files) {
   const gone = (b) => b.state === 'gone' && [b.name, b.name.split(/[.:]/).pop(), b.name.split(':')[0]].some((x) => Object.hasOwn(code.removed || {}, x) && code.removed[x] >= since || files.includes(x));
   const stale = staleFacts(brain, code).filter((f) => f.bad.some((b) => b.at && files.includes(b.at.replace(/:\d+$/, '')) || gone(b)));
   if (!stale.length) return '';
-  const lines = stale.slice(0, 4).map((f) => `- ${f.id}: "${f.text}" (${f.bad.map((b) => `${b.name} ${b.state}`).join(', ')})`);
+  const lines = stale.slice(0, 4).map((f) => `- ${f.id}: "${f.text}" (${f.bad.map((b) => `${b.name} ${b.state}${b.why ? `: ${b.why}` : ''}`).join(', ')})`);
   return `[brain] Facts about code you just changed no longer match it:\n${lines.join('\n')}\nIf a fact still holds, run \`node brain/neurolane.mjs fact <id> --refresh\`; if not, fix it with \`fact <id> --remove N\` and add the new one.`;
 }
 

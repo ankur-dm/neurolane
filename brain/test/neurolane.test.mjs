@@ -1056,7 +1056,7 @@ test('a fact anchored to code is flagged when that code changes, and refresh re-
   assert.doesNotMatch(s.neurolane('ask', 'how long must passwords be'), /code changed since/);
   const f = path.join(s.dir, 'src/server/validators/signup.ts');
   fs.writeFileSync(f, fs.readFileSync(f, 'utf8').replace('>= 12', '>= 8'));
-  assert.match(s.neurolane('ask', 'how long must passwords be'), /fact passwords need 12 or more characters @checkPassword\s+\(code changed since this was written: checkPassword changed at src\/server\/validators\/signup\.ts:11\)/);
+  assert.match(s.neurolane('ask', 'how long must passwords be'), /fact passwords need 12 or more characters @checkPassword\s+\(code changed since this was written: checkPassword changed at src\/server\/validators\/signup\.ts:11 \(no longer in the code: 12\)\)/);
   assert.match(s.neurolane('check'), /be\.signup-validator: fact "passwords need 12 or more characters @?checkPassword" may be out of date/);
   assert.match(s.neurolane('fact', 'be.signup-validator', '--list'), /STALE: checkPassword changed/);
   s.neurolane('lane', 'open', '--ask', 'shorter passwords');
@@ -1248,4 +1248,94 @@ test('a repo whose file list is over 1 MB is listed whole', async () => {
   const { Brain } = await import('../engine/store.mjs');
   const files = repoFiles(new Brain(path.join(s.dir, 'brain')));
   assert.ok(files.filter((f) => f.startsWith('src/many/')).length === 9500, `${files.length} files`);
+});
+
+// ---------- review: a diff's changed definitions, their callers, and calls that no longer fit ----------
+test('signatures and call arguments are read per language, and misfit says why a call breaks', async () => {
+  const { scanText, callArgs, misfit } = await import('../engine/codeindex.mjs');
+  const sig = (src, file, name) => scanText(src, file).find((x) => x.name === name).sig;
+  const call = (txt, file) => callArgs(txt, txt.indexOf('('), file);
+  const py = sig('def build_directory(root, opts, *, strict=False, **kw):\n    pass\n', 'a.py', 'build_directory');
+  assert.deepEqual([py.min, py.max, py.names, py.kw, py.anyKw], [2, 2, ['root', 'opts'], ['strict'], true]);
+  assert.match(misfit(py, call('build_directory(path)', 'b.py')), /missing opts/);
+  assert.equal(misfit(py, call('build_directory(path, opts=o, strict=True)', 'b.py')), '');
+  const m = sig('class A:\n    def m(self, a, b=2):\n        pass\n', 'a.py', 'm');
+  assert.deepEqual([m.min, m.max], [1, 2]); // self is not an argument
+  assert.match(misfit(m, call('m(1, 2, 3)', 'b.py')), /3 positional argument\(s\), takes at most 2/);
+  const ts = sig('export function f(a: number, b?: string, ...rest: any[]) {\n  return 1;\n}\n', 'a.ts', 'f');
+  assert.deepEqual([ts.min, ts.max, ts.names], [1, null, ['a', 'b']]);
+  assert.deepEqual([sig('const g = (x, y = 1) => x + y;\n', 'a.ts', 'g').min, sig('const one = x => x;\n', 'a.ts', 'one').max], [1, 1]);
+  const java = sig('class S {\n  public Map<String, Integer> run(Map<String, Integer> m, int x) {\n    return m;\n  }\n}\n', 'S.java', 'run');
+  assert.deepEqual([java.min, java.max], [2, 2]); // the comma inside Map<String, Integer> is not a parameter break
+  const kt = sig('fun retry(times: Int, delayMs: Long = 100, block: () -> Unit) {\n}\n', 'a.kt', 'retry');
+  assert.equal(misfit(kt, call('retry(3) { work() }', 'b.kt')), ''); // a trailing lambda is the last argument
+  assert.equal(misfit(sig('def wrapped(a):\n    pass\n', 'a.py', 'wrapped'), call('wrapped()', 'b.py')).length > 0, true);
+  assert.equal(scanText('@app.task\ndef job(a):\n    pass\n', 'a.py').find((x) => x.name === 'job').sig, undefined); // a wrapping decorator: unknown
+  assert.equal(misfit(py, call('build_directory(*args)', 'b.py')), ''); // a spread can't be counted
+});
+
+function seedReview(s) {
+  seed(s);
+  const w = (f, body) => { fs.mkdirSync(path.dirname(path.join(s.dir, f)), { recursive: true }); fs.writeFileSync(path.join(s.dir, f), body); };
+  w('app/dirs.py', 'def build_directory(root):\n    """Lay out a run directory."""\n    return root\n\n\ndef tidy(path, keep=3):\n    return path\n');
+  w('app/dispatch.py', 'from app.dirs import build_directory, tidy\n\n\ndef build_run_dispatcher(root):\n    d = build_directory(root)\n    tidy(d)\n    return d\n');
+  w('app/util.py', 'def append(a, b):\n    return a + b\n\n\ndef rate_limit(user):\n    if user.plan == "free":\n        return 30\n    return 300\n');
+  w('app/jobs.py', 'from app.util import rate_limit\n\n\ndef run(items, user):\n    items.append(1)\n    return rate_limit(user)\n');
+  w('web/api.ts', 'export function managedWorkflows(orgId: string): string[] {\n  return [orgId];\n}\n');
+  w('web/page.ts', 'import { managedWorkflows } from "./api";\nexport const show = (o: string) => managedWorkflows(o);\n');
+  s.neurolane('add', 'be.runs', '--kind', 'impl-be', '--parent', 'story.signup', '--title', 'Runs', '--summary', 'Run directories and dispatch', '--paths', 'app/**');
+  s.git('add', '-A'); s.git('commit', '-qm', 'base');
+}
+
+test('review names a caller left passing the old arguments, and stays quiet on calls that still fit', () => {
+  const s = sandbox(); seedReview(s);
+  const quiet = s.neurolane('review');
+  assert.match(quiet, /Nothing changed in code files/);
+  // The change: build_directory now needs a run id; the dispatcher was not updated. tidy gains an
+  // optional argument (its callers still fit). A library list.append(1) must not be read as app.util.append.
+  const dirs = path.join(s.dir, 'app/dirs.py');
+  fs.writeFileSync(dirs, fs.readFileSync(dirs, 'utf8').replace('def build_directory(root):', 'def build_directory(root, run_id):').replace('def tidy(path, keep=3):', 'def tidy(path, keep=3, dry=False):'));
+  const out = s.neurolane('review');
+  assert.match(out, /CALLS THAT NO LONGER FIT \(1\)/);
+  assert.match(out, /app\/dispatch\.py:5 build_directory\(\): missing run_id \(1 given, needs 2\); defined app\/dirs\.py:1 build_directory\(root, run_id\)/);
+  assert.match(out, /~ app\/dirs\.py:1 build_directory \(function\)\s+signature \(root\) -> \(root, run_id\)\s+callers 1: app\/dispatch\.py:5/);
+  assert.doesNotMatch(out, /tidy\(\):|append\(\):/);
+  assert.match(out, /Owners: be\.runs/);
+  const j = JSON.parse(s.neurolane('review', '--json'));
+  assert.deepEqual(j.breaks.map((b) => `${b.file}:${b.line}`), ['app/dispatch.py:5']);
+});
+
+test('review flags calls to a removed function, against a base commit given by --base', () => {
+  const s = sandbox(); seedReview(s);
+  s.git('checkout', '-qb', 'feature');
+  fs.writeFileSync(path.join(s.dir, 'web/api.ts'), 'export function listWorkflows(orgId: string): string[] {\n  return [orgId];\n}\n');
+  s.git('commit', '-qam', 'rename');
+  const out = s.neurolane('review'); // the base is where this branch left main
+  assert.match(out, /merge-base with main/);
+  assert.match(out, /web\/page\.ts:2 managedWorkflows\(\): this change removed it and nothing else defines it/);
+  assert.match(out, /- web\/api\.ts:1 managedWorkflows \(function\)/);
+  assert.match(s.neurolane('review', '--base', 'HEAD'), /Nothing changed/);
+});
+
+test('a fact is stale only when the change touches what it says; a change elsewhere is drift', () => {
+  const s = sandbox(); seedReview(s);
+  s.neurolane('fact', 'be.runs', 'free users get 30 requests a minute @rate_limit');
+  s.neurolane('fact', 'be.runs', 'paid plans get 300 @rate_limit');
+  s.git('add', '-A'); s.git('commit', '-qm', 'facts');
+  const util = path.join(s.dir, 'app/util.py');
+  // Only the free limit changes: the "300" fact sits on changed code but still holds.
+  fs.writeFileSync(util, fs.readFileSync(util, 'utf8').replace('return 30\n', 'return 20\n'));
+  const list = s.neurolane('fact', 'be.runs', '--list');
+  assert.match(list, /free users get 30[^\n]*STALE: rate_limit changed \(no longer in the code: 30\)/);
+  assert.doesNotMatch(list, /paid plans get 300[^\n]*STALE/);
+  const check = s.neurolane('check');
+  assert.match(check, /fact "free users get 30 requests a minute @?rate_limit" may be out of date/);
+  assert.match(check, /1 fact\(s\) sit on code that changed elsewhere than what they say \(be\.runs\)/);
+  const r = s.neurolane('review');
+  assert.match(r, /NOTES ON TOUCHED CODE \(1 more fact\(s\) sit on changed code but the change is elsewhere: left out\)/);
+  assert.match(r, /be\.runs: "free users get 30 requests a minute @rate_limit"  -> rate_limit: no longer in the code: 30/);
+  // A comment-only or formatting edit is not a change at all.
+  s.git('checkout', '-q', '--', 'app/util.py');
+  fs.writeFileSync(util, fs.readFileSync(util, 'utf8').replace('    return 300', '    # the paid tier\n    return 300'));
+  assert.doesNotMatch(s.neurolane('fact', 'be.runs', '--list'), /STALE/);
 });

@@ -5,7 +5,7 @@ import { isLive, today } from './store.mjs';
 import { buildIndex, childrenHash } from './graph.mjs';
 import { uncoveredNewFiles } from './layout.mjs';
 import { reviewNeeded, formatReview } from './ecosystem.mjs';
-import { staleFacts, unverifiedFacts } from './ask.mjs';
+import { staleFacts, unverifiedFacts, badText } from './ask.mjs';
 import { loadCodeIndex } from './codeindex.mjs';
 
 const words = (s) => String(s || '').trim().split(/\s+/).filter(Boolean).length;
@@ -67,7 +67,10 @@ export function check(brain) {
   try { const r = formatReview(reviewNeeded(brain, mine)); if (r) warnings.push(r); } catch { /* the ecosystem is optional */ }
   // Facts tied to code (@symbol anchors) whose code changed or went away since they were stamped.
   try {
-    for (const f of staleFacts(brain, loadCodeIndex(brain))) warnings.push(`${f.id}: fact "${f.text}" may be out of date (${f.bad.map((b) => `${b.name} ${b.state}${b.at ? ` at ${b.at}` : ''}`).join(', ')}): check it, then fact ${f.id} --refresh or edit it`);
+    const facts = staleFacts(brain, loadCodeIndex(brain), undefined, { drift: true });
+    for (const f of facts.filter((x) => x.bad.length)) warnings.push(`${f.id}: fact "${f.text}" may be out of date (${f.bad.map(badText).join(', ')}): check it, then fact ${f.id} --refresh or edit it`);
+    const drift = facts.filter((x) => !x.bad.length);
+    if (drift.length) warnings.push(`${drift.length} fact(s) sit on code that changed elsewhere than what they say (${drift.slice(0, 3).map((f) => f.id).join(', ')}${drift.length > 3 ? ', ...' : ''}): likely still true; fact <id> --refresh after a look`);
     const old = unverifiedFacts(brain, loadCodeIndex(brain));
     if (old.length) warnings.push(`${old.length} fact(s) were stamped by an older neurolane (${[...new Set(old.map((f) => f.id))].slice(0, 5).join(', ')}${old.length > 5 ? ', ...' : ''}): their code can't be compared until you check each one and run fact <id> --refresh`);
   } catch { /* the code index is a help, never a blocker */ }
