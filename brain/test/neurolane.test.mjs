@@ -1754,9 +1754,22 @@ test('rules: a fact brings up the code it is about and stays checked until that 
   assert.match(page, /"" Mail everyone who asked for it/);
   assert.doesNotMatch(page, /close_page/);
   assert.match(s.neurolane('rules'), /# 1\. Nobody/, 'shown is not checked');
+  const list = s.neurolane('rules', '--for', 'app');
+  assert.match(list, /== app\/mail\.py\n1 tell_all: Nobody who switched/); assert.doesNotMatch(list, /send\(s\)/, 'no code');
+  assert.match(s.neurolane('rules', '--for', 'other'), /No rule is about this code/);
   assert.match(s.neurolane('rules', '--kept', '1'), /All rules are checked: 1 of 1/);
   assert.match(s.neurolane('rules', '--gaps'), /close_page/);
   assert.doesNotMatch(s.neurolane('rules', '--gaps'), /tell_all/);
   fs.writeFileSync(f, fs.readFileSync(f, 'utf8').replace('subs(page, wants_mail=True)', 'subs(page)'));
   assert.match(s.neurolane('rules'), /# 1\. Nobody/, 'its code changed, so the rule is open again');
+});
+
+test('rules: `Type.method` finds a method written outside its type, not its namesake', () => {
+  const s = sandbox(); seed(s);
+  fs.writeFileSync(path.join(s.dir, 'code.go'), 'package app\n\nfunc (c *Code) IsExpired() bool {\n\tif c.Until == 0 {\n\t\treturn true\n\t}\n\treturn c.Until < now()\n}\n\nfunc (k *Key) IsExpired() bool {\n\tif k.Until == 0 {\n\t\treturn false\n\t}\n\treturn k.Until < now()\n}\n');
+  s.git('add', '-A'); s.git('commit', '-qm', 'code');
+  s.neurolane('add', 'concept.codes', '--kind', 'concept', '--parent', 'vision', '--summary', 'Codes', '--on-fire', 'See facts.', '--terms', 'codes');
+  s.neurolane('fact', 'concept.codes', 'A code works for ten minutes @Code.IsExpired');
+  const page = s.neurolane('rules');
+  assert.match(page, /c \*Code/); assert.doesNotMatch(page, /k \*Key/);
 });

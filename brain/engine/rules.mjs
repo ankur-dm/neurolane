@@ -15,6 +15,15 @@ const file = (brain) => path.join(brain.dir, 'rules.json');
 const readVerdicts = (brain) => { try { return JSON.parse(fs.readFileSync(file(brain), 'utf8')); } catch { return {}; } };
 const save = (brain, v) => fs.writeFileSync(file(brain), `${JSON.stringify(Object.fromEntries(Object.entries(v).sort(([a], [b]) => (a < b ? -1 : 1))), null, 1)}\n`);
 
+// Is this the function an anchor means? `Type.method` also finds methods written outside their type
+// (Go, Rust, Kotlin...), whose own line names the type.
+function names(p, tail) {
+  if (p.name === tail) return true;
+  const last = p.name.split('.').pop(), [method, ...owner] = tail.split('.').reverse();
+  if (!owner.length) return last === tail;
+  return p.name === method && new RegExp(`\\b${owner[0].replace(/\$/g, '\\$')}\\b`).test(p.rows[0]?.[2] || '');
+}
+
 export function placedRules(brain) {
   const all = parts(brain).filter((p) => !p.head), text = all.map((p) => p.rows.map((r) => r[2]).join('\n')), byWord = new Map();
   text.forEach((t, i) => { for (const w of new Set(t.match(/[A-Za-z_$][\w$]*/g) || [])) (byWord.get(w) || byWord.set(w, []).get(w)).push(i); });
@@ -24,14 +33,15 @@ export function placedRules(brain) {
     for (const raw of n.facts || []) {
       const f = parseFact(raw), at = new Map();
       for (const a of f.anchors) {
-        const [head, tail] = a.name.includes('/') ? a.name.split(':') : [null, a.name];
-        all.forEach((p, i) => { if ((!head || p.file === head || p.file.endsWith(`/${head}`)) && (!tail || p.name === tail || !tail.includes('.') && p.name.split('.').pop() === tail)) at.set(i, 3); });
+        const [head, tail] = a.name.includes('/') ? a.name.split(':') : [null, a.name], hit = [];
+        all.forEach((p, i) => { if ((!head || p.file === head || p.file.endsWith(`/${head}`)) && (!tail || names(p, tail))) hit.push(i); });
+        if (tail && hit.length > COMMON) continue; // a name many functions share says nothing
+        for (const i of hit.slice(0, COMMON)) at.set(i, 3);
       }
-      if (at.size > COMMON) at.clear(); // a name many functions share says nothing
       for (const [, w] of f.text.matchAll(/`([^`]+)`/g)) for (const id of w.match(/[A-Za-z_$][\w$]*/g) || []) { const xs = byWord.get(id) || []; if (xs.length <= COMMON) for (const i of xs) at.set(i, (at.get(i) || 0) + 1); }
       if (!at.size) { out.push({ node: n.id, text: f.text, key: hash(f.text), ps: [], state: '' }); continue; }
       const ps = [...at].sort((a, b) => b[1] - a[1] || a[0] - b[0]).map(([i]) => all[i]);
-      out.push({ node: n.id, text: f.text.replace(/@/g, ''), key: hash(f.text), ps, state: hash(ps.map((p) => `${p.key}:${p.hash}`).sort().join('\n')) });
+      out.push({ node: n.id, text: f.text.replace(/@/g, ''), key: hash(f.text), ps, strong: Math.max(1, [...at.values()].filter((x) => x >= 3).length), state: hash(ps.map((p) => `${p.key}:${p.hash}`).sort().join('\n')) });
     }
   }
   return out;
@@ -60,6 +70,28 @@ export function gaps(brain, { page = 1, chars = PAGE } = {}) {
   for (const p of open) { const t = `== ${p.file}\n${show(brain, p, cache)}`; if (z + t.length > chars && z) { pages.push([]); z = 0; } pages.at(-1).push(t); z += t.length; }
   const count = `${open.length} of ${all.length} functions have something to get wrong and no rule`;
   return page > pages.length ? `No more pages: ${count}.` : `${pages[page - 1].join('\n')}\n-- page ${page} of ${pages.length}. ${count}. Next: rules --gaps ${page + 1}`;
+}
+
+// The rules about some files, without the code: where each one applies, in file order. For an agent
+// that reads those files anyway, this costs a line per rule instead of the code all over again.
+export function rulesFor(brain, where, { page = 1, chars = PAGE } = {}) {
+  const inside = (f) => where.some((w) => f === w || f.startsWith(`${w.replace(/\/$/, '')}/`)), by = new Map();
+  for (const r of placedRules(brain)) {
+    const own = r.ps.slice(0, r.strong), here = own.find((p) => inside(p.file)); if (!here) continue; // named by it, not merely sharing a word
+    const also = own.filter((p) => p !== here).slice(0, 5).map((p) => `${p.file === here.file ? '' : p.file}:${p.line} ${p.name}`);
+    (by.get(here.file) || by.set(here.file, []).get(here.file)).push([here.line, `${here.line} ${here.name}: ${r.text}${also.length ? `  [also ${also.join(', ')}]` : ''}`]);
+  }
+  const pages = [[]]; let z = 0, n = 0;
+  for (const [f, xs] of [...by].sort(([a], [b]) => (a < b ? -1 : 1))) {
+    let head = `== ${f}`;
+    for (const [, t] of xs.sort((a, b) => a[0] - b[0])) {
+      if (z + t.length + f.length > chars && z) { pages.push([]); z = 0; head = `== ${f}`; }
+      if (head) { pages.at(-1).push(head); z += head.length + 1; head = ''; }
+      pages.at(-1).push(t); z += t.length + 1; n++;
+    }
+  }
+  if (!n) return 'No rule is about this code.';
+  return page > pages.length ? `No more pages: ${n} rules.` : `${pages[page - 1].join('\n')}\n-- page ${page} of ${pages.length}, ${n} rules. Hold each against the code as you read it.`;
 }
 
 const nums = (s) => String(s).split(',').flatMap((x) => { const [a, b] = x.split('-').map(Number); return b ? Array.from({ length: b - a + 1 }, (_, i) => a + i) : [a]; }).filter((n) => n > 0);

@@ -11,7 +11,7 @@ import { ignite, formatIgnition } from './engine/ignite.mjs';
 import { review, formatCodeReview, reviewJson } from './engine/review.mjs';
 import { bootMap, formatBoot, writeBoot, BOOT_ID } from './engine/boot.mjs';
 import { bootAdd } from './engine/launch.mjs';
-import { rules, gaps } from './engine/rules.mjs';
+import { rules, rulesFor, gaps } from './engine/rules.mjs';
 import { sweep, pick, split, partFiles, unread, sweepStatus, forget, readShare } from './engine/sweep.mjs';
 import { pathLeads, leadLine, lookup, changeLeads, mixed, factMap, answer } from './engine/habits.mjs';
 import { attackMap, formatAttack, writeUsecases, USECASES_ID } from './engine/attack.mjs';
@@ -78,6 +78,8 @@ Explore (pull)
   rules [--kept 1,3-5] [--broken 2]     check the facts neurons hold: the next page of rules, each with
                                         all the code it is about. Verdicts are kept in brain/rules.json
                                         until that code changes; --status: how many are checked;
+                                        --for <files, folders or @list>: only the rules about them, no
+                                        code (--page n). Cheapest way to read code knowing its rules
                                         --gaps [page]: functions no rule is about, to write rules for
   habits <name> [--full]                the common-sense path: where a thing lives and its lookalikes
                                         (--full: who creates, sets, checks, computes from, removes it)
@@ -587,6 +589,11 @@ async function main() {
       return console.log(flags.status ? sweepStatus(brain, dirs.length ? dirs : clean(pos)) : sweep(brain, dirs, { chars: num(flags.chars, undefined), peek: !!flags.peek }).text);
     }
     case 'rules':
+      if (flags.for) {
+        const where = [flags.for, ...pos].filter((x) => x !== true).flatMap((x) => (String(x).startsWith('@') ? fs.readFileSync(String(x).slice(1), 'utf8').split('\n') : [x])).map((x) => String(x).trim().replace(/^\.\//, '')).filter(Boolean);
+        if (!where.length) throw new UserError('Usage: rules --for <file or folder or @list of files> ... [--page n]');
+        return console.log(rulesFor(brain, where, { page: num(flags.page, 1), chars: num(flags.chars, undefined) }));
+      }
       if (flags.gaps) return console.log(gaps(brain, { page: num(flags.gaps === true ? 1 : flags.gaps, 1), chars: num(flags.chars, undefined) }));
       return console.log(rules(brain, { kept: flags.kept, broken: flags.broken, chars: num(flags.chars, undefined), status: !!flags.status }));
     case 'habits': {
