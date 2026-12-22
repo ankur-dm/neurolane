@@ -1761,6 +1761,25 @@ test('habits --ok: an answered question stays closed until its function changes'
   assert.match(s.neurolane('habits', '--scan', 'app'), /listed twice/);
 });
 
+test('rules --titles: the agent chooses from every rule, reads several at once, and is told so once', () => {
+  const s = sandbox();
+  s.neurolane('init', '--vision', 'v');
+  s.neurolane('add', 'concept.r001-swap', '--kind', 'concept', '--title', 'Serials in capitals', '--parent', 'vision', '--summary', 'Applies when serials are stored.', '--on-fire', 'Store serials upper-case.');
+  s.neurolane('add', 'concept.no-robots', '--kind', 'concept', '--title', 'No robots', '--parent', 'vision', '--summary', 'Applies when mails are sent.', '--on-fire', 'Robots get no mail.');
+  const list = s.neurolane('rules', '--titles');
+  assert.match(list, /^r001 Serials in capitals$/m);
+  assert.match(list, /^no-robots$/m); // the title says nothing the name doesn't
+  const read = s.neurolane('read', 'r001', 'concept.no-robots', 'nope');
+  assert.match(read, /concept\.r001-swap: Store serials upper-case\.[\s\S]*concept\.no-robots: Robots get no mail\.[\s\S]*nope: no such note/);
+  assert.match(s.neurolane('rules', '--titles', '--chars', '30'), /page 1 of \d+.*Next: rules --titles --page 2/);
+  const ask = { session_id: 'a', prompt: 'add a swap function for broken panels' };
+  assert.doesNotMatch(s.hook('prompt', ask).stdout, /rules --titles/); // few rules: the notes can show them
+  for (let i = 0; i < 41; i++) fs.writeFileSync(path.join(s.dir, `brain/nodes/concept.x${i}-rule.md`), `---\nid: concept.x${i}-rule\nkind: concept\ntitle: Rule ${i}\nparent: vision\nlifecycle: active\nsummary: Applies when ${i}.\n---\n`);
+  assert.match(s.hook('prompt', ask).stdout, /The team has \d+ rules[\s\S]*rules --titles/);
+  assert.doesNotMatch(s.hook('prompt', ask).stdout, /The team has/);
+  assert.doesNotMatch(s.hook('prompt', { session_id: 'b', prompt: 'where is the mail server set?' }).stdout, /The team has/);
+});
+
 test('rules: a fact brings up the code it is about and stays checked until that code changes', () => {
   const s = sandbox(); seed(s);
   fs.mkdirSync(path.join(s.dir, 'app'), { recursive: true });

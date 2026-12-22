@@ -11,7 +11,7 @@ import { ignite, formatIgnition } from './engine/ignite.mjs';
 import { review, formatCodeReview, reviewJson } from './engine/review.mjs';
 import { bootMap, formatBoot, writeBoot, BOOT_ID } from './engine/boot.mjs';
 import { bootAdd } from './engine/launch.mjs';
-import { rules, rulesFor, gaps } from './engine/rules.mjs';
+import { rules, rulesFor, gaps, ruleTitles, readMany } from './engine/rules.mjs';
 import { sweep, pick, split, partFiles, unread, sweepStatus, forget, readShare } from './engine/sweep.mjs';
 import { pathLeads, leadLine, lookup, changeLeads, mixed, factMap, answer } from './engine/habits.mjs';
 import { attackMap, formatAttack, writeUsecases, USECASES_ID } from './engine/attack.mjs';
@@ -34,6 +34,8 @@ Explore (pull)
   overview [--all]                      vision and top branches, summaries only
   expand <id> [--depth N] [--all]       branches and facets of a neuron
   read <id> [--tier summary|digest|full]
+  read <id> <id> ...                    several notes at once, one line each; short names from
+                                        rules --titles work too
   path <id>                             breadcrumb from the vision down
   links <id> [--type T]                 synapses with their notes
   ask "<question>" [--json] [--limit 3] one call for a question: the owning neuron, the code lines
@@ -80,6 +82,8 @@ Explore (pull)
                                         until that code changes; --status: how many are checked;
                                         --for <files, folders or @list>: only the rules about them, no
                                         code (--page n). Cheapest way to read code knowing its rules
+                                        --titles [--page n]: every team rule by its title, to choose
+                                        the ones that bind a job and read them in one call
                                         --gaps [page]: functions no rule is about, to write rules for
   habits <name> [--full]                the common-sense path: where a thing lives and its lookalikes
                                         (--full: who creates, sets, checks, computes from, removes it)
@@ -545,6 +549,7 @@ async function main() {
     case 'overview': return console.log(overview(brain, idx(), { all }));
     case 'expand': return console.log(expand(brain, idx(), pos[0], { depth: num(flags.depth, 1), all }));
     case 'read': {
+      if (pos.length > 1 || pos[0] && !brain.get(pos[0])) return console.log(readMany(brain, pos));
       const text = readNode(brain, pos[0], flags.tier || 'summary');
       const own = filesOwnedBy(idx(), loadCodeIndex(brain, { quick: true }), pos[0]);
       return console.log([text, own?.size ? readShare(brain, [...own]) : ''].filter(Boolean).join('\n'));
@@ -597,6 +602,7 @@ async function main() {
         if (!where.length) throw new UserError('Usage: rules --for <file or folder or @list of files> ... [--page n]');
         return console.log(rulesFor(brain, where, { page: num(flags.page, 1), chars: num(flags.chars, undefined) }));
       }
+      if (flags.titles) return console.log(ruleTitles(brain, { page: num(flags.page, 1), chars: num(flags.chars, undefined) }));
       if (flags.gaps) return console.log(gaps(brain, { page: num(flags.gaps === true ? 1 : flags.gaps, 1), chars: num(flags.chars, undefined) }));
       return console.log(rules(brain, { kept: flags.kept, broken: flags.broken, chars: num(flags.chars, undefined), status: !!flags.status }));
     case 'habits': {

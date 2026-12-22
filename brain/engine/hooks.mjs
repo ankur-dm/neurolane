@@ -17,6 +17,7 @@ import { loadCodeIndex, ownersOf, symbolsNamed, stripStrings } from './codeindex
 function peerNotice(brain, opts) {
   try { return formatPeers(unseen(brain, relatedPeers(brain, opts))); } catch { return ''; }
 }
+import { titlesPointer } from './rules.mjs';
 import { ecoNudge, ecoPointer, hasEco } from './ecosystem.mjs';
 import { changesPointer } from './registry.mjs';
 
@@ -208,6 +209,8 @@ export async function onPrompt(brain) {
     parts.push(`[brain] No change lane is open on branch ${brain.branch()}. If this request changes code: validate it against the neurons above, then run \`node brain/neurolane.mjs lane open --ask "<the ask>"\`, add provisional neurons/links for what changes, and mark replaced neurons with \`lane remove <id>\`. Code edits are blocked until the lane exists.`);
   }
   if (plan) parts.push(`[brain] ${plan} describes the work, and these notes know only your request. Before each step of it, run \`${CLI} ignite --text "<what that step asks>"\`: it brings the rules and code for that step.`);
+  const titles = safe(() => { const st = brain.loadState(); if (st.titles) return ''; const t = titlesPointer(brain, CLI); if (t) { st.titles = Date.now(); brain.saveState(st); } return t; });
+  if (titles) parts.push(titles);
   // Nothing matched: say once what to do instead of a blind code search.
   if (!fired && !plan && tokens(prompt).length >= 3) parts.unshift(`[brain] No neuron matched this request. Before searching the code, run \`${CLI} search <words>\` or \`${CLI} overview\`; if the brain lacks what you then find, add it.`);
   emit('UserPromptSubmit', parts.join('\n\n'));
@@ -283,6 +286,7 @@ export function sessionNote(brain, source = '') {
   return [
     lane ? `[brain] Open change lane on ${brain.branch()}: ${lane.name} (${lane.ask || 'no ask'}). Changed so far: ${(lane.files || []).slice(0, 12).join(', ') || 'nothing'}${(lane.files || []).length > 12 ? ` and ${lane.files.length - 12} more` : ''}.` : '',
     fired ? `[brain] Notes for the request you are working on:\n${fired}` : '',
+    lane ? safe(() => titlesPointer(brain, CLI)) : '',
     rules.length ? `[brain] Rules on the files you changed:\n${rules.map((n) => `- ${n.id}: ${n.on_fire || n.summary || n.title}`).join('\n')}` : '',
   ].filter(Boolean).join('\n');
 }

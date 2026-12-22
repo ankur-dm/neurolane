@@ -5,11 +5,11 @@ title: "Rules: check what neurons promise"
 parent: impl-be.cli
 lifecycle: provisional
 lane: claude-project-thread-09i077
-version: 5
+version: 6
 created: 2026-12-22
 updated: 2026-12-22
-summary: "Holds the facts neurons keep against the code they are about: lists the rules for chosen files, or shows a rule with all its places for a verdict that reopens when that code changes."
-on_fire: "brain/engine/rules.mjs. placedRules finds a fact's code by @anchors (Type.method also in Go/Rust) and rare `names`. rules --for <files>: the rules about them, no code; prefer it. Plain rules shows code per rule, verdicts in brain/rules.json: too much reading on big code. gaps(): code no rule is about. Not a gain for whole-codebase bug hunts: Gitea, 19 sessions each, confirmed bugs 83 with rules (12 of the sessions wrote them), 136 for plain agents on smaller parts."
+summary: "Holds the team's rules: lists every rule by title for the agent to choose from, lists those about chosen files, or shows a rule with all its places for a verdict that reopens when that code changes."
+on_fire: "brain/engine/rules.mjs. ruleTitles/readMany: rules --titles, then read <name> ...; the prompt hook points there once per session above 40 rules (titlesPointer, ignition.rule_titles_over), because word matching showed 26 of 46 needed rules among 1,000 and agents choosing by title 44-45. placedRules finds a fact's code by @anchors and rare names. rules --for <files>: rules about them, no code. Plain rules shows code per rule, verdicts in brain/rules.json. gaps(): code no rule is about. No gain for whole-codebase bug hunts."
 receptors:
   terms: [rules, business rules, invariants, verdict, gaps]
   symbols: [placedRules, rules, gaps]
@@ -22,6 +22,7 @@ changelog:
   - "2026-12-22 v3: no claim over plain reading"
   - "2026-12-22 v4: extra findings checked"
   - "2026-12-22 v5: equal-effort result"
+  - "2026-12-22 v6: agent chooses rules by title"
 ---
 
 ## Digest

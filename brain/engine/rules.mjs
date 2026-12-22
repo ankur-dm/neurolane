@@ -94,6 +94,51 @@ export function rulesFor(brain, where, { page = 1, chars = PAGE } = {}) {
   return page > pages.length ? `No more pages: ${n} rules.` : `${pages[page - 1].join('\n')}\n-- page ${page} of ${pages.length}, ${n} rules. Hold each against the code as you read it.`;
 }
 
+// Every live rule by its title, for the agent to choose from. Matching the words of a request finds
+// a rule only when both use the same ones; a rule often binds for a reason the request never says
+// (swapping a panel sets a serial number). On 1,000 rules the word match showed 26 of the 46 needed,
+// agents choosing from the titles 44 to 45. The handle is the start of the id when that is a number
+// of its own, else the id without its kind.
+const liveRules = (brain) => [...brain.loadNodes().values()].filter((n) => n.kind === 'concept' && isLive(n)).sort((a, b) => (a.id < b.id ? -1 : 1));
+function handles(brain) {
+  const tail = (id) => id.replace(/^[^.]*\./, ''), all = liveRules(brain), count = new Map();
+  for (const n of all) { const h = tail(n.id).split('-')[0]; count.set(h, (count.get(h) || 0) + 1); }
+  return new Map(all.map((n) => { const t = tail(n.id), h = t.split('-')[0]; return [/\d/.test(h) && count.get(h) === 1 ? h : t, n]; }));
+}
+const plain = (s) => String(s).toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+const titleLine = ([h, n]) => (!n.title || plain(n.title) === plain(h) ? h : `${h} ${n.title}`);
+
+export function ruleTitles(brain, { page = 1, chars = PAGE } = {}) {
+  const pages = [[]]; let z = 0;
+  const lines = [...handles(brain)].map(titleLine);
+  for (const t of lines) { if (z + t.length > chars && z) { pages.push([]); z = 0; } pages.at(-1).push(t); z += t.length + 1; }
+  if (!lines.length) return 'No rules yet.';
+  if (page > pages.length) return `No more pages: ${lines.length} rules.`;
+  return `${pages[page - 1].join('\n')}\n-- page ${page} of ${pages.length}, ${lines.length} rules.${page < pages.length ? ` Next: rules --titles --page ${page + 1}` : ''} Choose by meaning, not by shared words: what will the change create, store, look up, count, send or show, and who may do it? Then read all you chose in one call: read <name> <name> ...`;
+}
+
+// Several notes in one call, each as short as it can be. Names from `rules --titles` work as ids.
+export function readMany(brain, ids) {
+  const by = handles(brain), st = brain.loadState(), out = [];
+  for (const id of new Set(ids)) {
+    const n = brain.get(id) || by.get(id);
+    if (!n) { out.push(`- ${id}: no such note`); continue; }
+    out.push(`- ${n.id}${n.kind === 'concept' ? '' : ` (${n.kind})`}: ${n.on_fire || n.summary || n.title}`);
+    (st.shown ||= {})[n.id] = Date.now();
+    st.nodes[n.id] = { ...(st.nodes[n.id] || { charge: 0 }), injected: st.turn, peak: 1 };
+  }
+  if (ids.length && out.every((l) => l.endsWith(': no such note'))) brain.require(ids[0]);
+  brain.saveState(st);
+  return out.join('\n');
+}
+
+// For the first change request of a session: that there are more rules than the notes can show.
+export function titlesPointer(brain, cli) {
+  const n = liveRules(brain).length;
+  if (n <= (brain.schema.ignition?.rule_titles_over ?? 40)) return '';
+  return `[brain] The team has ${n} rules. Notes are picked by matching words, so they miss rules that bind for a reason the request doesn't name. Before you write code, run \`${cli} rules --titles\` once, choose the ones that may bind any step of this job, and read them in one call: \`${cli} read <name> <name> ...\`.`;
+}
+
 const nums = (s) => String(s).split(',').flatMap((x) => { const [a, b] = x.split('-').map(Number); return b ? Array.from({ length: b - a + 1 }, (_, i) => a + i) : [a]; }).filter((n) => n > 0);
 
 export function rules(brain, { kept, broken, chars = PAGE, status = false } = {}) {
