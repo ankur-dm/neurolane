@@ -4,6 +4,14 @@ All notable changes to neurolane are recorded here. The format follows [Keep a C
 
 ## [Unreleased]
 
+### Added
+
+- `/brain-foresee`: before a cheaper model builds a change, the strongest model takes one look (a single tool call) and lists the places the change can break without anyone mentioning them; the builder works from that list, which is deleted afterwards. In a blind-read test on two open-source projects (12 requests, 166 hidden consequences) it raised Haiku from 83% to 95% handled, for about two thirds more tokens in total (203k to 337k per change, 75k of them the strong model's look). Opus building alone reached 99.7%, so skip it there.
+
+### Fixed
+
+- Code index: a Python function whose parameter list is wrapped over several lines ended at the closing `):`, so `ask` and `fact` saw only its signature. It now ends where its body does.
+
 ## [0.7.0] - 2026-12-20
 
 ### Added
