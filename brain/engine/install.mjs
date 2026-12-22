@@ -22,7 +22,7 @@ export const TARGETS = {
 export const DEFAULT_TARGETS = ['claude', 'codex', 'agents'];
 
 // The hooks per dialect: [event, tool matcher or null, neurolane hook]. One table, so every
-// agent gets the same set: session primer, prompt ignition, subagent primer, search notes,
+// agent gets the same set: session start (open lane, and the notes back after a compaction), prompt ignition, subagent notes, search pointers,
 // edit gate and notes, shell-edit notes and the finish check.
 const EDIT = { claude: 'Edit|Write|MultiEdit|NotebookEdit', codex: 'apply_patch|Edit|Write', gemini: 'write_file|replace' };
 export const HOOKS = {

@@ -76,7 +76,7 @@ test('pre-edit hook blocks code edits until a lane is open', () => {
   const prompt = s.hook('prompt', { prompt: 'make signup validation stricter' });
   const ctx = JSON.parse(prompt.stdout).hookSpecificOutput.additionalContext;
   assert.match(ctx, /be\.signup-validator/);
-  assert.match(ctx, /No change lane is open/);
+  assert.doesNotMatch(ctx, /change lane/, 'a lane that opens by itself is not worth a line');
   s.git('checkout', '-q', '-b', 'feat/strict-pw');
   s.neurolane('lane', 'open', '--ask', 'Passwords need 12 characters');
   assert.equal(s.hook('pre-edit', { tool_input: { file_path: 'src/server/validators/signup.ts' } }).status, 0);
@@ -153,7 +153,7 @@ test('install wires every agent platform and is idempotent', () => {
   const agents = fs.readFileSync(path.join(s.dir, 'AGENTS.md'), 'utf8');
   assert.match(agents, /^# Our own rules\n/, 'keeps what was there');
   assert.equal(agents.match(/neurolane:begin/g).length, 1, 'one managed block after two installs');
-  for (const f of ['CLAUDE.md', 'GEMINI.md']) assert.match(fs.readFileSync(path.join(s.dir, f), 'utf8'), /change lane \(mandatory\)/);
+  for (const f of ['CLAUDE.md', 'GEMINI.md']) assert.match(fs.readFileSync(path.join(s.dir, f), 'utf8'), /belongs to a change lane/);
   for (const d of ['.agents/skills', '.gemini/skills', '.github/skills']) {
     const skill = fs.readFileSync(path.join(s.dir, d, 'brain-change/SKILL.md'), 'utf8');
     assert.match(skill, /^---\nname: brain-change\ndescription: ".+"\n/);
@@ -177,14 +177,11 @@ test('install wires every agent platform and is idempotent', () => {
 const hookAs = (s, agent, name, input) => spawnSync('node', ['brain/neurolane.mjs', 'hook', name, '--agent', agent], { cwd: s.dir, input: JSON.stringify(input), encoding: 'utf8' });
 const ctx = (r) => (r.stdout ? JSON.parse(r.stdout).hookSpecificOutput.additionalContext : '');
 
-test('a session starts with the brain map, and a subagent gets the request\'s neurons', () => {
+test('a session starts without a map, and a subagent gets the request\'s neurons', () => {
   const s = sandbox();
   assert.equal(s.hook('session', { session_id: 'a' }).stdout, '', 'no brain, no primer');
   seed(s);
-  const start = ctx(s.hook('session', { session_id: 'a', source: 'startup' }));
-  assert.match(start, /neurolane brain: \d+ neurons/);
-  assert.match(start, /every task/);
-  assert.match(start, /domain\.accounts/);
+  assert.equal(s.hook('session', { session_id: 'a', source: 'startup' }).stdout, '', 'nothing to say before a request');
   s.hook('prompt', { session_id: 'a', prompt: 'make signup validation stricter' });
   const sub = ctx(s.hook('subagent', { session_id: 'a', agent_type: 'Explore' }));
   assert.match(sub, /be\.signup-validator/);
@@ -201,10 +198,26 @@ test('a code search the brain covers gets its notes; other commands stay silent'
   const grep = ctx(s.hook('pre-search', { session_id: 'b', tool_name: 'Grep', tool_input: { pattern: 'validateSignup' } }));
   assert.match(grep, /already covers "validateSignup/);
   assert.match(grep, /be\.signup-validator/);
+  assert.doesNotMatch(grep, /now:/, 'a search gets a pointer, not the whole note');
   assert.equal(s.hook('pre-search', { session_id: 'b', tool_name: 'Grep', tool_input: { pattern: 'validateSignup' } }).stdout, '', 'not twice in a row');
   assert.equal(s.hook('pre-search', { session_id: 'b', tool_name: 'Grep', tool_input: { pattern: 'zebra' } }).stdout, '', 'nothing covers it');
   assert.match(ctx(hookAs(s, 'codex', 'pre-search', { session_id: 'c', tool_name: 'Bash', tool_input: { command: 'grep -rn signup src' } })), /story\.signup|be\.signup-validator/);
   assert.equal(hookAs(s, 'codex', 'pre-search', { session_id: 'c', tool_name: 'Bash', tool_input: { command: 'ls -la' } }).stdout, '');
+});
+
+test('after a compaction the notes and rules for the work in progress come back', () => {
+  const s = sandbox(); seed(s);
+  s.neurolane('add', 'concept.no-names', '--kind', 'concept', '--parent', 'vision', '--summary', 'No names in logs.', '--on-fire', 'Log the user id only.', '--paths', 'src/server/validators/**');
+  s.hook('prompt', { session_id: 'k', prompt: 'make signup validation stricter' });
+  const f = path.join(s.dir, 'src/server/validators/signup.ts');
+  s.hook('pre-edit', { session_id: 'k', tool_name: 'Edit', tool_input: { file_path: f } });
+  fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, 'x');
+  s.hook('post-edit', { session_id: 'k', tool_name: 'Edit', tool_input: { file_path: f, new_string: 'x' } });
+  const back = ctx(s.hook('session', { session_id: 'k', source: 'compact' }));
+  assert.match(back, /Open change lane .*make signup validation stricter.*Changed so far: src\/server\/validators\/signup\.ts/s);
+  assert.match(back, /be\.signup-validator/);
+  assert.match(back, /Log the user id only/);
+  assert.match(ctx(s.hook('session', { session_id: 'k', source: 'resume' })), /^\[brain\] Open change lane [^\n]*$/);
 });
 
 test('Codex patches go through the gate and the lane; Gemini gets its own event names', () => {

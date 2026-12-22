@@ -5,8 +5,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { globMatch, isLive } from './store.mjs';
-import { ignite, matchSeeds, formatIgnition, askIntents } from './ignite.mjs';
-import { loadIndex, codeOf, tokens } from './graph.mjs';
+import { ignite, matchSeeds, formatIgnition, fmtShort, askIntents } from './ignite.mjs';
+import { loadIndex, tokens } from './graph.mjs';
 import { currentLane, openLane } from './lanes.mjs';
 import { newFileAdvice, covers, submodulePaths } from './layout.mjs';
 import { relatedPeers, formatPeers, unseen } from './peers.mjs';
@@ -191,17 +191,16 @@ export async function onPrompt(brain) {
     emit('UserPromptSubmit', parts.join('\n\n'));
     return;
   }
-  if (fired && res.fired.some((f) => f.n.receptors?.paths?.length)) parts.push('[brain] Open the code: files above directly; a small change needs no brain commands.');
   const peers = peerNotice(brain, { lane: currentLane(brain), text: prompt });
   if (peers) parts.push(peers);
   const eco = safe(() => ecoPointer(brain, prompt));
   if (eco) parts.push(eco);
   const upstream = safe(() => (hasEco(brain) ? changesPointer(brain) : ''));
   if (upstream) parts.push(upstream);
-  if (brain.schema.lanes.required_for_code_edits && !currentLane(brain)) {
-    parts.push(brain.schema.lanes.auto_open === false
-      ? `[brain] No change lane is open on branch ${brain.branch()}. If this request changes code: validate it against the neurons above, then run \`node brain/neurolane.mjs lane open --ask "<the ask>"\`, add provisional neurons/links for what changes, and mark replaced neurons with \`lane remove <id>\`. Code edits are blocked until the lane exists.`
-      : `[brain] No change lane is open on branch ${brain.branch()}: one opens by itself from this request on your first edit. Small change (a fix, or code a neuron above already covers): just make it, and \`update\` a neuron only if what it says is no longer true. New capability, or one that replaces or conflicts with a neuron: add, link or \`lane remove\` neurons as the protocol says.`);
+  // A lane that opens by itself needs no word here: the protocol says so once. Only a repo that
+  // blocks edits until one is opened by hand has something the agent must do now.
+  if (brain.schema.lanes.required_for_code_edits && brain.schema.lanes.auto_open === false && !currentLane(brain)) {
+    parts.push(`[brain] No change lane is open on branch ${brain.branch()}. If this request changes code: validate it against the neurons above, then run \`node brain/neurolane.mjs lane open --ask "<the ask>"\`, add provisional neurons/links for what changes, and mark replaced neurons with \`lane remove <id>\`. Code edits are blocked until the lane exists.`);
   }
   // Nothing matched: say once what to do instead of a blind code search.
   if (!fired && tokens(prompt).length >= 3) parts.unshift(`[brain] No neuron matched this request. Before searching the code, run \`${CLI} search <words>\` or \`${CLI} overview\`; if the brain lacks what you then find, add it.`);
@@ -259,39 +258,37 @@ export function reviewPointer(brain) {
   ].filter(Boolean).join('\n');
 }
 
-// The short map every session (and subagent) starts from: what the brain is, how to ask it,
-// and its top two levels, so the agent knows there is an answer here before it searches.
-export function primer(brain, { lines = 14 } = {}) {
-  const idx = loadIndex(brain);
-  const live = Object.values(idx.nodes).filter(isLive);
-  if (!live.length) return '';
-  const short = (n) => { const s = String(n.summary || n.title || '').split(/(?<=[.;])\s/)[0]; return s.length > 110 ? `${s.slice(0, 107)}...` : s; };
-  const map = [];
-  for (const r of live.filter((n) => !n.parent)) {
-    map.push(`- ${r.id}: ${short(r)}`);
-    for (const cid of idx.children[r.id] || []) {
-      const c = idx.nodes[cid];
-      const code = c ? codeOf(c, 2).filter((x) => !/^\+\d+ more$/.test(x)) : [];
-      if (c && isLive(c) && map.length < lines) map.push(`  - ${c.id} (${c.kind}): ${short(c)}${code.length ? ` [${code.join(', ')}]` : ''}`);
-    }
-  }
+// What a session is told before its first request: only what no other note will say. The protocol is
+// already in its instructions and each request brings its own notes, so a map of the whole brain here
+// is context spent before anyone knows what it is for (measured: it raised tokens, not accuracy).
+export function sessionNote(brain, source = '') {
   const lane = currentLane(brain);
+  if (source !== 'compact') return lane ? `[brain] Open change lane on ${brain.branch()}: ${lane.name} (${lane.ask || 'no ask'}).` : '';
+  // A compaction dropped the notes this work was relying on. Forget that they were shown, and bring
+  // back the ones for the request in progress and the rules on the files changed so far.
+  const st = brain.loadState();
+  st.shown = {}; st.nodes = {}; delete st.search_notes; brain.saveState(st);
+  const a = lastAsk(brain);
+  const text = [a?.ask, ...(lane?.asks || []).slice(-1)].filter(Boolean).join('\n');
+  const res = text ? safe(() => ignite(brain, { text })) : null;
+  const fired = res ? formatIgnition(res, { header: false }) : '';
+  const had = new Set((res?.fired || []).map((f) => f.id));
+  const rules = lane ? (safe(() => finishRules(brain, lane, a?.ask)) || []).filter((n) => !had.has(n.id)) : [];
   return [
-    `[brain] This repo has a neurolane brain: ${live.length} neurons that map the product to its code and rules. It is the first place to look, for every task: questions, reviews, plans, fixes and features. Read the fired-neuron notes and open their \`code:\` files before you grep or explore.`,
-    `Ask it directly: \`${CLI} ignite --text "<the ask>"\` (what applies), \`search <words>\`, \`expand <id>\`, \`pack <id> --budget 4000\`. Subagents you start should do the same.`,
-    `Map (top levels):\n${map.join('\n')}${live.length > map.length ? `\n  ... ${live.length - map.length} more: ${CLI} expand <id>` : ''}`,
-    lane ? `Open change lane on ${brain.branch()}: ${lane.name} (${lane.ask || 'no ask'}).` : '',
+    lane ? `[brain] Open change lane on ${brain.branch()}: ${lane.name} (${lane.ask || 'no ask'}). Changed so far: ${(lane.files || []).slice(0, 12).join(', ') || 'nothing'}${(lane.files || []).length > 12 ? ` and ${lane.files.length - 12} more` : ''}.` : '',
+    fired ? `[brain] Notes for the request you are working on:\n${fired}` : '',
+    rules.length ? `[brain] Rules on the files you changed:\n${rules.map((n) => `- ${n.id}: ${n.on_fire || n.summary || n.title}`).join('\n')}` : '',
   ].filter(Boolean).join('\n');
 }
 
-// SessionStart (startup, resume, clear, compact): hand over the primer. After a compaction it is
-// what brings the brain back into a context that lost it.
+// SessionStart (startup, resume, clear, compact).
 export async function onSession(brain) {
   const input = await readStdin();
   brain.session = input.session_id;
   beat(brain, 'SessionStart');
   if (!brain.exists()) return;
-  emit('SessionStart', safe(() => primer(brain)));
+  const note = safe(() => sessionNote(brain, input.source));
+  if (note) emit('SessionStart', note);
 }
 
 // The words a code search looks for: a Grep/Glob pattern, or a grep/rg/find command line.
@@ -314,7 +311,7 @@ export function searchWords(input) {
   return [...new Set([...ids, ...words])].slice(0, 12).join(' ');
 }
 
-const SEARCH_NOTES_PER_ASK = 4;
+const SEARCH_NOTES_PER_ASK = 10, SEARCH_NOTES_AT_ONCE = 2;
 const id0 = (words) => words.split(' ')[0];
 // Every line of the repo that names a function, sorted by what it is: calls `name(`, uses without
 // parentheses (passed as a callback, a method reference, a call in a language that needs none), and
@@ -334,8 +331,8 @@ export function mentionsOf(brain, id, defs, code = loadCodeIndex(brain, { quick:
   const show = (xs, max) => xs.slice(0, max).join(', ') + (xs.length > max ? ` and ${xs.length - max} more` : '');
   const where = `defined ${defs.slice(0, 3).map((d) => `${d.file}:${d.line}`).join(', ')}${defs.length > 3 ? ` and ${defs.length - 3} more` : ''}`;
   return [where,
-    calls.length ? `called at ${show(calls, 15)}` : `no \`${id}(\` call found by text`,
-    uses.length ? `named without a call at ${show(uses, 8)}` : '',
+    calls.length ? `called at ${show(calls, 8)}` : `no \`${id}(\` call found by text`,
+    uses.length ? `named without a call at ${show(uses, 4)}` : '',
     said.length ? `${said.length} mention(s) in comments, strings or docs` : '',
     new Set(defs.map((d) => d.file)).size > 1 ? `${defs.length} definitions share the name, so a call may reach any of them` : '',
     !calls.length ? 'reflection, dynamic calls and generated code are not seen' : ''].filter(Boolean).join('; ');
@@ -353,17 +350,19 @@ export async function onPreSearch(brain) {
   if (!words) return;
   // Notes already shown since this request began are in the agent's context: never repeat them.
   const st0 = brain.loadState(), shown = st0.shown || {}, since = lastAsk(brain)?.at || 0;
-  // A few notes per request is help; one on every search is a tax. And a read-only ask gets only
+  // A note here is one line that points, at most two a search and each once per request: a search is
+  // often where a long job moves to a new part, so it must be cheap enough to stay on. Rules come in
+  // full when their code is edited, so a line here does not count as having shown one. A read-only ask gets only
   // exact lines, never notes: `review` or `ask` already gave the map.
   const used = st0.search_notes && st0.search_notes.since === since ? st0.search_notes.n : 0;
   // The cap is on notes. Where the searched function is defined and called is an answer, and is
   // given to every search: stopping it would leave later searches looking like empty ones.
   const capped = used >= SEARCH_NOTES_PER_ASK;
   const readOnly = readOnlyAsk(st0.ask || '');
-  const res = capped ? null : safe(() => ignite(brain, { text: words, brief: true }));
+  const res = capped ? null : safe(() => ignite(brain, { text: words, brief: true, remember: false }));
   // Only neurons the searched words match themselves: a neighbour reached by spreading is
   // context for a request, not an answer to this search.
-  const hits = readOnly ? [] : (res?.fired || []).filter((f) => f.seed && !(shown[f.id] >= since));
+  const hits = readOnly ? [] : (res?.fired || []).filter((f) => f.seed).slice(0, SEARCH_NOTES_AT_ONCE).filter((f) => !(shown[f.id] >= since) && !(shown[`line:${f.id}`] >= since));
   // Where the searched names are defined, and the lines of the matching notes' code that fit the
   // words best: often the line the search was looking for.
   const at = capped ? '' : safe(() => {
@@ -384,14 +383,14 @@ export async function onPreSearch(brain) {
   });
   const key = `at:${words}`;
   if (!hits.length && (!at && !callers || shown[key] >= since)) return;
-  { const st = brain.loadState(); if (at || callers) st.shown = { ...(st.shown || {}), [key]: Date.now() }; if (hits.length || at) st.search_notes = { since, n: used + 1 }; brain.saveState(st); }
-  const notes = hits.length ? `These notes may answer it without a search; their \`code:\` files are where it lives:\n${hits.map((f) => f.text).join('\n')}` : '';
+  { const st = brain.loadState(); st.shown = { ...(st.shown || {}), ...(at || callers ? { [key]: Date.now() } : {}), ...Object.fromEntries(hits.map((f) => [`line:${f.id}`, Date.now()])) }; if (hits.length || at) st.search_notes = { since, n: used + 1 }; brain.saveState(st); }
+  const notes = hits.length ? `The files in brackets are where it lives (\`read <id>\` for the note):\n${hits.map(fmtShort).join('\n')}` : '';
   const lines = [at ? `Exact lines: ${at}` : '', callers ? `${id0(words)}: ${callers}` : ''].filter(Boolean).join('\n');
   emit('PreToolUse', `[brain] ${hits.length || at ? `The brain already covers "${words}". ` : ''}${notes}${lines ? `${notes ? '\n' : ''}${lines}` : ''}`);
 }
 
-// SubagentStart: a subagent never sees the prompt hook's notes. Give it the primer and the
-// neurons the request fired, so its exploration starts from the brain too.
+// SubagentStart: a subagent never sees the prompt hook's notes. Give it the neurons the request
+// fired, so its exploration starts from the brain too.
 export async function onSubagent(brain) {
   const input = await readStdin();
   brain.session = input.session_id;
@@ -400,7 +399,7 @@ export async function onSubagent(brain) {
   const a = lastAsk(brain);
   const res = a ? safe(() => ignite(brain, { text: a.ask, remember: false })) : null;
   const fired = res ? formatIgnition(res, { header: false }) : '';
-  emit('SubagentStart', [safe(() => primer(brain, { lines: 8 })), fired ? `Neurons the request you are helping with fired:\n${fired}` : ''].filter(Boolean).join('\n\n'));
+  emit('SubagentStart', fired ? `[brain] Notes for the request you are helping with; open their \`code:\` files before you search:\n${fired}` : `[brain] \`${CLI} ignite --text "<your task>"\` says which code and rules it concerns: run it before you search.`);
 }
 
 // The change-lane gate, shared by the pre-edit hook and the `gate <path>` command

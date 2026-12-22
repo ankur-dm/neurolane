@@ -4,11 +4,11 @@ kind: impl-be
 title: neurolane CLI and engine
 parent: vision
 lifecycle: active
-version: 13
+version: 14
 created: 2026-12-05
-updated: 2026-12-21
+updated: 2026-12-22
 summary: "The zero-dependency Node CLI (brain/neurolane.mjs) and its engine modules: storage, graph queries, ignition, lanes, hooks, maintenance and viewer. Everything users run, and what the /brain-* skills call."
-on_fire: "Entry brain/neurolane.mjs; modules in brain/engine/*.mjs. ignite ranks by charge plus idf-weighted match score, concepts get own slots, pin_on pins rules to ask intents. hooks.mjs: session primer, prompt (readOnlyAsk: a review gets reviewPointer only, a question notes without lane text), subagent, pre-search (max 4 notes per ask, exact lines and a function's call sites), pre-edit gate, post-edit, post-bash, stop finish check; --agent dialects. Tests in brain/test. Command or output changes are semver contract changes."
+on_fire: "Entry brain/neurolane.mjs; modules in brain/engine/*.mjs. ignite ranks by charge plus idf-weighted match score, concepts get own slots, pin_on pins rules to ask intents. hooks.mjs: session (one line for an open lane; after a compaction the request's notes and rules come back), prompt (readOnlyAsk: a review gets reviewPointer only, a question notes without lane text), subagent notes, pre-search (at most two one-line pointers, exact lines, a function's call sites), pre-edit gate, post-edit, post-bash, stop finish check; --agent dialects. Tests in brain/test. Command or output changes are semver contract changes."
 facts:
   - "a review ask gets only the review pointer and owners from the prompt hook; a question gets notes without the lane text; anything with a change verb is a change @readOnlyAsk#v3.c817d065"
 receptors:
@@ -42,6 +42,7 @@ changelog:
   - "2026-12-21 v11: added a fact"
   - "2026-12-21 v12: facts re-checked against the code"
   - "2026-12-21 v13: facts re-checked against the code"
+  - "2026-12-22 v14: automatic context cut after the v0.5.0 comparison"
 ---
 
 ## Digest

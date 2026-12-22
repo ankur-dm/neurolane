@@ -18,6 +18,8 @@ All notable changes to neurolane are recorded here. The format follows [Keep a C
 
 ### Changed
 
+- Neurolane puts much less into an agent's context by itself. In a comparison with v0.5.0 on two projects, what had been added since cost tokens and brought no accuracy. The instructions written into CLAUDE.md, AGENTS.md and GEMINI.md went from 15.8 KB to about 3.4 KB, with the details in `brain/setup/guide.md`, opened only when needed. A session no longer starts with a map of the brain. A search gets at most two one-line pointers instead of whole notes. Prompts no longer repeat how lanes work.
+- After a compaction, the session hook brings back the open lane, the files changed so far, and the notes and rules for the request in progress.
 - The code index reads far more of a repo: typed TypeScript and C# methods, Rust types, Ruby, PHP, Elixir, Lua, Scala, C and C++, scripts inside Vue, Svelte and Astro files. A regex literal holding brackets, nested template literals, or `/*` inside a line comment no longer hide every function after them. Files it can't read are named by `index`, `ask` and `review`.
 - `review` also lists callers whose arguments still fit in number but now land on other parameters (one put in front, or two swapped).
 - `ask` returns the code lines that match even when no neuron covers them.

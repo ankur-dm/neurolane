@@ -239,7 +239,7 @@ function fmt(c, card, at = () => '') {
 }
 
 // One line: what it is and where its code starts.
-function fmtShort(c) {
+export function fmtShort(c) {
   const n = c.n, sum = String(n.summary || n.title).split(/(?<=[.;])\s/)[0];
   const code = codeOf(n, 2).filter((x) => !/^\+\d+ more$/.test(x));
   return `- ${n.id} (${n.kind}): ${sum.length > 170 ? `${sum.slice(0, 167)}...` : sum}${code.length ? ` [${code.join(', ')}]` : ''}`;
@@ -248,7 +248,7 @@ function fmtShort(c) {
 export function formatIgnition(res, { header = true } = {}) {
   if (!res.fired.length && !res.still.length) return '';
   const out = [];
-  if (header) out.push(`[brain] Neurons fired (signal: ${res.signal}). Look here before searching the codebase; a question gets a one-call answer with file:line from \`node brain/neurolane.mjs ask "..."\`; deep dive with \`read <id> --tier digest|full\` or \`pack <id>\`. To change code, extend the files under \`code:\` and follow their layout and naming; create a new file only when none of them is a natural home.`);
+  if (header) out.push(`[brain] Neurons fired (signal: ${res.signal}). Open their \`code:\` files before you search. For a change, follow the notes marked (concept) and extend the files under \`code:\` instead of adding new ones.`);
   for (const f of res.fired) out.push(f.text);
   if (res.still.length) out.push(`Still active from earlier turns: ${res.still.join(', ')}`);
   return out.join('\n');

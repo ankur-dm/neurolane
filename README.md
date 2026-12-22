@@ -88,7 +88,7 @@ sequenceDiagram
     A->>A: open only the files under code:
 ```
 
-In Claude Code, Codex, Gemini CLI and Copilot CLI, hooks do this without being asked: a short brain map when a session starts, notes on every prompt, edit and subagent, and the brain's answer next to a code search it already covers. Agents with no hooks run `ignite` themselves, as the protocol tells them to. `doctor` shows whether each agent's hooks really run.
+In Claude Code, Codex, Gemini CLI and Copilot CLI, hooks do this without being asked: notes on every prompt, edit and subagent, a one-line pointer next to a code search the brain already covers, and the notes back after the context is compacted. Agents with no hooks run `ignite` themselves, as the protocol tells them to. `doctor` shows whether each agent's hooks really run.
 
 ### Change lanes: the map changes with the code
 
@@ -278,7 +278,7 @@ flowchart LR
 
 **What we built.**
 
-- **A brain map at session start**, and again after the context is compacted, saying to start every task there.
+- **The notes back after a compaction**: the open lane, the files changed so far, and the notes and rules for the request in progress. A new session starts without a map; each request brings its own notes.
 - **Subagents get it too:** the map plus the neurons the request fired.
 - **Notes next to a code search.** When Grep, Glob, `grep` or `rg` looks for something the brain already covers, its notes and their code files appear beside the search. Only direct matches, never twice for one request.
 - **Hooks for every agent that has them.** Claude Code, OpenAI Codex (new default `codex` target) and Gemini CLI get the same set from one table; Copilot CLI reads the Claude Code hooks.
@@ -343,7 +343,7 @@ On Windows, download `neurolane-$V.zip` instead and copy its `brain/` folder int
 
 | Target | For | Protocol goes into | Skills go into | Hooks |
 | --- | --- | --- | --- | --- |
-| `claude` | Claude Code | `CLAUDE.md` | `.claude/commands/` (as `/brain-*`) | `.claude/settings.json`: session map, prompt, subagent, search notes, edit gate and notes, shell edits, finish check |
+| `claude` | Claude Code | `CLAUDE.md` | `.claude/commands/` (as `/brain-*`) | `.claude/settings.json`: session (open lane, notes after a compaction), prompt, subagent, search notes, edit gate and notes, shell edits, finish check |
 | `codex` | OpenAI Codex | `AGENTS.md` | `.agents/skills/` | `.codex/hooks.json`: the same set. Codex runs project hooks once you trust them in `/hooks` |
 | `agents` | Cursor, OpenCode, Amp, Jules, Kiro, Goose, Aider and other `AGENTS.md` agents | `AGENTS.md` | `.agents/skills/` | none: the protocol tells the agent to run `ignite` and `gate` |
 | `gemini` | Gemini CLI | `GEMINI.md` | `.gemini/skills/` | `.gemini/settings.json`: the same set, with search notes after the search |

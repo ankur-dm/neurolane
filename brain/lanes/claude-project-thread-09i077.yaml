@@ -36,3 +36,6 @@ nodes: [impl-be.habits, impl-be.sweep, impl-be.rules]
 links: []
 removals: []
 files: []
+updates: [impl-be.cli, impl-be.skills]
+asks:
+  - "Cut what neurolane puts into context by itself: short protocol, no session map, one-line search pointers, notes back after compaction"
