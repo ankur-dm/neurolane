@@ -1082,6 +1082,7 @@ test('definitions end where their brackets close, however long, and comments nev
   assert.deepEqual(range('Future<void> save(\n  String id, {\n  int? n,\n}) async {\n  await put(id, 1);\n}\n', 'a.dart', 'save'), [1, 6]);
   assert.deepEqual(range('class A {\n  Future<Map> revise(\n    String id, {\n    double? amount,\n  }) => _goal(\n    patch(\'/goals/$id\'),\n  );\n}\n', 'b.dart', 'revise'), [2, 7]);
   assert.deepEqual(range('export function Rec({\n  lotId,\n}) {\n  const [e] = useState(false)\n  return e\n}\n', 'c.jsx', 'Rec'), [1, 6]);
+  assert.deepEqual(range('def save(\n    doc,\n    user=None,\n) -> int:\n    doc.save()\n    return 1\n\n\ndef other():\n    pass\n', 'd.py', 'save'), [1, 6], 'a wrapped Python signature does not end the function');
   const long = `public class Big {\n${Array.from({ length: 900 }, (_, i) => `  int f${i}() { return ${i}; }`).join('\n')}\n}\n`;
   const big = scanText(long, 'Big.java').find((s) => s.name === 'Big');
   assert.equal(big.end, 902, 'no cap on long classes');

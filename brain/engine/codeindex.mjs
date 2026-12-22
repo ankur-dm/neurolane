@@ -241,6 +241,8 @@ export function scanText(text, file) {
         const l = lines[j];
         if (!l.trim() || indentOf(l) > s.indent || lineComment.test(l) && indentOf(l) >= s.indent) continue;
         if (!py && /^\s*[}\])]/.test(l)) { end = j + 1; break; }
+        // Python wrapped over lines: the `):` that closes a parameter list is not the end of the body.
+        if (py && indentOf(l) === s.indent && /^\s*[)\]]/.test(l)) continue;
         if (/^\s*(else|elif|except|finally|catch)\b/.test(l)) continue;
         end = j; break;
       }
