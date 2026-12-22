@@ -11,10 +11,11 @@ import { ignite, formatIgnition } from './engine/ignite.mjs';
 import { review, formatCodeReview, reviewJson } from './engine/review.mjs';
 import { bootMap, formatBoot, writeBoot, BOOT_ID } from './engine/boot.mjs';
 import { bootAdd } from './engine/launch.mjs';
-import { pathLeads, leadLine, lookup, changeLeads, mixed, factMap } from './engine/habits.mjs';
+import { sweep, pick, split, partFiles, unread, sweepStatus, forget, readShare } from './engine/sweep.mjs';
+import { pathLeads, leadLine, lookup, changeLeads, mixed, factMap, answer } from './engine/habits.mjs';
 import { attackMap, formatAttack, writeUsecases, USECASES_ID } from './engine/attack.mjs';
 import { ask, formatAnswer, answerJson, staleFacts, stampFact, parseFact, buildCodeIndex } from './engine/ask.mjs';
-import { loadCodeIndex, HASH_V } from './engine/codeindex.mjs';
+import { loadCodeIndex, filesOwnedBy, HASH_V } from './engine/codeindex.mjs';
 import { openLane, currentLane, currentLane as laneOf, markRemoval, mergeLane, syncMain, promoteLane, promoteMerged, dropLane, laneStatus } from './engine/lanes.mjs';
 import { check, rollup } from './engine/maintenance.mjs';
 import { onPrompt, onPreEdit, onPostEdit, onPostBash, onStop, onSession, onPreSearch, onSubagent, gate, setAgent } from './engine/hooks.mjs';
@@ -62,12 +63,25 @@ Explore (pull)
                                         the code treats as optional, accepted-value tables missing a
                                         form something sends. Handled negatives are not findings.
                                         --write saves the use cases as facet.usecases
+  sweep <folder|file|file:fn,fn> ...    read code without reading it twice: only its logic (no comments,
+                                        imports, log lines), and only what no session was shown since
+                                        it changed. ?? lines: what similar places do that this doesn't
+  sweep --split [n]                     an audit of the whole codebase: divide it into n even parts, one
+                                        per agent, neighbours together; without n, parts one agent can
+                                        read in full. Then each agent: sweep --part <number>, again
+                                        until it is done. Only code not read since it changed counts
+  sweep --left [folder ...]             what nobody has read yet: folders, or a folder's functions
+  sweep [--only <folder,...>]           no choice of your own: the next page, most telling code first.
+                                        --status: how much was shown; --again: start over;
+                                        --chars 28000: page size
   habits <name> [--full]                the common-sense path: where a thing lives and its lookalikes
                                         (--full: who creates, sets, checks, computes from, removes it)
   habits <file>[:line] | --diff [--base R] | --scan [folder] [--limit 20]
                                         places that break a habit of the code like them: a step, an
                                         argument, a class member, a boundary or a condition that most
                                         others have. At most 3 lines for a file or a change
+  habits --ok <file:line> "why"         this difference is right: kept in brain/answers.json, and not
+                                        asked again until that function changes
   habits --map [folder|file] [--limit 120]
                                         for an audit: one line per function that looks up or changes
                                         stored things, with the rules it declares, what it looks up
@@ -520,7 +534,11 @@ async function main() {
     case 'build': { const i = buildIndex(brain); return console.log(`Indexed ${Object.keys(i.nodes).length} neurons, ${i.synapses.length} synapses.`); }
     case 'overview': return console.log(overview(brain, idx(), { all }));
     case 'expand': return console.log(expand(brain, idx(), pos[0], { depth: num(flags.depth, 1), all }));
-    case 'read': return console.log(readNode(brain, pos[0], flags.tier || 'summary'));
+    case 'read': {
+      const text = readNode(brain, pos[0], flags.tier || 'summary');
+      const own = filesOwnedBy(idx(), loadCodeIndex(brain, { quick: true }), pos[0]);
+      return console.log([text, own?.size ? readShare(brain, [...own]) : ''].filter(Boolean).join('\n'));
+    }
     case 'path': return console.log(pathTo(idx(), pos[0]).map((n, i) => `${'  '.repeat(i)}- ${n.id}: ${n.summary || n.title}`).join('\n'));
     case 'links': return console.log(links(brain, idx(), pos[0], { type: flags.type }));
     case 'search': {
@@ -553,9 +571,20 @@ async function main() {
       if (flags.write) { const n = writeUsecases(brain, a); buildIndex(brain); return console.log(`${n.version > 1 ? 'Refreshed' : 'Wrote'} ${USECASES_ID}: ${n.on_fire}`); }
       return console.log(flags.json ? JSON.stringify({ findings: a.findings, claims: a.claims, usecases: a.cases.map((u) => ({ file: u.s.file, line: u.s.line, name: u.s.name, kind: u.kind, guards: [...u.guards], writes: [...u.writes] })) }, null, 1) : formatAttack(a, { limit: num(flags.limit, 25) }));
     }
+    case 'sweep': {
+      const clean = (xs) => xs.filter((x) => typeof x === 'string').flatMap((x) => x.split(',')).map((d) => d.replace(/^\.\//, '').replace(/\/$/, '')).filter((d) => d && d !== '.');
+      const dirs = clean([flags.only, flags.status, flags.again]);
+      if (flags.again) forget(brain, dirs);
+      if (flags.split) return console.log(split(brain, num(flags.split === true ? undefined : flags.split, 0), { dirs: clean([...pos, flags.only]) }));
+      if (flags.part) { const f = partFiles(brain, +flags.part); if (!f) throw new UserError('No such part. Divide the code first: sweep --split [number of agents]'); return console.log(pick(brain, f, { chars: num(flags.chars, undefined), quiet: true })); }
+      if (flags.left) return console.log(unread(brain, [...dirs, ...clean([flags.left]), ...clean(pos)]));
+      if (pos.length && !flags.status) return console.log(pick(brain, pos, { chars: num(flags.chars, undefined) }));
+      return console.log(flags.status ? sweepStatus(brain, dirs.length ? dirs : clean(pos)) : sweep(brain, dirs, { chars: num(flags.chars, undefined), peek: !!flags.peek }).text);
+    }
     case 'habits': {
       const show = (xs, n) => xs.slice(0, n).map(leadLine).join('\n');
       if (flags.diff) { const xs = changeLeads(brain, { base: flags.base === true ? undefined : flags.base }); return console.log(show(xs, num(flags.limit, 3)) || 'Nothing in this change breaks a habit of the code around it.'); }
+      if (flags.ok) { const w = flags.ok === true ? pos.shift() : flags.ok; if (!w || !pos.length) throw new UserError('Usage: habits --ok <file:line> "why the difference is right"'); return console.log(answer(brain, String(w).replace(/^\.\//, ''), pos.join(' '))); }
       if (flags.map) return console.log(factMap(brain, flags.map === true ? '' : String(flags.map).replace(/^\.\//, ''), { limit: num(flags.limit, 120) }));
       if (flags.scan) {
         const dir = flags.scan === true ? '' : String(flags.scan).replace(/^\.\//, ''), xs = mixed(pathLeads(brain, { only: (x) => x.f.file.startsWith(dir) })), n = num(flags.limit, 20);

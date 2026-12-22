@@ -179,7 +179,7 @@ export async function onPrompt(brain) {
     return;
   }
   if (kind === 'attack') {
-    emit('UserPromptSubmit', `[brain] An audit of code that may already be broken: run \`${CLI} attack\` first. One call lists the use cases the code implements, the edge cases it can show from the code alone (FINDINGS, with the lines they rest on), GUARD GAPS to check and HUNT NEXT: entry points that change state, unguarded first. Verify each finding in the code, then work the hunt list: try to reach each change past its guards, and check what reads what it writes. Handled negatives (a validation error, a refusal) are not bugs. An audit needs no lane and no other brain commands.`);
+    emit('UserPromptSubmit', `[brain] An audit of code that may already be broken: most bugs an audit misses sit in code nobody opened. If the code is too big for one agent to read in full and you can use subagents, divide it with \`${CLI} sweep --split\` and give each part to one. For entry points, guards and startup, run \`${CLI} attack\`. One call lists the use cases the code implements, the edge cases it can show from the code alone (FINDINGS, with the lines they rest on), GUARD GAPS to check and HUNT NEXT: entry points that change state, unguarded first. Verify each finding in the code, then work the hunt list: try to reach each change past its guards, and check what reads what it writes. Handled negatives (a validation error, a refusal) are not bugs. An audit needs no lane and no other brain commands.`);
     return;
   }
   const fired = formatIgnition(res);

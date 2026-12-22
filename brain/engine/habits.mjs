@@ -6,16 +6,19 @@
 //   argument most calls of F pass K (a scope, an owner, a lock), and this one doesn't;
 //   member   most classes of a kind declare M (a permission, a limit), or give it one value;
 //   compare  the same two things are compared one way everywhere but here;
-//   twin     two near-copies differ by one condition.
+//   twin     two near-copies differ by one condition;
+//   reach    the same stored thing is looked up elsewhere with a step or a key more;
+//   group    a set of named values leaves one out, or has one twice, compared to its peers.
 // Nothing here is a list of known names: what counts as normal is counted from the repo it runs in.
 // A lead is a question, not a verdict. The map stays on disk; callers get a handful of lines.
 import fs from 'node:fs';
 import path from 'node:path';
 import { loadCodeIndex, multilineStrings, stripStrings, symbolsNamed } from './codeindex.mjs';
+import { hash } from './store.mjs';
 import { TESTY } from './review.mjs';
 
-const SOURCE = /\.(py|m?[jt]sx?|cjs|mts|cts|go|java|kt|kts|rb|php|cs|scala|swift|dart|rs)$/i;
-const SKIP = /(^|\/)(vendor|node_modules|third_party|site-packages|\.venv|venv|dist|build|migrations|docs?|examples?)\/|^brain\/|\.min\.|(^|\/)_[^/]*build\/|(^|\/)(tests?|conftest|test_\w+)\.\w+$/;
+export const SOURCE = /\.(py|m?[jt]sx?|cjs|mts|cts|go|java|kt|kts|rb|php|cs|scala|swift|dart|rs)$/i;
+export const SKIP = /(^|\/)(vendor|node_modules|third_party|site-packages|\.venv|venv|dist|build|migrations|docs?|examples?)\/|^brain\/|\.min\.|(^|\/)_[^/]*build\/|(^|\/)(tests?|conftest|test_\w+)\.\w+$/;
 const WORDS = new Set('if for while switch catch return and or not in is print len str int float bool list dict set tuple isinstance getattr setattr hasattr super range type function def class new typeof await async with elif else except lambda yield assert raise throw del import from as'.split(' '));
 const MIN = 4, SHARE = 0.8;
 
@@ -232,6 +235,85 @@ function compareLeads({ fns }) {
   return out;
 }
 
+// How one stored thing is reached, side by side: every place that starts from the same named thing
+// (Card.objects.…, db.Order.…) with the steps and keys it uses. A place that lacks a step or a key
+// its peers have (a lock, an owner, a filter) is worth a look even when only a few peers exist,
+// because the reader gets the peer's place with it.
+function reachLeads({ fns, ours }) {
+  const by = new Map(), out = [];
+  for (const f of fns) {
+    const lines = f.text.split('\n');
+    for (const m of f.text.matchAll(/\b([A-Z][A-Za-z]*[a-z]\w*)((?:\s*\.\s*\w+)+)\s*(?=\()/g)) {
+      if (!ours.has(m[1])) continue;
+      // The whole chain: .objects.filter(a=1).select_for_update().get(pk=x)
+      const steps = [], keys = new Set(); let i = m.index + m[1].length, open = false;
+      for (let guard = 0; guard < 12; guard++) {
+        const r = f.text.slice(i).match(/^\s*\.\s*(\w+)/); if (r) { steps.push(r[1]); i += r[0].length; continue; }
+        const c = f.text.slice(i).match(/^\s*\(/); if (!c) break;
+        let d = 0, j = i + c[0].length - 1, a = j + 1;
+        for (; j < f.text.length && j < i + 1500; j++) {
+          const ch = f.text[j]; if ('([{'.includes(ch)) d++; else if (')]}'.includes(ch)) d--;
+          if ((ch === ',' && d === 1) || d === 0) { const t = f.text.slice(a, j).trim(), k = t.match(/^(\w+)\s*[=:](?![=:])/); if (k) keys.add(k[1].split('__')[0]); else if (t) open = true; a = j + 1; if (d === 0) break; }
+        }
+        i = j + 1;
+      }
+      const verb = steps.at(-1) === 'exists' || steps.at(-1) === 'count' ? steps.at(-2) : steps.at(-1);
+      const e = by.get(m[1]) || by.set(m[1], []).get(m[1]);
+      e.push({ f, line: lineAt(f.text, m.index, f.line), steps: new Set(steps), first: steps[0], verb, keys, open, text: (lines[lineAt(f.text, m.index, 0)] || '').trim() });
+    }
+  }
+  const finds = /get|filter|find|where|select|first|exclude|query|fetch|lookup|one/i;
+  for (const [name, xs] of by) {
+    // A lock or scope step on the same lookup, in places that then change the thing as this one does.
+    const changes = (f) => f.calls.some((c) => CHANGES.test(c.name));
+    const looks = xs.filter((x) => [...x.steps].some((k) => finds.test(k)) && changes(x.f));
+    const steps = new Map(); for (const x of looks) for (const k of x.steps) steps.set(k, (steps.get(k) || 0) + 1);
+    for (const [k, n] of steps) {
+      if (!/lock|for_update|scope|tenant|owner|visible|active|permitted|allowed/i.test(k) && n / looks.length < SHARE) continue;
+      const without = looks.filter((x) => !x.steps.has(k) && ![...x.f.does.keys()].includes(`${k}()`)), eg = looks.find((x) => x.steps.has(k));
+      if (n < 2 || !without.length || without.length > Math.max(3, n)) continue;
+      for (const x of without) if (['get', 'filter', 'first'].includes(x.verb) || n / looks.length >= SHARE) out.push({ kind: 'reach', f: x.f, line: x.line, score: 1.5 + n / looks.length, text: `${n} of ${looks.length} places that look up ${name} and change something use .${k} (${eg.f.file}:${eg.line}). This one doesn't` });
+    }
+    // The same kind of lookup by key, elsewhere narrowed by one key more.
+    const keyed = xs.filter((x) => x.keys.size && !x.open && finds.test(x.verb || ''));
+    const sets = new Map(); for (const x of keyed) for (const k of x.keys) sets.set(k, (sets.get(k) || 0) + 1);
+    for (const x of keyed) {
+      const wider = keyed.filter((y) => y !== x && y.keys.size === x.keys.size + 1 && [...x.keys].every((k) => y.keys.has(k)));
+      const same = keyed.filter((y) => y !== x && y.keys.size === x.keys.size && [...x.keys].every((k) => y.keys.has(k)));
+      const extra = new Map(); for (const y of wider) for (const k of y.keys) if (!x.keys.has(k)) extra.set(k, (extra.get(k) || []).concat(y));
+      for (const [k, ys] of extra) if (ys.length >= 2 && ys.length > same.length * 2) out.push({ kind: 'reach', f: x.f, line: x.line, score: 2 + ys.length / 10, text: `${ys.length} other lookups of ${name} by ${[...x.keys].join(', ')} also pass ${k} (${ys[0].f.file}:${ys[0].line}). This one doesn't` });
+    }
+    // Two doors to the same thing (all rows, or only the live ones), and this place takes the rare one.
+    const doors = new Map(); for (const x of xs) if (x.steps.size > 1) (doors.get(x.first) || doors.set(x.first, []).get(x.first)).push(x);
+    if (doors.size >= 2) {
+      const [top, ...rest] = [...doors].sort((a, b) => b[1].length - a[1].length);
+      for (const [d, ys] of rest) for (const y of ys) {
+        const near = top[1].find((x) => x.f.file === y.f.file) || top[1][0];
+        if (ys.length <= 2 && top[1].length >= 5 * ys.length) out.push({ kind: 'reach', f: y.f, line: y.line, score: 1.4, text: `${name} is reached through .${d} here and through .${top[0]} in ${top[1].length} other places (${near.f.file}:${near.line})` });
+      }
+    }
+  }
+  return out;
+}
+
+// Groups of named constants (`state in (DONE, SENT)`): one written twice in a group, or one that
+// other groups of the same names include and this one leaves out.
+function groupLeads({ fns }) {
+  const gs = [], out = [];
+  for (const f of fns) for (const m of f.text.matchAll(/[([{]\s*((?:[\w.]*\b[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+\s*,\s*)+(?:[\w.]*\b[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+)?)\s*,?\s*[)\]}]/g)) {
+    const xs = m[1].split(',').map((x) => x.trim().split('.').pop()).filter(Boolean);
+    if (xs.length < 2) continue;
+    const g = { f, line: lineAt(f.text, m.index, f.line), xs, set: new Set(xs) }; gs.push(g);
+    if (g.set.size < xs.length) { const d = xs.find((x, i) => xs.indexOf(x) !== i); out.push({ kind: 'group', f, line: g.line, score: 4, text: `${d} is listed twice in (${xs.join(', ')}): was another value meant` }); }
+  }
+  for (const g of gs) {
+    const wider = gs.filter((o) => o !== g && o.set.size === g.set.size + 1 && [...g.set].every((x) => o.set.has(x))), same = gs.filter((o) => o !== g && o.set.size === g.set.size && [...g.set].every((x) => o.set.has(x)));
+    const by = new Map(); for (const o of wider) { const k = [...o.set].find((x) => !g.set.has(x)); by.set(k, (by.get(k) || []).concat(o)); }
+    for (const [k, os] of by) if (os.length > same.length) out.push({ kind: 'group', f: g.f, line: g.line, score: 1.8 + os.length / 5, text: `(${[...g.set].join(', ')}) leaves out ${k}, which ${os.length === 1 ? 'the same group has' : `${os.length} groups like it have`} at ${os[0].f.file}:${os[0].line}` });
+  }
+  return out;
+}
+
 const shingles = (f) => { const t = f.text.replace(/\s+/g, ' ').match(/[A-Za-z_]\w*|[^\s\w]/g) || [], s = new Set(); for (let i = 0; i + 3 < t.length; i++) s.add(t.slice(i, i + 4).join(' ')); return s; };
 export function twinsOf(h, only = null) {
   const big = h.fns.filter((f) => f.end - f.line >= 5);
@@ -263,16 +345,34 @@ function twinLeads(h, only) {
 // Every lead, best first, one per place and reason.
 export function pathLeads(brain, { only = null } = {}) {
   const h = readHabits(brain);
-  h.leads ||= [...habitLeads(h), ...argumentLeads(h), ...memberLeads(h), ...compareLeads(h), ...twinLeads(h)].sort((a, b) => b.score - a.score);
-  const seen = new Map(), out = [];
+  h.leads ||= [...habitLeads(h), ...argumentLeads(h), ...memberLeads(h), ...compareLeads(h), ...reachLeads(h), ...groupLeads(h), ...twinLeads(h)].sort((a, b) => b.score - a.score);
+  const seen = new Map(), out = [], ok = readAnswers(brain);
   for (const x of h.leads) {
-    if (only && !only(x)) continue;
+    if (only && !only(x) || ok[answerKey(x)] === bodyHash(x)) continue;
     const k = `${x.f.file}:${x.f.line}:${x.kind}`, n = seen.get(k) || 0;
     if (n >= (x.kind === 'argument' ? 2 : 1)) continue;
     seen.set(k, n + 1); out.push(x);
   }
   return out;
 }
+
+// Sideways links live in the code, not in a file someone keeps up: they are worked out again when it
+// changes. What the brain keeps is what the code can't say: that somebody checked a question and why
+// the difference is right. The answer holds until the function it is about changes.
+const answersFile = (brain) => path.join(brain.dir, 'answers.json');
+const readAll = (brain) => { try { return JSON.parse(fs.readFileSync(answersFile(brain), 'utf8')); } catch { return {}; } };
+const readAnswers = (brain) => (brain._answers ||= Object.fromEntries(Object.entries(readAll(brain)).map(([k, v]) => [k, v.hash])));
+const answerKey = (x) => `${x.f.file}#${label(x.f)} ${x.kind}`;
+const bodyHash = (x) => hash(x.f.text || [...(x.f.members || [])].map(([k, v]) => `${k}=${v.value}`).join('\n'));
+export function answer(brain, where, why) {
+  const [, file, line] = where.match(/^(.+):(\d+)$/) || [];
+  const xs = file ? pathLeads(brain, { only: (x) => x.f.file === file && x.f.line <= +line && (x.f.end || x.line) >= +line }) : [];
+  if (!xs.length) return `No open question at ${where}.`;
+  const all = readAll(brain); for (const x of xs) all[answerKey(x)] = { hash: bodyHash(x), why, at: new Date().toISOString().slice(0, 10) };
+  fs.writeFileSync(answersFile(brain), `${JSON.stringify(Object.fromEntries(Object.entries(all).sort(([a], [b]) => (a < b ? -1 : 1))), null, 1)}\n`);
+  return `Noted for ${xs.length} question(s) at ${where}. They return if ${label(xs[0].f)} changes.`;
+}
+
 // For a folder: the strongest of each kind in turn, so one kind can't crowd out the rest.
 export function mixed(leads) {
   const by = new Map(); for (const x of leads) (by.get(x.kind) || by.set(x.kind, []).get(x.kind)).push(x);

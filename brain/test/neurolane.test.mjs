@@ -1705,3 +1705,36 @@ test('habits: a place that breaks what the code like it does is named, and the m
   assert.match(s.neurolane('habits', 'post'), /post is 8 different things/);
   assert.match(s.neurolane('habits', 'record_audit'), /record_audit: app\/views\.py:5\./);
 });
+
+test('sweep: code is read once across sessions, divided evenly, and comes back when it changes', () => {
+  const s = sandbox(); seed(s);
+  fs.mkdirSync(path.join(s.dir, 'app'), { recursive: true });
+  const body = (n) => `# a comment\nimport os\n\ndef pay_${n}(order, amount):\n    # why\n    order.total = amount\n    order.save()\n\ndef drop_${n}(order):\n    order.delete()\n    return order\n`;
+  for (const n of ['a', 'b', 'c', 'd']) fs.writeFileSync(path.join(s.dir, `app/${n}.py`), body(n));
+  s.git('add', '-A'); s.git('commit', '-qm', 'code');
+  const one = s.neurolane('sweep', 'app/a.py:pay_a');
+  assert.match(one, /4\s+def pay_a/); assert.match(one, /order\.save\(\)/);
+  assert.ok(!/comment|why|import os|drop_a/.test(one), 'only the logic of what was named');
+  assert.match(s.neurolane('sweep', 'app/a.py'), /drop_a[\s\S]*left out, shown before and unchanged: 1 of/);
+  const left = s.neurolane('sweep', '--left', 'app');
+  assert.ok(!/a\.py/.test(left) && /b\.py: pay_b drop_b/.test(left));
+  fs.writeFileSync(path.join(s.dir, 'app/a.py'), body('a').replace('= amount', '= amount * 2'));
+  assert.match(s.neurolane('sweep', 'app/a.py'), /amount \* 2/, 'changed code comes back');
+  assert.match(s.neurolane('sweep', '--split', '3'), /^3 parts/);
+  const parts = [1, 2, 3].map((k) => s.neurolane('sweep', '--part', String(k)));
+  for (const n of ['b', 'c', 'd']) assert.equal(parts.filter((t) => t.includes(`pay_${n}`)).length, 1, 'each file in exactly one part');
+  assert.match(s.neurolane('sweep', '--split'), /Nothing to divide/);
+  assert.match(s.neurolane('sweep', 'app/none.py'), /not found: app\/none\.py/);
+});
+
+test('habits --ok: an answered question stays closed until its function changes', () => {
+  const s = sandbox(); seed(s);
+  fs.mkdirSync(path.join(s.dir, 'app'), { recursive: true });
+  const f = path.join(s.dir, 'app/states.py'), code = "class S:\n    IS_A = 'a'\n    IS_B = 'b'\n\ndef live(x):\n    return x.state in (S.IS_A, S.IS_B, S.IS_A)\n";
+  fs.writeFileSync(f, code); s.git('add', '-A'); s.git('commit', '-qm', 'code');
+  assert.match(s.neurolane('habits', '--scan', 'app'), /listed twice/);
+  assert.match(s.neurolane('habits', '--ok', 'app/states.py:6', 'kept for clarity'), /Noted for 1/);
+  assert.doesNotMatch(s.neurolane('habits', '--scan', 'app'), /listed twice/);
+  fs.writeFileSync(f, code.replace('return x', 'return not x'));
+  assert.match(s.neurolane('habits', '--scan', 'app'), /listed twice/);
+});
