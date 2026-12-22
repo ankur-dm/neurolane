@@ -8,7 +8,7 @@ Skip this when the strongest model you have will also build the change: it alrea
 
    > Change request: $ARGUMENTS
    >
-   > Don't implement it. Name every place in the existing code where behaviour would become wrong, inconsistent or unsafe if the change ignored it. You have at most 3 tool calls for looking, so choose them well. Save the answer to `brain/.index/foresee.md`: one line per place, at most 45 lines, most important first, each as `path:function - what goes wrong there`. Only name places you have reason to believe exist. Final reply: only "done".
+   > Don't implement it. Name every place in the existing code where behaviour would become wrong, inconsistent or unsafe if the change ignored it. You have one single tool call for looking (one shell command, which may read several files), so choose it well. Reading this request and saving the answer don't count. Save the answer to `brain/.index/foresee.md`: one line per place, at most 45 lines, most important first, each as `path:function - what goes wrong there`. Only name places you have reason to believe exist. Final reply: only "done".
 
 2. **Build.** Give the building agent the request and the path of that file, with this note:
 
