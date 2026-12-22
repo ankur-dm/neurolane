@@ -165,7 +165,7 @@ export function ignite(brain, { text = '', files = [], code = '', signal, rememb
   const about = text ? contentScores(idx, text) : new Map();
   for (const c of cands) {
     const s = seeds.get(c.id);
-    c.rank = c.charge + Math.min(1, (s?.score || 0) / maxScore) + (cfg.content_weight ?? 1.5) * (about.get(c.id) || 0) + (s?.pinned ? 10 : 0);
+    c.rank = c.charge + Math.min(1, (s?.score || 0) / maxScore) + (cfg.content_weight ?? 3) * (about.get(c.id) || 0) + (s?.pinned ? 10 : 0);
   }
   cands.sort((a, b) => b.rank - a.rank || b.charge - a.charge || (b.seed - a.seed));
 
@@ -176,6 +176,7 @@ export function ignite(brain, { text = '', files = [], code = '', signal, rememb
   // For a question or request, the exact lines in each full note's code that fit it best, so the
   // agent opens the function instead of grepping the folder. Never breaks ignition.
   let codeIdx = null, atShown = 0;
+  const lineOf = new Map();
   const at = (c) => {
     // The best note only: more lines cost context on every prompt for little gain.
     if (!text || brief || !(cfg.code_lines ?? 2) || atShown >= (cfg.code_notes ?? 1)) return '';
@@ -186,7 +187,9 @@ export function ignite(brain, { text = '', files = [], code = '', signal, rememb
       codeIdx ||= loadCodeIndex(brain, { quick: true });
       const hits = codeHits(brain, idx, codeIdx, text, c.id, cfg.code_lines ?? 2);
       if (hits.length) atShown += 1;
-      return hits.length ? `\n    at: ${hits.map((s) => `${s.file}:${s.line} ${s.name}`).join(', ')}` : '';
+      const line = hits.length ? `\n    at: ${hits.map((s) => `${s.file}:${s.line} ${s.name}`).join(', ')}` : '';
+      lineOf.set(c.id, line);
+      return line;
     } catch { return ''; }
   };
   const take = (c) => {
@@ -197,7 +200,7 @@ export function ignite(brain, { text = '', files = [], code = '', signal, rememb
   };
   // Rules (concept neurons) get their own slots and budget, so notes about screens and code
   // never crowd them out.
-  const slots = cfg.concept_slots ?? 2;
+  const slots = cfg.concept_slots ?? 3;
   const conceptBudget = cfg.concept_budget ?? 600;
   let usedC = 0;
   const picked = new Set();
@@ -210,14 +213,23 @@ export function ignite(brain, { text = '', files = [], code = '', signal, rememb
     usedC += approxTokens(t);
     fired.push({ ...c, text: t });
   }
-  let used = 0, rest = 0;
+  // The next best rules as one line each: what they apply to, for the agent to judge. A line is not
+  // the rule, so it doesn't count as shown.
+  const lines = [];
+  if (!brief) for (const c of cands) {
+    if (lines.length >= (cfg.rule_lines ?? 4)) break;
+    if (c.n.kind !== 'concept' || picked.has(c.id)) continue;
+    picked.add(c.id);
+    lines.push({ ...c, line: true, text: fmtLine(c) });
+  }
+  let used = 0, rest = 0, full = 0;
   for (const c of cands) {
     if (rest >= (brief ? cfg.brief_notes ?? 2 : cfg.top_k)) break;
-    if (picked.has(c.id)) continue;
+    if (picked.has(c.id) || !brief && c.n.kind === 'concept') continue;
     let t = take(c);
     if (!t) continue;
-    // The best few notes come in full, the rest as one line the agent can open.
-    if (brief || rest >= (cfg.full_notes ?? 2)) t = fmtShort(c);
+    // The best note that has more to say than its one line comes in full, the rest as that line.
+    if (brief || full >= (cfg.full_notes ?? 1) || !c.n.on_fire) t = `${fmtShort(c)}${brief ? '' : lineOf.get(c.id) || ''}${card && !brief ? edgeLine(card, c.n) : ''}`; else full += 1;
     // A note that doesn't fit is skipped, not the end: a shorter one may still fit.
     if (used + approxTokens(t) > cfg.token_budget) continue;
     used += approxTokens(t);
@@ -235,7 +247,7 @@ export function ignite(brain, { text = '', files = [], code = '', signal, rememb
     for (const f of fired) st.shown[f.id] = Date.now();
     brain.saveState(st);
   }
-  return { signal, fired, still, seeds: seeds.size };
+  return { signal, fired: [...fired, ...lines], still, seeds: seeds.size };
 }
 
 function fmt(c, card, at = () => '') {
@@ -244,21 +256,29 @@ function fmt(c, card, at = () => '') {
   const dep = n.lifecycle === 'deprecated' ? `\n    DEPRECATED${n.pending_removal ? `, removal pending in lane ${n.pending_removal}` : ''}: plan migration` : '';
   const code = codeLine(n, '\n    ');
   const edges = card ? edgeLine(card, n) : '';
-  return `- ${n.id} (${n.kind}) ${c.charge.toFixed(2)} ${c.why}\n    ${n.summary || n.title}${n.on_fire ? `\n    now: ${n.on_fire}` : ''}${code}${at(c)}${edges}${flight}${dep}`;
+  return `- ${n.id} (${n.kind}) ${c.charge.toFixed(2)} ${c.why}${n.kind === 'concept' && n.on_fire ? '' : `\n    ${n.summary || n.title}`}${n.on_fire ? `\n    now: ${n.on_fire}` : ''}${code}${at(c)}${edges}${flight}${dep}`;
+}
+
+// A rule that may apply: its id and when it does, cut to what fits one line.
+function fmtLine(c) {
+  const sum = String(c.n.summary || c.n.title).replace(/^applies (?:when|to|whenever|if)\s+/i, '');
+  return `- ${c.id}: ${sum.length > 100 ? `${sum.slice(0, 97)}...` : sum}`;
 }
 
 // One line: what it is and where its code starts.
 export function fmtShort(c) {
   const n = c.n, sum = String(n.summary || n.title).split(/(?<=[.;])\s/)[0];
   const code = codeOf(n, 2).filter((x) => !/^\+\d+ more$/.test(x));
-  return `- ${n.id} (${n.kind}): ${sum.length > 170 ? `${sum.slice(0, 167)}...` : sum}${code.length ? ` [${code.join(', ')}]` : ''}`;
+  return `- ${n.id} (${n.kind}): ${sum.length > 170 ? `${sum.slice(0, 167)}...` : sum}${code.length ? ` [${code.join(', ')}]` : ''}${n.lifecycle === 'provisional' ? ` IN FLIGHT on lane ${n.lane}` : ''}${n.lifecycle === 'deprecated' ? ` DEPRECATED${n.pending_removal ? `, removal pending in lane ${n.pending_removal}` : ''}` : ''}`;
 }
 
 export function formatIgnition(res, { header = true } = {}) {
   if (!res.fired.length && !res.still.length) return '';
   const out = [];
   if (header) out.push(`[brain] Neurons fired (signal: ${res.signal}). Open their \`code:\` files before you search. For a change, follow the notes marked (concept) and extend the files under \`code:\` instead of adding new ones.`);
-  for (const f of res.fired) out.push(f.text);
+  for (const f of res.fired) if (!f.line) out.push(f.text);
+  const lines = res.fired.filter((f) => f.line);
+  if (lines.length) out.push(`Other rules, and when they apply (\`read <id>\` if one does):`, ...lines.map((f) => f.text));
   if (res.still.length) out.push(`Still active from earlier turns: ${res.still.join(', ')}`);
   return out.join('\n');
 }

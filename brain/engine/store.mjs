@@ -21,6 +21,9 @@ export function findBrain(start = process.cwd()) {
   }
 }
 
+// Values earlier versions wrote into schema.yaml by themselves.
+export const OLD_TUNING = { top_k: 8, full_notes: 2, concept_slots: 2, content_weight: 1.5 };
+
 export const DEFAULT_SCHEMA = {
   version: 1,
   kinds: ['vision', 'domain', 'epic', 'story', 'task', 'impl-fe', 'impl-be', 'impl-integration', 'impl-infra', 'facet', 'concept'],
@@ -41,16 +44,17 @@ export const DEFAULT_SCHEMA = {
     threshold: 0.3,
     decay_per_hop: 0.75,
     max_hops: 3,
-    top_k: 8,
+    top_k: 3,
     token_budget: 1200,
     tree_weight: 0.45,
     tree_up_weight: 0.3,
     memory_decay: 0.5,
     refractory_turns: 2,
-    full_notes: 2, // the best notes come in full, the rest (up to top_k) as one line each
-    content_weight: 1.5, // how much a neuron's own text counts when ranking, next to its listed terms
-    concept_slots: 2, // rule (concept) neurons get their own slots outside top_k
+    full_notes: 1, // the best note comes in full, the rest (up to top_k) as one line each
+    content_weight: 3, // how much a neuron's own text counts when ranking, next to its listed terms
+    concept_slots: 3, // rule (concept) neurons get their own slots outside top_k
     concept_budget: 600, // and their own token budget
+    rule_lines: 4, // the next best rules, one line each saying when they apply
     // Kinds of ask; a neuron with pin_on: [<name>] always fires for a matching ask.
     intents: {
       // "fixed" alone is usually an adjective (fixed price, fixed width), so it counts only as a verb.
@@ -101,6 +105,9 @@ export class Brain {
     if (!this._schema) {
       const p = path.join(this.dir, 'schema.yaml');
       const user = fs.existsSync(p) ? parseYaml(fs.readFileSync(p, 'utf8')) || {} : {};
+      // init used to copy the tuning values into schema.yaml, which froze them there: a repo kept the
+      // old ones after every upgrade. A value that is still what init wrote is not a choice.
+      for (const [k, v] of Object.entries(OLD_TUNING)) if (user.ignition?.[k] === v) delete user.ignition[k];
       this._schema = deepMerge(structuredClone(DEFAULT_SCHEMA), user);
     }
     return this._schema;

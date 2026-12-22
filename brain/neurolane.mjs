@@ -4,7 +4,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { Brain, UserError, DEFAULT_SCHEMA, today, findBrain } from './engine/store.mjs';
+import { Brain, UserError, DEFAULT_SCHEMA, OLD_TUNING, today, findBrain } from './engine/store.mjs';
 import { stringifyYaml } from './engine/yaml.mjs';
 import { buildIndex, loadIndex, overview, expand, pathTo, readNode, links, search, impact, pack } from './engine/graph.mjs';
 import { ignite, formatIgnition } from './engine/ignite.mjs';
@@ -231,7 +231,10 @@ function init(brain, flags) {
   fs.mkdirSync(brain.lanesDir, { recursive: true });
   const sp = path.join(brain.dir, 'schema.yaml');
   if (!fs.existsSync(sp)) {
-    fs.writeFileSync(sp, `# Registry for the brain. Add kinds, facets, synapse types or signals here; no code changes needed.\n${stringifyYaml(DEFAULT_SCHEMA)}`);
+    // Tuning values stay out of the file, so a later release can still improve them.
+    const schema = structuredClone(DEFAULT_SCHEMA);
+    for (const k of [...Object.keys(OLD_TUNING), 'rule_lines']) delete schema.ignition[k];
+    fs.writeFileSync(sp, `# Registry for the brain. Add kinds, facets, synapse types or signals here; no code changes needed.\n# How many notes fire (top_k, full_notes, concept_slots, rule_lines, content_weight) follows the release unless set under ignition.\n${stringifyYaml(schema)}`);
   }
   if (!fs.existsSync(brain.synFile())) fs.writeFileSync(brain.synFile(), 'synapses: []\n');
   const gi = path.join(brain.dir, '.gitignore');
