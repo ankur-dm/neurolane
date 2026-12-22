@@ -1,0 +1,98 @@
+// Rules held by neurons, checked one by one against all the code they are about. Reading code page
+// by page finds what looks wrong by itself; a broken business rule looks fine until someone who
+// knows the rule sees every place it applies to. So this goes the other way: a rule fires, and the
+// places it touches (its anchors, and any function using the names it mentions) come up with it.
+// A rule counts as checked only when the reader gives a verdict, and only until that code changes.
+import fs from 'node:fs';
+import path from 'node:path';
+import { parts, render } from './sweep.mjs';
+import { parseFact } from './ask.mjs';
+import { hash, isLive } from './store.mjs';
+import { UserError } from './store.mjs';
+
+const PAGE = 28_000, PER_RULE = 7_000, COMMON = 14; // a name used in more functions than this points nowhere
+const file = (brain) => path.join(brain.dir, 'rules.json');
+const readVerdicts = (brain) => { try { return JSON.parse(fs.readFileSync(file(brain), 'utf8')); } catch { return {}; } };
+const save = (brain, v) => fs.writeFileSync(file(brain), `${JSON.stringify(Object.fromEntries(Object.entries(v).sort(([a], [b]) => (a < b ? -1 : 1))), null, 1)}\n`);
+
+export function placedRules(brain) {
+  const all = parts(brain).filter((p) => !p.head), text = all.map((p) => p.rows.map((r) => r[2]).join('\n')), byWord = new Map();
+  text.forEach((t, i) => { for (const w of new Set(t.match(/[A-Za-z_$][\w$]*/g) || [])) (byWord.get(w) || byWord.set(w, []).get(w)).push(i); });
+  const out = [];
+  for (const n of brain.loadNodes().values()) {
+    if (!isLive(n)) continue;
+    for (const raw of n.facts || []) {
+      const f = parseFact(raw), at = new Map();
+      for (const a of f.anchors) {
+        const [head, tail] = a.name.includes('/') ? a.name.split(':') : [null, a.name];
+        all.forEach((p, i) => { if ((!head || p.file === head || p.file.endsWith(`/${head}`)) && (!tail || p.name === tail || !tail.includes('.') && p.name.split('.').pop() === tail)) at.set(i, 3); });
+      }
+      if (at.size > COMMON) at.clear(); // a name many functions share says nothing
+      for (const [, w] of f.text.matchAll(/`([^`]+)`/g)) for (const id of w.match(/[A-Za-z_$][\w$]*/g) || []) { const xs = byWord.get(id) || []; if (xs.length <= COMMON) for (const i of xs) at.set(i, (at.get(i) || 0) + 1); }
+      if (!at.size) { out.push({ node: n.id, text: f.text, key: hash(f.text), ps: [], state: '' }); continue; }
+      const ps = [...at].sort((a, b) => b[1] - a[1] || a[0] - b[0]).map(([i]) => all[i]);
+      out.push({ node: n.id, text: f.text.replace(/@/g, ''), key: hash(f.text), ps, state: hash(ps.map((p) => `${p.key}:${p.hash}`).sort().join('\n')) });
+    }
+  }
+  return out;
+}
+
+// What a function says it is for, in its own words: the first sentences of its docstring, or the
+// comment right above it. A promise to hold the code against, so it is shown with the code.
+function intent(brain, p, cache) {
+  let ls = cache.get(p.file); if (!ls) { try { ls = fs.readFileSync(path.join(brain.root, p.file), 'utf8').split('\n'); } catch { ls = []; } cache.set(p.file, ls); }
+  let t = '';
+  if (/\.py$/.test(p.file)) {
+    let i = p.line - 1; while (i < p.end && !/:\s*(#.*)?$/.test(ls[i] || '')) i++;
+    const q = (ls[i + 1] || '').match(/^\s*[rRuU]?("""|''')/);
+    if (q) { let j = i + 1, x = ls[j].slice(q[0].length); while (!x.includes(q[1]) && j < p.end && x.length < 500) x += ` ${(ls[++j] || '').trim()}`; t = x.split(q[1])[0]; }
+  }
+  if (!t) { let i = p.line - 2; const c = []; while (i >= 0 && /^\s*(?:\/\/|#(?!\[)|\*|\/\*|--)/.test(ls[i])) c.unshift(ls[i--].replace(/^\s*(?:\/\/+|#+|\*+\/?|\/\*+|--+)\s?/, '')); t = c.filter((x) => !/^@|^(?:go:|nolint|swagger|eslint)/.test(x)).join(' '); }
+  t = t.replace(/\s+/g, ' ').trim(); return t.length > 260 ? `${t.slice(0, 260)}…` : t;
+}
+const show = (brain, p, cache) => { const t = intent(brain, p, cache), [a, ...b] = render(p).split('\n'); return [a, ...(t ? [`  "" ${t}`] : []), ...b].join('\n'); };
+
+// Functions with something to get wrong that no rule is about: what checking the rules can't catch.
+// In file order, neighbours together. In training most bugs the rules missed sat here.
+export function gaps(brain, { page = 1, chars = PAGE } = {}) {
+  const have = new Set(placedRules(brain).flatMap((r) => r.ps.map((p) => p.key))), cache = new Map();
+  const all = parts(brain).filter((p) => !p.head), open = all.filter((p) => !have.has(p.key) && (p.w >= 4 || p.w >= 1 && p.rows.length >= 4)), pages = [[]]; let z = 0;
+  for (const p of open) { const t = `== ${p.file}\n${show(brain, p, cache)}`; if (z + t.length > chars && z) { pages.push([]); z = 0; } pages.at(-1).push(t); z += t.length; }
+  const count = `${open.length} of ${all.length} functions have something to get wrong and no rule`;
+  return page > pages.length ? `No more pages: ${count}.` : `${pages[page - 1].join('\n')}\n-- page ${page} of ${pages.length}. ${count}. Next: rules --gaps ${page + 1}`;
+}
+
+const nums = (s) => String(s).split(',').flatMap((x) => { const [a, b] = x.split('-').map(Number); return b ? Array.from({ length: b - a + 1 }, (_, i) => a + i) : [a]; }).filter((n) => n > 0);
+
+export function rules(brain, { kept, broken, chars = PAGE, status = false } = {}) {
+  const all = placedRules(brain), v = readVerdicts(brain), last = v.page || [];
+  if (kept || broken) {
+    if (!last.length) throw new UserError('No page of rules is waiting for a verdict. Run `rules` first.');
+    const today = new Date().toISOString().slice(0, 10), of = new Map(all.map((r) => [r.key, r]));
+    for (const [list, word] of [[kept, 'kept'], [broken, 'broken']]) for (const n of list ? nums(list) : []) {
+      const r = of.get(last[n - 1]); if (!r) continue;
+      const x = v[r.key] || {}; v[r.key] = { ...x, state: r.state, verdict: word, at: today, found: (x.found || 0) + (word === 'broken' ? 1 : 0), clean: (x.clean || 0) + (word === 'kept' ? 1 : 0) };
+    }
+  }
+  const placed = all.filter((r) => r.ps.length), open = placed.filter((r) => v[r.key]?.state !== r.state);
+  // Rules that caught something before come first; those that never did, over and over, come last.
+  const worth = (r) => { const x = v[r.key] || {}; return (1 + (x.found || 0)) / (2 + (x.found || 0) + (x.clean || 0)); };
+  open.sort((a, b) => worth(b) - worth(a));
+  const count = `${placed.length - open.length} of ${placed.length} rules checked against the code as it is${all.length > placed.length ? `; ${all.length - placed.length} name no code found here` : ''}`;
+  if (status) return count;
+  const out = [], page = [], above = new Set(), cache = new Map(); let used = 400;
+  for (const r of open) {
+    const lines = [`# ${page.length + 1}. ${r.text}`]; let z = lines[0].length, more = 0; const add = [];
+    for (const p of r.ps) {
+      if (above.has(p.key)) { lines.push(`(above) ${p.file} ${p.name}`); z += 60; continue; }
+      const t = `== ${p.file}\n${show(brain, p, cache)}`;
+      if (z + t.length > PER_RULE && z > 400) { lines.push(`(see) ${p.file}:${p.line} ${p.name}`); z += 60; more++; continue; }
+      lines.push(t); z += t.length; add.push(p.key);
+    }
+    if (used + z > chars && page.length) break;
+    out.push(lines.join('\n')); page.push(r.key); used += z; add.forEach((k) => above.add(k));
+  }
+  v.page = page; save(brain, v);
+  if (!page.length) return `All rules are checked: ${count}.`;
+  return `${out.join('\n\n')}\n\n-- For each rule: does every place above keep it, on every path? Then: rules --kept 1,3-5 --broken 2   records the verdicts and prints the next page. ${count}.`;
+}

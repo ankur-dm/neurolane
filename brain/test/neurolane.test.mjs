@@ -1738,3 +1738,25 @@ test('habits --ok: an answered question stays closed until its function changes'
   fs.writeFileSync(f, code.replace('return x', 'return not x'));
   assert.match(s.neurolane('habits', '--scan', 'app'), /listed twice/);
 });
+
+test('rules: a fact brings up the code it is about and stays checked until that code changes', () => {
+  const s = sandbox(); seed(s);
+  fs.mkdirSync(path.join(s.dir, 'app'), { recursive: true });
+  const f = path.join(s.dir, 'app/mail.py');
+  fs.writeFileSync(f, `def tell_all(page):\n    """Mail everyone who asked for it."""\n    for s in subs(page, wants_mail=True):\n        send(s)\n\ndef tell_editors(page):\n    for s in subs(page):\n        send_if(s.wants_mail, s)\n\ndef close_page(page):\n    page.open = False\n    page.save()\n    return page\n`);
+  s.git('add', '-A'); s.git('commit', '-qm', 'code');
+  s.neurolane('add', 'concept.mail-rules', '--kind', 'concept', '--parent', 'vision', '--summary', 'Mail rules', '--on-fire', 'See facts.', '--terms', 'mail');
+  s.neurolane('fact', 'concept.mail-rules', 'Nobody who switched `wants_mail` off gets mail @tell_all');
+  const page = s.neurolane('rules');
+  assert.match(page, /# 1\. Nobody who switched/);
+  assert.match(page, /def tell_all/);
+  assert.match(page, /def tell_editors/, 'found by the name the rule mentions');
+  assert.match(page, /"" Mail everyone who asked for it/);
+  assert.doesNotMatch(page, /close_page/);
+  assert.match(s.neurolane('rules'), /# 1\. Nobody/, 'shown is not checked');
+  assert.match(s.neurolane('rules', '--kept', '1'), /All rules are checked: 1 of 1/);
+  assert.match(s.neurolane('rules', '--gaps'), /close_page/);
+  assert.doesNotMatch(s.neurolane('rules', '--gaps'), /tell_all/);
+  fs.writeFileSync(f, fs.readFileSync(f, 'utf8').replace('subs(page, wants_mail=True)', 'subs(page)'));
+  assert.match(s.neurolane('rules'), /# 1\. Nobody/, 'its code changed, so the rule is open again');
+});

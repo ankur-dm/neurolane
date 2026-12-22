@@ -11,6 +11,7 @@ import { ignite, formatIgnition } from './engine/ignite.mjs';
 import { review, formatCodeReview, reviewJson } from './engine/review.mjs';
 import { bootMap, formatBoot, writeBoot, BOOT_ID } from './engine/boot.mjs';
 import { bootAdd } from './engine/launch.mjs';
+import { rules, gaps } from './engine/rules.mjs';
 import { sweep, pick, split, partFiles, unread, sweepStatus, forget, readShare } from './engine/sweep.mjs';
 import { pathLeads, leadLine, lookup, changeLeads, mixed, factMap, answer } from './engine/habits.mjs';
 import { attackMap, formatAttack, writeUsecases, USECASES_ID } from './engine/attack.mjs';
@@ -74,6 +75,10 @@ Explore (pull)
   sweep [--only <folder,...>]           no choice of your own: the next page, most telling code first.
                                         --status: how much was shown; --again: start over;
                                         --chars 28000: page size
+  rules [--kept 1,3-5] [--broken 2]     check the facts neurons hold: the next page of rules, each with
+                                        all the code it is about. Verdicts are kept in brain/rules.json
+                                        until that code changes; --status: how many are checked;
+                                        --gaps [page]: functions no rule is about, to write rules for
   habits <name> [--full]                the common-sense path: where a thing lives and its lookalikes
                                         (--full: who creates, sets, checks, computes from, removes it)
   habits <file>[:line] | --diff [--base R] | --scan [folder] [--limit 20]
@@ -581,6 +586,9 @@ async function main() {
       if (pos.length && !flags.status) return console.log(pick(brain, pos, { chars: num(flags.chars, undefined) }));
       return console.log(flags.status ? sweepStatus(brain, dirs.length ? dirs : clean(pos)) : sweep(brain, dirs, { chars: num(flags.chars, undefined), peek: !!flags.peek }).text);
     }
+    case 'rules':
+      if (flags.gaps) return console.log(gaps(brain, { page: num(flags.gaps === true ? 1 : flags.gaps, 1), chars: num(flags.chars, undefined) }));
+      return console.log(rules(brain, { kept: flags.kept, broken: flags.broken, chars: num(flags.chars, undefined), status: !!flags.status }));
     case 'habits': {
       const show = (xs, n) => xs.slice(0, n).map(leadLine).join('\n');
       if (flags.diff) { const xs = changeLeads(brain, { base: flags.base === true ? undefined : flags.base }); return console.log(show(xs, num(flags.limit, 3)) || 'Nothing in this change breaks a habit of the code around it.'); }

@@ -144,7 +144,7 @@ export function parts(brain, only = () => true) {
   return out;
 }
 
-const render = (p) => {
+export const render = (p) => {
   if (p.head) { const t = p.rows.map((r) => r[2]).join('; '); return `${p.line} ${t.length > HEAD ? `${t.slice(0, HEAD)}…` : t}`; }
   return p.rows.map(([n, ind, t], i) => `${i === 0 || i % 8 === 0 ? `${n} ` : ''}${' '.repeat(Math.min(12, Math.round(ind / (/\.(py|php|java|cs|kt|rs|go|swift)$/i.test(p.file) ? 4 : 2))))}${t}`).join('\n');
 };
@@ -162,6 +162,13 @@ function beside(brain, all) {
 
 const seenFile = (brain) => path.join(indexDir(brain), 'seen.json');
 export function readSeen(brain) { try { return JSON.parse(fs.readFileSync(seenFile(brain), 'utf8')); } catch { return {}; } }
+
+// Several agents read at once: what they recorded meanwhile is kept, and the file is swapped in whole.
+function remember(brain, shown) {
+  const s = readSeen(brain); for (const p of shown) s[p.key] = p.hash;
+  const tmp = `${seenFile(brain)}.${process.pid}`;
+  try { fs.writeFileSync(tmp, JSON.stringify(s)); fs.renameSync(tmp, seenFile(brain)); } catch { /* read-only checkout */ }
+}
 
 // The next unread page. Neighbours stay together: a mistake often shows next to the code that does
 // the same thing right, so a file's parts are read in one go, in blocks of about a hundred lines.
@@ -185,7 +192,7 @@ export function sweep(brain, dirs = [], { chars = PAGE, peek = false, all = null
   const shown = take.flatMap((b) => b.ps), total = size(all), before = total - size(todo), now = size(shown);
   let file = null; const out = [];
   for (const b of take) { if (b.file !== file) out.push(`== ${file = b.file}`); for (const p of b.ps) out.push(p.out); }
-  if (!peek) { const s = readSeen(brain); for (const p of shown) s[p.key] = p.hash; try { fs.writeFileSync(seenFile(brain), JSON.stringify(s)); } catch { /* read-only checkout */ } }
+  if (!peek) remember(brain, shown);
   const pc = (n) => `${Math.round((100 * n) / total)}%`, left = todo.length - shown.length;
   const tail = shown.length ? `-- shown now ${pc(before + now)} of the logic${dirs.length ? ` in ${dirs.join(', ')}` : ''}; ${left} parts left${left ? ', about ' + Math.ceil((total - before - now) / chars) + ' more pages' : ''}${all.left ? `; ${all.left} bundled library files left out` : ''}.` : `Everything here was shown already and hasn't changed since. Start over with --again.`;
   const ask = shown.length ? `-- Before the next page, go back over this one part by part: a condition reversed or looser than its neighbour's, a step or a filter its peers have (?? lines point at some), a wrong variable or name, a value not refreshed. Note each suspect, check it, then go on.` : '';
@@ -211,7 +218,7 @@ export function pick(brain, wants, { chars = PAGE, quiet = false } = {}) {
     if (p.file !== file) { out.push(`== ${file = p.file}`); used += file.length + 4; }
     out.push(t); used += t.length + 1; shown.push(p); seen[p.key] = p.hash;
   }
-  try { fs.writeFileSync(seenFile(brain), JSON.stringify(seen)); } catch { /* read-only checkout */ }
+  remember(brain, shown);
   const rest = todo.slice(shown.length), files = [...new Set(rest.map((p) => p.file))];
   if (none.length) out.push(`-- not found: ${none.join(' ')}`);
   if (was && !quiet) out.push(`-- left out, shown before and unchanged: ${was} of ${mine.length} parts`);
