@@ -1,0 +1,38 @@
+name: claude-project-thread-09i077
+branch: claude/project-thread-09i077
+status: open
+opened: 2026-12-22
+ask: "Build the common-sense path: for a looked-up or changed function, table or value, infer from the code what others like it do and what is missing"
+validation:
+  fired:
+    - id: concept.parallel-lanes
+      charge: 0.5
+      why: its text fits the ask
+    - id: concept.extend-first
+      charge: 0.34
+      why: "about (reverse) from impl-be.review: review answers 'who calls this' with exact lines, so agents check them instead of grepping"
+    - id: impl-be.review
+      charge: 0.5
+      why: its text fits the ask
+    - id: impl-be.attack
+      charge: 0.5
+      why: its text fits the ask
+    - id: impl-be.boot
+      charge: 0.5
+      why: its text fits the ask
+    - id: impl-be.cli
+      charge: 0.34
+      why: "about from concept.parallel-lanes: peers.mjs, lane peers, hooks show related lanes"
+    - id: impl-be.ecosystem
+      charge: 0.34
+      why: "about from concept.parallel-lanes: lanes scoped to a connection; peers.mjs relates lanes on the same connection or socket"
+    - id: impl-be.ask
+      charge: 0.3
+      why: "depends_on from impl-be.review: review reads signatures and calls from the code index and judges facts with factTouch"
+    - id: impl-be.skills
+      charge: 0.34
+      why: "about from concept.parallel-lanes: protocol: check peers before changing, fit to them"
+nodes: [impl-be.habits]
+links: []
+removals: []
+files: []

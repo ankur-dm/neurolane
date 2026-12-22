@@ -11,6 +11,7 @@ import { ignite, formatIgnition } from './engine/ignite.mjs';
 import { review, formatCodeReview, reviewJson } from './engine/review.mjs';
 import { bootMap, formatBoot, writeBoot, BOOT_ID } from './engine/boot.mjs';
 import { bootAdd } from './engine/launch.mjs';
+import { pathLeads, leadLine, lookup, changeLeads, mixed, factMap } from './engine/habits.mjs';
 import { attackMap, formatAttack, writeUsecases, USECASES_ID } from './engine/attack.mjs';
 import { ask, formatAnswer, answerJson, staleFacts, stampFact, parseFact, buildCodeIndex } from './engine/ask.mjs';
 import { loadCodeIndex, HASH_V } from './engine/codeindex.mjs';
@@ -61,6 +62,16 @@ Explore (pull)
                                         the code treats as optional, accepted-value tables missing a
                                         form something sends. Handled negatives are not findings.
                                         --write saves the use cases as facet.usecases
+  habits <name> [--full]                the common-sense path: where a thing lives and its lookalikes
+                                        (--full: who creates, sets, checks, computes from, removes it)
+  habits <file>[:line] | --diff [--base R] | --scan [folder] [--limit 20]
+                                        places that break a habit of the code like them: a step, an
+                                        argument, a class member, a boundary or a condition that most
+                                        others have. At most 3 lines for a file or a change
+  habits --map [folder|file] [--limit 120]
+                                        for an audit: one line per function that looks up or changes
+                                        stored things, with the rules it declares, what it looks up
+                                        by, the conditions it tests and what it changes, side by side
   boot add "<command or file>" [--why ...] [--dir <folder>]
                                         record a way it starts that the repo can't show (brain/boot.yaml)
   search <words>                        find neurons (same ranking as ask), with their best code line
@@ -541,6 +552,19 @@ async function main() {
       if (flags.write && !a.cases.length) return console.log('No entry surfaces (routes, commands, jobs) found, so no use cases to record.');
       if (flags.write) { const n = writeUsecases(brain, a); buildIndex(brain); return console.log(`${n.version > 1 ? 'Refreshed' : 'Wrote'} ${USECASES_ID}: ${n.on_fire}`); }
       return console.log(flags.json ? JSON.stringify({ findings: a.findings, claims: a.claims, usecases: a.cases.map((u) => ({ file: u.s.file, line: u.s.line, name: u.s.name, kind: u.kind, guards: [...u.guards], writes: [...u.writes] })) }, null, 1) : formatAttack(a, { limit: num(flags.limit, 25) }));
+    }
+    case 'habits': {
+      const show = (xs, n) => xs.slice(0, n).map(leadLine).join('\n');
+      if (flags.diff) { const xs = changeLeads(brain, { base: flags.base === true ? undefined : flags.base }); return console.log(show(xs, num(flags.limit, 3)) || 'Nothing in this change breaks a habit of the code around it.'); }
+      if (flags.map) return console.log(factMap(brain, flags.map === true ? '' : String(flags.map).replace(/^\.\//, ''), { limit: num(flags.limit, 120) }));
+      if (flags.scan) {
+        const dir = flags.scan === true ? '' : String(flags.scan).replace(/^\.\//, ''), xs = mixed(pathLeads(brain, { only: (x) => x.f.file.startsWith(dir) })), n = num(flags.limit, 20);
+        return console.log(xs.length ? `${Math.min(n, xs.length)} of ${xs.length} places that differ from the code like them, strongest first. Each is a question to check, not a bug.\n${show(xs, n)}` : 'No place here differs from the code like it.');
+      }
+      if (!pos[0]) throw new UserError('Usage: habits <name> [--full] | habits <file> | habits --diff [--base <ref>] | habits --scan [folder] [--limit 20]');
+      const [file, line] = pos[0].split(/:(?=\d+$)/);
+      if (fs.existsSync(path.join(brain.root, file)) && /\.\w+$/.test(file)) return console.log(show(pathLeads(brain, { only: (x) => x.f.file === file && (!line || (x.f.line <= +line && (x.f.end || x.line) >= +line)) }), num(flags.limit, 3)) || 'Nothing here differs from the code like it.');
+      return console.log(lookup(brain, pos[0], { full: !!flags.full }));
     }
     case 'fact': return console.log(factCmd(brain, pos, flags));
     case 'index': { const r = buildCodeIndex(brain); if (!flags.quiet) console.log(`Code index: ${r.files} files, ${r.symbols} symbols, ${r.ms} ms (brain/.index/).${r.skipped ? `\nNot indexed: ${r.skipped}. Search those with grep.` : ''}`); return; }

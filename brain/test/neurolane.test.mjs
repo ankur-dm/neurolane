@@ -1686,3 +1686,22 @@ test('the main branch is the one the project sets, for the merge hook too', () =
   fs.appendFileSync(path.join(s.dir, 'brain/schema.yaml'), 'lanes:\n  main_branches: [develop]\n');
   assert.match(s.neurolane('lane', 'sync', '--if-main'), /No open lanes arrived via merge/);
 });
+
+test('habits: a place that breaks what the code like it does is named, and the map shows rules side by side', () => {
+  const s = sandbox(); seed(s);
+  fs.mkdirSync(path.join(s.dir, 'app'), { recursive: true });
+  const view = (n, { perm = "'orders:write'", scoped = true, audit = true } = {}) => `class ${n}View(ChangeView):\n    permission = ${perm}\n\n    def post(self, request):\n        order = Order.objects.get(${scoped ? 'event=request.event, ' : ''}code=request.code)\n        order.${n.toLowerCase()}_at = now()\n        order.save()\n${audit ? '        record_audit(order, request.user)\n' : ''}        notify_owner(order)\n        return done(order)\n`;
+  const names = ['Cancel', 'Refund', 'Approve', 'Extend', 'Expire', 'Resend', 'Split', 'Reopen'];
+  fs.writeFileSync(path.join(s.dir, 'app', 'views.py'), `class Order(Model):\n    code = Text()\n    event = Ref()\n\ndef record_audit(o, u):\n    log.info(o)\n    return o\n\ndef notify_owner(o):\n    mail(o)\n    return o\n\n${names.map((n, i) => view(n, { perm: i === 3 ? "'orders:read'" : undefined, scoped: i !== 5, audit: i !== 6 })).join('\n')}`);
+  s.git('add', '-A'); s.git('commit', '-qm', 'code');
+  const scan = s.neurolane('habits', '--scan', 'app');
+  assert.match(scan, /\[habit\] 7 of 8 places that call notify_owner\(\) also call record_audit\(\).*SplitView\.post doesn't/);
+  assert.match(scan, /\[argument\] 7 of 8 calls of Order…get\(\) pass event=/);
+  assert.match(scan, /\[member\] 7 of 8 classes here have permission = 'orders:write'.*ExtendView has 'orders:read'/);
+  assert.ok(s.neurolane('habits', 'app/views.py').trim().split('\n').length <= 3, 'a file gets at most three lines');
+  const map = s.neurolane('habits', '--map', 'app');
+  assert.match(map, /ExtendView\.post \| permission='orders:read' \| Order\(event,code\)/);
+  assert.match(map, /ResendView\.post \| permission='orders:write' \| Order\(code\)/);
+  assert.match(s.neurolane('habits', 'post'), /post is 8 different things/);
+  assert.match(s.neurolane('habits', 'record_audit'), /record_audit: app\/views\.py:5\./);
+});
