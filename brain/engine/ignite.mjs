@@ -62,6 +62,13 @@ export function contentScores(idx, text) {
   return out;
 }
 
+// How many different words of the ask a note's text holds.
+function sharedWords(idx, text, id) {
+  const tf = contentIndex(idx).docs.get(id)?.tf;
+  if (!tf) return 0;
+  return new Set(tokens(text.replace(/([a-z])([A-Z])/g, '$1 $2')).map(lightStem).filter((w) => w.length > 2 && !STOP.has(w) && !/^\d+$/.test(w) && tf.has(w))).size;
+}
+
 export function matchSeeds(brain, idx, { text = '', files = [], code = '', signal }) {
   const seeds = new Map();
   const total = Object.keys(idx.nodes).length || 1;
@@ -98,7 +105,9 @@ export function matchSeeds(brain, idx, { text = '', files = [], code = '', signa
       for (const [id, w] of list) bump(id, w, `mentions symbol ${sym}`, w * rare);
     }
     // The notes whose text fits the ask best fire even when no listed term matched.
-    for (const [id, s] of [...contentScores(idx, text)].sort((x, y) => y[1] - x[1]).slice(0, 5)) if (!seeds.has(id) && s >= 0.6) bump(id, 0.5, 'its text fits the ask', 0);
+    // The score is relative to the best note, so an ask with nothing to go by ("work through the
+    // list") still has a best one: a single word in common is no fit.
+    for (const [id, s] of [...contentScores(idx, text)].sort((x, y) => y[1] - x[1]).slice(0, 5)) if (!seeds.has(id) && s >= 0.6 && sharedWords(idx, text, id) >= 2) bump(id, 0.5, 'its text fits the ask', 0);
     // A neuron pinned to an ask's intent (e.g. the bug-fix rule on every bug ask) always fires.
     const intents = askIntents(brain.schema.ignition, text);
     if (intents.length) {

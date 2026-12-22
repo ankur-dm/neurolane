@@ -220,6 +220,15 @@ test('after a compaction the notes and rules for the work in progress come back'
   assert.match(ctx(s.hook('session', { session_id: 'k', source: 'resume' })), /^\[brain\] Open change lane [^\n]*$/);
 });
 
+test('an ask that only points at a plan says to fetch notes per step, and fires no loose fit', () => {
+  const s = sandbox(); seed(s);
+  fs.writeFileSync(path.join(s.dir, 'PLAN.md'), '1. stricter signup validation\n');
+  const out = ctx(s.hook('prompt', { session_id: 'p', prompt: 'Work through all steps in PLAN.md, one after the other.' }));
+  assert.match(out, /PLAN\.md describes the work.*Before each step of it, run `node brain\/neurolane\.mjs ignite --text/s);
+  assert.doesNotMatch(out, /its text fits the ask|No neuron matched/);
+  assert.doesNotMatch(ctx(s.hook('prompt', { session_id: 'p', prompt: 'Work through NOPE.md for signup' })), /describes the work/);
+});
+
 test('Codex patches go through the gate and the lane; Gemini gets its own event names', () => {
   const s = sandbox(); seed(s);
   const patch = (f) => ({ session_id: 'x', tool_name: 'apply_patch', tool_input: { command: `*** Begin Patch\n*** Update File: ${f}\n@@\n+export function validateSignup() {}\n*** End Patch` } });

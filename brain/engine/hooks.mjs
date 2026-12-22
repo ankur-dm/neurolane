@@ -162,7 +162,12 @@ export async function onPrompt(brain) {
   beat(brain, 'UserPromptSubmit');
   if (!brain.exists()) return;
   const prompt = input.prompt || '';
-  const res = ignite(brain, { text: prompt });
+  // The work is described in a file the ask names (a plan, a list of tickets): this hook sees only
+  // the pointer, so the notes for each piece have to be fetched when that piece is up.
+  const plan = safe(() => (prompt.match(/[\w./-]+\.(?:md|mdx|txt|rst)\b/gi) || []).find((f) => { const rel = relPath(brain, f); return rel && !rel.startsWith('..') && fs.statSync(path.join(brain.root, rel), { throwIfNoEntry: false })?.isFile(); }));
+  const res = ignite(brain, { text: prompt, remember: !plan });
+  // Such an ask is mostly words about working ("go through all of it"): only notes it names count.
+  if (plan) { res.fired = res.fired.filter((f) => f.seed && f.why !== 'its text fits the ask').slice(0, 3); res.still = []; }
   if (prompt.trim()) {
     const st = brain.loadState();
     st.ask = prompt.trim().replace(/\s+/g, ' ').slice(0, 400);
@@ -202,8 +207,9 @@ export async function onPrompt(brain) {
   if (brain.schema.lanes.required_for_code_edits && brain.schema.lanes.auto_open === false && !currentLane(brain)) {
     parts.push(`[brain] No change lane is open on branch ${brain.branch()}. If this request changes code: validate it against the neurons above, then run \`node brain/neurolane.mjs lane open --ask "<the ask>"\`, add provisional neurons/links for what changes, and mark replaced neurons with \`lane remove <id>\`. Code edits are blocked until the lane exists.`);
   }
+  if (plan) parts.push(`[brain] ${plan} describes the work, and these notes know only your request. Before each step of it, run \`${CLI} ignite --text "<what that step asks>"\`: it brings the rules and code for that step.`);
   // Nothing matched: say once what to do instead of a blind code search.
-  if (!fired && tokens(prompt).length >= 3) parts.unshift(`[brain] No neuron matched this request. Before searching the code, run \`${CLI} search <words>\` or \`${CLI} overview\`; if the brain lacks what you then find, add it.`);
+  if (!fired && !plan && tokens(prompt).length >= 3) parts.unshift(`[brain] No neuron matched this request. Before searching the code, run \`${CLI} search <words>\` or \`${CLI} overview\`; if the brain lacks what you then find, add it.`);
   emit('UserPromptSubmit', parts.join('\n\n'));
 }
 
