@@ -11,6 +11,7 @@ import { ignite, formatIgnition } from './engine/ignite.mjs';
 import { review, formatCodeReview, reviewJson } from './engine/review.mjs';
 import { bootMap, formatBoot, writeBoot, BOOT_ID } from './engine/boot.mjs';
 import { bootAdd } from './engine/launch.mjs';
+import { splitRelease, releasePart, releaseLeft } from './engine/release.mjs';
 import { rules, rulesFor, gaps, ruleTitles, readMany } from './engine/rules.mjs';
 import { sweep, pick, split, partFiles, unread, sweepStatus, forget, readShare } from './engine/sweep.mjs';
 import { pathLeads, leadLine, lookup, changeLeads, mixed, factMap, answer } from './engine/habits.mjs';
@@ -47,6 +48,11 @@ Explore (pull)
                                         changed definition with its callers, calls whose arguments
                                         no longer fit the signature they call, facts the change
                                         touches, and the neurons and rules that own the files
+  review --split [n] [--base <ref>]     a change too big for one reader (a release, a long branch):
+                                        cut it into n even parts, one per agent, each changed place
+                                        with the unchanged code that relies on it. Then each agent:
+                                        review --part <number>, again until it is done;
+                                        review --left names what no agent was shown
   boot [--write] [--depth 4] [--json] [--limit 30]
                                         how the system starts: every launcher in the repo (Dockerfile,
                                         Makefile, justfile, scripts, npm, compose, CI, k8s, systemd,
@@ -571,6 +577,9 @@ async function main() {
       return console.log(flags.json ? JSON.stringify(answerJson(res), null, 1) : formatAnswer(brain, res));
     }
     case 'review': {
+      if (flags.split) return console.log(splitRelease(brain, { base: flags.base === true ? undefined : flags.base, n: num(flags.split === true ? undefined : flags.split, undefined) }));
+      if (flags.part) return console.log(releasePart(brain, num(flags.part, 0), { chars: num(flags.chars, undefined) }));
+      if (flags.left) return console.log(releaseLeft(brain));
       const r = review(brain, { base: flags.base === true ? undefined : flags.base, limit: num(flags.limit, 25) });
       return console.log(flags.json ? JSON.stringify(reviewJson(r), null, 1) : formatCodeReview(r));
     }

@@ -1761,6 +1761,28 @@ test('habits --ok: an answered question stays closed until its function changes'
   assert.match(s.neurolane('habits', '--scan', 'app'), /listed twice/);
 });
 
+test('review --split: a release is cut into parts, each change with the unchanged code that relies on it', () => {
+  const s = sandbox();
+  s.neurolane('init', '--vision', 'v');
+  const put = (f, t) => { fs.mkdirSync(path.dirname(path.join(s.dir, f)), { recursive: true }); fs.writeFileSync(path.join(s.dir, f), t); };
+  put('app/store.py', 'def load_row(row):\n    return {"row_title": row[0], "size": int(row[1])}\n\n\ndef keep(x):\n    return x\n');
+  put('app/changes.py', 'def total(a, b):\n    return a + b\n');
+  put('app/page.py', 'from app.store import load_row\n\n\ndef show_page(row):\n    data = load_row(row)\n    return data["row_title"].upper()\n');
+  s.git('add', '-A'); s.git('commit', '-qm', 'base');
+  put('app/store.py', 'def load_row(row):\n    return {"name": row[0], "size": int(row[1])}\n\n\ndef keep(x: int) -> int:\n    return x\n');
+  put('app/changes.py', 'def total(a, b):\n    return a - b\n');
+  s.git('add', '-A'); s.git('commit', '-qm', 'release');
+  assert.match(s.neurolane('review', '--split', '1', '--base', 'HEAD~1'), /^2 changed places against HEAD~1, in 1 part/); // the added types change nothing
+  assert.match(s.neurolane('review', '--left'), /part 1: 2 of 2 not shown: app\/changes\.py/);
+  const p = s.neurolane('review', '--part', '1');
+  assert.match(p, /return a - b/);
+  assert.match(p, /uses of load_row:\n {4}app\/page\.py:5/);
+  assert.match(p, /no longer here, still used: row_title\n {4}app\/page\.py:6/);
+  assert.match(p, /this was the last page/);
+  assert.match(s.neurolane('review', '--part', '1'), /Part 1 is done/);
+  assert.match(s.neurolane('review', '--left'), /Every changed place was shown/);
+});
+
 test('rules --titles: the agent chooses from every rule, reads several at once, and is told so once', () => {
   const s = sandbox();
   s.neurolane('init', '--vision', 'v');
