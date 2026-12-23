@@ -58,7 +58,7 @@ export function readTables(brain) {
       const head = lines.slice(s.line - 1, Math.min(end, s.line + 6)).join(' ').match(/^[^({]*[({]?([^:{]*)/)?.[1] || '';
       const c = { name: s.name, file, line: s.line, end, bases: [...head.matchAll(/\b([A-Z]\w+)\b/g)].map((m) => m[1]), inner: syms.filter((x) => x !== s && x.line > s.line && x.end <= s.end && x.kind !== 'class') };
       if (syms.some((x) => x !== s && x.line < s.line && x.end >= s.end)) continue; // options inside a class, not a class of its own
-      const depth = (l) => l.search(/\S/), first = lines.slice(s.line, end).find((l) => l.trim() && !comment(l)), own = first ? depth(first) : 0;
+      const depth = (l) => l.search(/\S/), own = Math.min(...lines.slice(s.line, end).filter((l) => l.trim() && !comment(l) && depth(l) > depth(lines[s.line - 1]) && /^\s+[\w@]+/.test(l)).map(depth), 99); // the head of a class can go on over several lines, indented deeper
       c.table = lines.slice(s.line, end).some((l) => (PY_COL.test(l) && depth(l) === own) || TAGGED.test(l)) || lines.slice(Math.max(0, s.line - 4), end).some((l) => DECORATED.test(l));
       classes.push(c);
     }
@@ -90,7 +90,7 @@ export function readTables(brain) {
 }
 
 // The declaration without its methods, comments and prose: columns, rules, options.
-function declared(t) {
+export function declared(t) {
   const hidden = new Set(); for (const s of t.inner) for (let i = s.line; i <= s.end; i++) hidden.add(i);
   const out = []; let doc = null;
   for (let i = t.line; i <= t.end; i++) {

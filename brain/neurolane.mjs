@@ -14,6 +14,7 @@ import { bootAdd } from './engine/launch.mjs';
 import { tableList, tablePage, runChecks } from './engine/tables.mjs';
 import { splitRelease, releasePart, releaseLeft } from './engine/release.mjs';
 import { rules, rulesFor, gaps, ruleTitles, readMany } from './engine/rules.mjs';
+import { startProbe, scout, suspect, judge, verdict, probeReport } from './engine/probe.mjs';
 import { sweep, pick, split, partFiles, unread, sweepStatus, forget, readShare } from './engine/sweep.mjs';
 import { pathLeads, leadLine, lookup, changeLeads, mixed, factMap, answer } from './engine/habits.mjs';
 import { attackMap, formatAttack, writeUsecases, USECASES_ID } from './engine/attack.mjs';
@@ -627,6 +628,16 @@ async function main() {
     case 'tables': {
       const [one] = pos;
       return console.log(!one || fs.existsSync(path.join(brain.root, one)) ? tableList(brain, one || '') : tablePage(brain, pos, { chars: num(flags.chars, undefined) }));
+    }
+    case 'probe': {
+      const [step, ...rest] = pos;
+      if (step === 'start') return console.log(startProbe(brain, { base: flags.base === true ? 'HEAD' : flags.base, dirs: rest.map((d) => d.replace(/^\.\//, '').replace(/\/$/, '')), chars: num(flags.chars, undefined), all: !!flags.all }));
+      if (step === 'scout') return console.log(scout(brain, rest[0], num(flags.page, 0)));
+      if (step === 'suspect') return console.log(suspect(brain, rest[0], rest.slice(1).join(' '), { why: flags.why === true ? '' : flags.why, by: flags.by === true ? '' : flags.by }));
+      if (step === 'judge') return console.log(judge(brain, { share: flags.share === true ? '' : flags.share }));
+      if (step === 'verdict') return console.log(verdict(brain, rest));
+      if (step === 'report') return console.log(probeReport(brain));
+      throw new UserError('Usage: probe start [--base <ref>] [folder ...] | scout <part><a|b> | suspect <file:line> "..." --why "..." | judge [--share 1/3] | verdict <n> real|old|no|open "..." | report');
     }
     case 'checks': {
       if (pos.shift() !== 'run') throw new UserError('Usage: checks run ["<test command>"] [--with <test files>] [--base <older ref>]');

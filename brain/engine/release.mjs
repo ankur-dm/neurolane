@@ -24,19 +24,27 @@ const bare = (ls) => ls.filter((l) => !/^\s*(?:#(?!!)|\/\/|\*)/.test(l)).join(' 
   .replace(/\bdef\s+(\w+)\s*\((.*?)\)\s*(?:->[^:]+)?:/g, (_, n, a) => `def ${n}(${a.replace(/(\w+)\s*:\s*(?:[^,=[]|\[[^\]]*\])+/g, '$1')}):`)
   .replace(/["'`]/g, '"').replace(/\s+/g, '').replace(/,(?=[)\]}])/g, '');
 
-function readHunks(brain, sha, x) {
-  const out = [], diff = brain.git(['diff', '-U3', '-w', '--ignore-blank-lines', '-M', sha, '--', ...(x.old && x.old !== x.file ? [x.old] : []), x.file]) || '';
-  let h = null, a = 0, b = 0;
+// In a page template only the logic and the hooks other code holds on to can break something; the
+// rest is how it looks.
+const MARKUP = /\.(html?|tmpl|jinja2?|j2|vue|erb|hbs|twig)$/i;
+const logic = (ls) => (ls.join(' ').match(/\{%.*?%\}|\{\{.*?\}\}|<%.*?%>|\b(?:name|href|action|src|method|value|for|enctype|[@:]?on\w+|v-[\w-]+|data-[\w-]+)\s*=\s*(?:"[^"]*"|'[^']*')/g) || []).join(' ').replace(/["'\s]+/g, ' ');
+
+// All hunks by file, read in one go: asking git once per file takes a minute on a large release.
+function readHunks(brain, sha) {
+  const by = new Map(), diff = brain.git(['-c', 'core.quotepath=off', 'diff', '-U3', '-w', '--ignore-blank-lines', '-M', '--src-prefix=a/', '--dst-prefix=b/', sha]) || '';
+  let h = null, a = 0, b = 0, was = '', file = null;
   for (const l of diff.split('\n')) {
+    if (l.startsWith('diff --git ')) { h = null; file = null; was = ''; continue; }
     const m = l.match(/^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/);
-    if (m) { a = Number(m[1]); b = Number(m[2]); out.push(h = { file: x.file, line: b, rows: [], gone: [], add: [], at: new Set() }); continue; }
-    if (!h || /^\\/.test(l)) continue;
+    if (!h && !m) { const q = l.match(/^(---|\+\+\+) (?:[ab]\/)?(.*?)\t?$/); if (q?.[1] === '---') was = q[2]; else if (q) { file = q[2] === '/dev/null' ? was : q[2]; by.set(file, []); } continue; }
+    if (m) { a = Number(m[1]); b = Number(m[2]); by.get(file)?.push(h = { file, line: b, rows: [], gone: [], add: [], at: new Set() }); continue; }
+    if (/^\\/.test(l)) continue;
     const c = l[0] || ' ', t = l.slice(1);
     if (c === '-') { h.gone.push(t); h.at.add(b); h.rows.push(`      - ${t}`); a++; }
     else if (c === '+') { h.add.push(t); h.at.add(b); h.rows.push(`${String(b).padStart(5)} + ${t}`); b++; }
     else { h.rows.push(`${String(b).padStart(5)}   ${t}`); a++; b++; }
   }
-  return out;
+  return by;
 }
 
 // Every word of the code as it is now, with the lines it stands on (strings too: a key or a column
@@ -58,20 +66,27 @@ export function releaseUnits(brain, base) {
   const { by, text } = wordLines(code, brain.root), syms = new Map();
   for (const s of allSymbols(code)) if (s.kind !== 'file') (syms.get(s.file) || syms.set(s.file, []).get(s.file)).push(s);
   const defs = new Map(); for (const xs of syms.values()) for (const s of xs) if (!TESTY(s.file)) (defs.get(s.name) || defs.set(s.name, []).get(s.name)).push(s);
+  const all = [], hunks = readHunks(brain, b.sha);
+  // A name the release takes away in one place and defines in another was moved, not invented.
+  const DEF = /^\s*(?:export\s+)?(?:async\s+)?(?:def|class|func|function|fn)\s+(\w+)/, wasThere = new Set([...hunks.values()].flat().flatMap((h) => h.gone.map((l) => l.match(DEF)?.[1]).filter(Boolean)));
   const said = new Set(); // one listing per name and file: the next hunk of that file has it above
   for (const x of files) {
     if (TESTY(x.file) || NOT_REVIEWED.test(x.file)) continue;
     if (PROSE.test(x.file)) { skipped.files.push(x.file); continue; }
-    for (const h of readHunks(brain, b.sha, x)) {
+    for (const h of hunks.get(x.file) || []) {
+      all.push(h);
       const real = (ls) => ls.filter((l) => l.trim() && !IMPORT.test(l));
-      if (!h.gone.length && !real(h.add).length || bare(h.gone) === bare(h.add)) { skipped.layout++; continue; }
+      if (!h.gone.length && !real(h.add).length || bare(h.gone) === bare(h.add) || MARKUP.test(h.file) && logic(h.gone) === logic(h.add)) { skipped.layout++; continue; }
+      // A new file broke nothing that worked before, unless its code came from elsewhere: only its
+      // outline is shown.
+      if (!x.old && CODE_EXT.test(h.file)) { let keep = false, d = 0; const rows = h.rows.filter((r, i) => { const l = h.add[i] ?? '', n = l.match(DEF)?.[1], w = l.search(/\S/); if (n) { d = w; keep = wasThere.has(n) && !/^(__\w+__|Meta)$/.test(n); return true; } if (w >= 0 && w <= d) keep = false; return keep; }); h.rows = [...rows, rows.length < h.rows.length ? '      (new file: the bodies of what is wholly new are left out)' : ''].filter(Boolean); if (rows.length === 0) { skipped.layout++; continue; } }
       const own = (syms.get(h.file) || []).filter((s) => [...h.at].some((n) => s.line <= n && s.end >= n));
       const names = own.filter((s) => s.kind !== 'class' || h.at.has(s.line));
       h.names = [...new Set(names.map((s) => s.name))]; h.cls = own.find((s) => s.kind === 'class')?.name || '';
       const inside = (f, n) => f === h.file && n >= h.line - 1 && n <= h.line + h.rows.length + 1;
       const line = ([f, n]) => `${f === h.file ? '' : f}:${n} ${(text.get(f)?.[n - 1] || '').trim().slice(0, 120)}`;
-      // Nearest first: the same file, the same folder, then the rest.
-      const near = (f) => (f === h.file ? 0 : path.dirname(f) === path.dirname(h.file) ? 1 : 2);
+      // Nearest first: the same file, then by how much of the folder path is shared.
+      const here = h.file.split('/'), near = (f) => { if (f === h.file) return 0; const q = f.split('/'); let k = 0; while (k < q.length - 1 && q[k] === here[k]) k++; return 1 + here.length - k; };
       const show = (w, at, max) => { const xs = at.sort((p, q) => near(p[0]) - near(q[0])); return xs.slice(0, max).map((y) => `    ${line(y)}`).join('\n') + (xs.length > max ? `\n    and ${xs.length - max} more` : ''); };
       const isDef = (f, n) => (syms.get(f) || []).some((s) => s.line === n);
       const deps = [];
@@ -87,13 +102,45 @@ export function releaseUnits(brain, base) {
         .map((w) => [w, (by.get(w) || []).filter(([f, l]) => !inside(f, l))]).filter(([, at]) => at.length && at.length <= COMMON).sort((p, q) => p[1].length - q[1].length)
         .filter(([w]) => !said.has(`${h.file} ${w}`)).slice(0, GONE);
       for (const [w] of lost) said.add(`${h.file} ${w}`);
-      for (const [w, at] of lost) deps.push(`  no longer here, still used: ${w}\n${show(w, at, 3)}`);
+      for (const [w, at] of lost) {
+        // A key taken away is missed where it is read as a key, an attribute where it is read as one.
+        const form = [new RegExp(`['"\`]${w.replace(/\$/g, '\\$')}['"\`]`), new RegExp(`\\.${w.replace(/\$/g, '\\$')}\\b`)].find((r) => h.gone.some((l) => r.test(l))), same = form ? at.filter(([f, l]) => form.test(text.get(f)?.[l - 1] || '')) : [];
+        deps.push(`  no longer here, still used: ${w}\n${show(w, same.length ? same : at, 3)}`);
+      }
       const head = `== ${h.file}:${h.line}${h.names.length ? ` ${h.cls && !h.names.includes(h.cls) ? `${h.cls}.` : ''}${h.names.slice(0, 4).join(', ')}` : ''}`;
       units.push({ file: h.file, line: h.line, name: h.names[0] || '', text: [head, ...h.rows, ...deps].join('\n') });
     }
   }
+  units.push(...halfDone(all, by, text, syms));
   return { base: b, units, skipped };
 }
+
+// The release moves from one name to another in several places (a call that now commits, a renamed
+// key). Where the old name still stands may be right, or the place that was forgotten: nothing in the
+// diff shows it, because there nothing changed.
+function halfDone(hunks, by, text, syms) {
+  const moves = new Map(), toks = (l) => l.match(/[A-Za-z_$][\w$]*|\S/g) || [];
+  for (const h of hunks) for (const g of h.gone) {
+    const a = toks(g); if (a.length < 4 || IMPORT.test(g)) continue;
+    for (const d of h.add) {
+      const c = toks(d); if (c.length !== a.length) continue;
+      const diff = a.map((x, i) => i).filter((i) => a[i] !== c[i]); if (diff.length !== 1) continue;
+      const [x, y] = [a[diff[0]], c[diff[0]]]; if (!/^[A-Za-z_$][\w$]+$/.test(x) || !/^[A-Za-z_$][\w$]+$/.test(y)) continue;
+      const ctx = a[diff[0] - 1] === '.' || a[diff[0] + 1] === '(' ? `${a[diff[0] - 1] === '.' ? `${a[diff[0] - 2]}.` : ''}${x}${a[diff[0] + 1] === '(' ? '(' : ''}` : x, k = `${ctx}\0${y}`;
+      (moves.get(k) || moves.set(k, { x, y, ctx, at: new Set() }).get(k)).at.add(`${h.file}:${h.line}`); break;
+    }
+  }
+  const out = [];
+  for (const m of [...moves.values()].sort((a, b) => b.at.size - a.at.size)) {
+    if (m.at.size < 3) continue;
+    const near = new Set([...m.at].map((p) => path.dirname(p.split(':')[0])));
+    const left = (by.get(m.x.length > 3 ? m.x : '') || (m.x.length <= 3 ? shortUses(m.ctx, text) : [])).filter(([f, n]) => near.has(path.dirname(f)) && (text.get(f)?.[n - 1] || '').replace(/\s/g, '').includes(m.ctx));
+    if (!left.length || left.length > Math.max(12, m.at.size * 5)) continue;
+    out.push({ file: left[0][0], line: left[0][1], name: m.x, text: [`== FORGOTTEN? The change turns ${m.ctx} into ${m.y} in ${m.at.size} places (${[...m.at].slice(0, 4).join(', ')}). Still the old one here; right, or left behind?`, ...left.slice(0, 90).map(([f, n]) => `  ${f}:${n} ${(syms.get(f) || []).filter((q) => q.line < n && q.end >= n && q.kind !== 'class').map((q) => q.name)[0] || ''}: ${(text.get(f)[n - 1] || '').trim().slice(0, 110)}`)].join('\n') });
+  }
+  return out.slice(0, 15);
+}
+function shortUses(ctx, text) { const out = []; for (const [f, ls] of text) ls.forEach((l, i) => { if (l.replace(/\s/g, '').includes(ctx)) out.push([f, i + 1]); }); return out; }
 
 const planFile = (brain) => path.join(indexDir(brain), 'release.json');
 const shownFile = (brain, k) => path.join(indexDir(brain), `release-${k}.json`);
