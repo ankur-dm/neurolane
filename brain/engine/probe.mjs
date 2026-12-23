@@ -1,7 +1,7 @@
 // Hunting faults in a release or in a whole product the way a red team works through a target: many
 // scouts read closely, one part each, and only file suspicions; one judge, who read none of it,
-// proves or refutes each suspicion from the code. Scouting takes attention, not wisdom, so a small
-// cheap model does it, twice over with different questions. Judging takes wisdom but little reading,
+// proves or refutes each suspicion from the code. Scouting takes attention more than wisdom, so a small
+// cheap model does it, more than once and with different questions. Judging takes wisdom but little reading,
 // because every suspicion comes with the code it is about. Nothing passes from one to the other but
 // what is written on disk: parts, suspicions, verdicts. So the judge's memory stays small, no part is
 // forgotten, and whoever comes later sees what was already refuted and why.
@@ -35,6 +35,9 @@ const LOOKS = {
   product: [
     'Work out from what is stored (tables, their columns, required, unique and allowed values, links) what must obviously hold when a record is made, read, changed and removed, and ask of each function here whether it does: all given fields saved and none dropped, the right record picked, duplicates and bad values refused and good ones accepted, children and links taken care of, totals and dates right, nothing left behind. Take each column in turn: who writes it, who reads it, do they mean the same by it?',
     'Take the side of the one it hurts: may this person do this to this record, also through the list, the bulk action, the export or the job; does the filter hold for another owner, group or tenant; is what was removed, withdrawn, expired or hidden still counted, shown or allowed; the second call, the empty list, the last item, the boundary value. Then hold each function next to the ones like it: a filter, a check, a field or a step they all have and this one lacks, or two places that compute the same thing and disagree.',
+    // Without an older version to hold it against, a missing step leaves no trace in the code. The
+    // smallest models read over most of those, so one more look goes to the next model up.
+    'What is missing leaves no trace on the page, so do not start from the code. For each function say first, from its name, its callers and what is stored, every step it must do in full: which records in which states it may touch (and which not: removed, hidden, decided, someone else\'s), which links it has to make or clear first, what has to be claimed, freed, counted, copied, reset or announced. Then read it and tick the steps off; one that is not there is a suspicion. Do the same for properties, queries, counts and handlers of events, which look too small to be wrong. Where one rule is written twice, as code and as a query or in two functions, compare them condition by condition.',
   ],
 };
 const RULES = 'Write one short line for each place in your own words: what it must guarantee, who relies on it, holds or not. That is how you notice. File each suspicion at once, one command each: `probe suspect <file>:<line> "<what goes wrong, for whom, when>" --why "<the code that shows it: file:line and what it says>"`. File it also when you are only fairly sure: someone else checks it. A check, default, wait or cleanup that is gone or missing is always filed, also when you believe nothing needs it: say who would. Do not file style, missing tests, or a changed interface nothing uses.';
@@ -67,7 +70,8 @@ export function startProbe(brain, { base, dirs = [], chars = PART, all = false }
   fs.writeFileSync(planFile(brain), JSON.stringify({ mode, sha, label, parts: made.map((p) => p.units) }));
   const where = (p) => { if (p.units[0].text.startsWith('== TABLE')) return [...new Set(p.units.map((u) => u.name))].slice(0, 9).join(', '); const by = new Map(); for (const u of p.units) { const d = path.dirname(u.file); by.set(d, (by.get(d) || 0) + 1); } return [...by].sort((a, b) => b[1] - a[1]).slice(0, 4).map(([d]) => d).join(', '); };
   return [`${units.length} places in ${made.length} parts: ${label}.${left}`, ...made.map((p, k) => `${k + 1}. ${p.units.length} places, ${pagesOf(brain, p.units, mode).length} pages: ${where(p)}`),
-    '', `Now start ${made.length * 2} scouts side by side, on the smallest model you have: for each part one with look a and one with look b. Tell each only this:`,
+    '', mode === 'release' ? `Now start ${made.length * 2} scouts side by side, on the smallest model you have: for each part one with look a and one with look b. Tell each only this:`
+      : `Now start ${made.length * 3} scouts side by side: for each part one with look a and one with look b on the smallest model you have, and one with look c on the next model up. Tell each only this:`,
     `"In this repo run \`node brain/neurolane.mjs probe scout <part><look>\`, for example 1a, and do what it says until it says you are done. Change no code; its own commands may write their notes."`,
     'You read none of the code meanwhile. Then `probe judge`.'].join('\n');
 }
@@ -159,13 +163,14 @@ function pagesOf(brain, units, mode) {
 }
 
 export function scout(brain, who, page = 0) {
-  const p = plan(brain), [, k, look] = String(who).match(/^(\d+)([ab])$/) || [], units = p.parts[k - 1];
-  if (!units) throw new UserError(`Name a part and a look: probe scout 1a to ${p.parts.length}b.`);
+  const p = plan(brain), [, k, look] = String(who).match(/^(\d+)([a-z])$/) || [], units = p.parts[k - 1];
+  const looks = LOOKS[p.mode], q = looks[(look || '').charCodeAt(0) - 97];
+  if (!units || !q) throw new UserError(`Name a part and a look: probe scout 1a to ${p.parts.length}${'abc'[looks.length - 1]}.`);
   const pages = pagesOf(brain, units, p.mode), shown = read(path.join(dirOf(brain), 'shown.jsonl')).filter((x) => x.who === who).map((x) => x.page);
   page ||= (pages.findIndex((_, i) => !shown.includes(i + 1)) + 1) || pages.length + 1;
   if (page > pages.length) { const n = read(path.join(dirOf(brain), 'suspects.jsonl')).filter((x) => x.who === who).length; return `You are done: all ${pages.length} pages of ${who} were shown, ${n} suspicions filed. Answer with just that number.`; }
   add(brain, 'shown', { who, page });
-  return [pages[page - 1], '', `-- Part ${who}, page ${page} of ${pages.length}. ${LOOKS[p.mode]['ab'.indexOf(look)]}`,
+  return [pages[page - 1], '', `-- Part ${who}, page ${page} of ${pages.length}. ${q}`,
     `-- Go through this page place by place before you go on. ${RULES.replace('probe suspect', `node brain/neurolane.mjs probe suspect --by ${who}`)}`, `-- Then: node brain/neurolane.mjs probe scout ${who}`].join('\n');
 }
 
@@ -217,8 +222,10 @@ const JUDGE = {
   product: 'real = in a case that can happen the product gives a wrong result, loses or keeps data it should not, refuses what it should accept, or lets someone do or see what they may not.',
 };
 export function judge(brain, { share = '' } = {}) {
-  const [k, m] = /^\d+\/\d+$/.test(share) ? share.split('/').map(Number) : [1, 1], files = [...new Set(groups(brain).map((g) => g.file))].sort();
-  const p = plan(brain), done = verdicts(brain), all = groups(brain).filter((g) => files.indexOf(g.file) % m === k - 1), todo = all.filter((g) => !done.has(g.id)).sort((a, b) => b.by - a.by || (a.file < b.file ? -1 : 1)), out = []; let z = 1800, n = 0;
+  const [k, m] = /^\d+\/\d+$/.test(share) ? share.split('/').map(Number) : [1, 1];
+  // By the file's name, not its place in a list: a suspicion filed meanwhile must not move files between judges.
+  const mine = (f) => [...f].reduce((h, c) => (h * 31 + c.charCodeAt(0)) >>> 0, 7) % m === k - 1;
+  const p = plan(brain), done = verdicts(brain), all = groups(brain).filter((g) => mine(g.file)), todo = all.filter((g) => !done.has(g.id)).sort((a, b) => b.by - a.by || (a.file < b.file ? -1 : 1)), out = []; let z = 1800, n = 0;
   if (!all.length) return 'No suspicions filed yet.';
   if (!todo.length) return `Every suspicion has a verdict (${all.length}). \`probe report\` lists them.`;
   // One file's suspicions together: the code around them is read once.
@@ -249,10 +256,10 @@ export function verdict(brain, args) {
 export function probeReport(brain) {
   const p = plan(brain), done = verdicts(brain), all = groups(brain), of = (is) => all.filter((g) => done.get(g.id)?.is === is), shown = read(path.join(dirOf(brain), 'shown.jsonl'));
   const line = (g) => `${g.id}. ${g.file}:${g.line}${g.s ? ` ${g.s.name}` : ''}: ${done.get(g.id).why}`;
-  const unread = p.parts.flatMap((u, k) => ['a', 'b'].map((l) => { const who = `${k + 1}${l}`, n = pagesOf(brain, u, p.mode).length, s = new Set(shown.filter((x) => x.who === who).map((x) => x.page)).size; return s < n ? `${who} ${s} of ${n} pages` : null; })).filter(Boolean);
+  const unread = p.parts.flatMap((u, k) => LOOKS[p.mode].map((_, i) => 'abc'[i]).map((l) => { const who = `${k + 1}${l}`, n = pagesOf(brain, u, p.mode).length, s = new Set(shown.filter((x) => x.who === who).map((x) => x.page)).size; return s < n ? `${who} ${s} of ${n} pages` : null; })).filter(Boolean);
   const open = all.filter((g) => !done.has(g.id) || done.get(g.id).is === 'open');
   return [`Probe of ${p.label}: ${all.length} suspicions, ${of('real').length} real, ${of('old').length} older than the change, ${of('no').length} refuted, ${open.length} open.`,
     ...of('real').map(line), ...(of('old').length ? ['Already so before:', ...of('old').map(line)] : []),
-    unread.length ? `Not read by its scout: ${unread.join(', ')}. Start those scouts again.` : 'Every part was read by both its scouts.',
+    unread.length ? `Not read by its scout: ${unread.join(', ')}. Start those scouts again.` : 'Every part was read by all its scouts.',
     open.length ? `Without a verdict: ${open.map((g) => g.id).join(', ')}.` : ''].filter(Boolean).join('\n');
 }
