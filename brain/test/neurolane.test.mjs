@@ -1783,6 +1783,43 @@ test('review --split: a release is cut into parts, each change with the unchange
   assert.match(s.neurolane('review', '--left'), /Every changed place was shown/);
 });
 
+test('tables: what a table promises beside every place that touches its records', () => {
+  const s = sandbox();
+  s.neurolane('init', '--vision', 'v');
+  const put = (f, t) => { fs.mkdirSync(path.dirname(path.join(s.dir, f)), { recursive: true }); fs.writeFileSync(path.join(s.dir, f), t); };
+  put('app/base.py', 'from django.db import models\n\n\nclass Stored(models.Model):\n    made_at = models.DateTimeField()\n');
+  put('app/models.py', 'from django.db import models\nfrom app.base import Stored\n\n\nclass Member(Stored):\n    """Someone."""\n    email = EmailField(unique=True)\n\n    class Meta:\n        ordering = ["email"]\n\n    def clean(self):\n        return 1\n\n\nclass Loan(Stored):\n    member = models.ForeignKey(Member, on_delete=models.CASCADE)\n');
+  put('app/api.py', 'from app.models import Member\n\n\nclass MemberForm(forms.Form):\n    email = forms.EmailField()\n\n\nclass MemberView(View):\n    queryset = Member.objects.all()\n\n\ndef join(email):\n    return Member.objects.create(email=email)\n\n\ndef leave(email):\n    found = Member.objects.get(email=email)\n    found.delete()\n');
+  put('store/schema.sql', 'CREATE TABLE audit (\n  id integer primary key,\n  who text not null\n);\n');
+  put('app/log.go', 'package app\n\nfunc Log(who string) {\n\tdb.Exec("INSERT INTO audit (who) VALUES (?)", who)\n}\n');
+  s.git('add', '-A'); s.git('commit', '-qm', 'base');
+  const all = s.neurolane('tables');
+  assert.match(all, /^4 tables/); // the form stores nothing
+  assert.match(all, /Member \(1\): 1 \/ 0 \/ 1, opened by MemberView/);
+  const p = s.neurolane('tables', 'Member', 'audit');
+  assert.match(p, /also has what Stored app\/base\.py:4 declares/);
+  assert.match(p, /email = EmailField\(unique=True\)/);
+  assert.match(p, /pointed at by: Loan \(member = models\.ForeignKey\(Member, on_delete=models\.CASCADE\)\)/);
+  assert.match(p, /made by: app\/api\.py: join:12/);
+  assert.match(p, /changed by: no direct place found, see what opens it/);
+  assert.match(p, /removed by: app\/api\.py: leave:16/);
+  assert.match(p, /made by: app\/log\.go: Log:3/);
+});
+
+test('checks run: failing on both versions is an old bug, failing only now a regression', () => {
+  const s = sandbox();
+  s.neurolane('init', '--vision', 'v');
+  const put = (f, t) => fs.writeFileSync(path.join(s.dir, f), t);
+  put('m.mjs', 'export const one = () => 1, two = () => 3;\n'); s.git('add', '-A'); s.git('commit', '-qm', 'old');
+  put('m.mjs', 'export const one = () => 0, two = () => 3;\n'); s.git('add', '-A'); s.git('commit', '-qm', 'new');
+  put('try.mjs', 'import { one, two } from "./m.mjs";\nlet bad = 0;\nfor (const [n, ok] of [["one", one() === 1], ["two", two() === 2], ["three", true]]) { if (!ok) { bad = 1; console.log(`FAILED ${n}`); } }\nprocess.exit(bad);\n');
+  const r = s.neurolane('checks', 'run', 'node try.mjs', '--with', 'try.mjs', '--base', 'HEAD~1');
+  assert.match(r, /fail only now, passed on HEAD~1 \(regressions\): one\n/);
+  assert.match(r, /fail on both .*: two\n/);
+  assert.match(s.neurolane('checks', 'run'), /fail now: one, two/); // kept
+  assert.equal(s.git('worktree', 'list').trim().split('\n').length, 1);
+});
+
 test('rules --titles: the agent chooses from every rule, reads several at once, and is told so once', () => {
   const s = sandbox();
   s.neurolane('init', '--vision', 'v');

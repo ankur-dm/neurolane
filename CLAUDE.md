@@ -10,7 +10,7 @@ Commands run as `node brain/neurolane.mjs <command>` (`help` lists them). Detail
 - **Without hooks:** run `ignite --text "<the ask>"` at the start of every ask, `ignite --files <path>` after an edit, and `gate <path>` before one.
 - **When the work moves on** to a part the notes so far don't cover (a later step of a long job, another module), run `ignite --text "<that step>"` before you search. After a context reset, run it for the step you are on.
 - **More than 40 team rules** (the first note says so): run `rules --titles` once, pick by meaning what may bind any step of the job, then `read <name> <name> ...` in one call.
-- **A question** gets one call: `ask "<question>"` (exact lines, owner, rules). **A review:** `review [--base <ref>]`, then the diff; for a release or another diff too big for one reader, `review --split`. **Code that may already be broken:** `attack`. **How it starts:** `boot`. These need no lane and no other brain commands.
+- **A question** gets one call: `ask "<question>"` (exact lines, owner, rules). **A review:** `review [--base <ref>]`, then the diff; for a release or another diff too big for one reader, `review --split`. **Code that may already be broken:** `attack`. **Does what we store work as it obviously should:** `tables`. **How it starts:** `boot`. These need no lane and no other brain commands.
 - Trust the code where a note and the code differ. If nothing fired, try `search <words>`, then search the code.
 - Subagents you start should begin from the brain too.
 

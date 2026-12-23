@@ -11,6 +11,7 @@ import { ignite, formatIgnition } from './engine/ignite.mjs';
 import { review, formatCodeReview, reviewJson } from './engine/review.mjs';
 import { bootMap, formatBoot, writeBoot, BOOT_ID } from './engine/boot.mjs';
 import { bootAdd } from './engine/launch.mjs';
+import { tableList, tablePage, runChecks } from './engine/tables.mjs';
 import { splitRelease, releasePart, releaseLeft } from './engine/release.mjs';
 import { rules, rulesFor, gaps, ruleTitles, readMany } from './engine/rules.mjs';
 import { sweep, pick, split, partFiles, unread, sweepStatus, forget, readShare } from './engine/sweep.mjs';
@@ -91,6 +92,15 @@ Explore (pull)
                                         --titles [--page n]: every team rule by its title, to choose
                                         the ones that bind a job and read them in one call
                                         --gaps [page]: functions no rule is about, to write rules for
+  tables [folder]                       every table the product keeps, and how many places make, change
+                                        and remove its records
+  tables <name> <name> ...              what those tables promise (columns, rules, what points at them)
+                                        beside every place that makes, reads, changes or removes their
+                                        records: enough to derive what should obviously work
+  checks run ["<test command>"] [--with <files>] [--base <older ref>]
+                                        run such checks on this code and on an older version: failing on
+                                        both is a bug nobody knew, failing only now a regression. Kept in
+                                        brain/checks.json; without a command all kept ones run again
   habits <name> [--full]                the common-sense path: where a thing lives and its lookalikes
                                         (--full: who creates, sets, checks, computes from, removes it)
   habits <file>[:line] | --diff [--base R] | --scan [folder] [--limit 20]
@@ -614,6 +624,14 @@ async function main() {
       if (flags.titles) return console.log(ruleTitles(brain, { page: num(flags.page, 1), chars: num(flags.chars, undefined) }));
       if (flags.gaps) return console.log(gaps(brain, { page: num(flags.gaps === true ? 1 : flags.gaps, 1), chars: num(flags.chars, undefined) }));
       return console.log(rules(brain, { kept: flags.kept, broken: flags.broken, chars: num(flags.chars, undefined), status: !!flags.status }));
+    case 'tables': {
+      const [one] = pos;
+      return console.log(!one || fs.existsSync(path.join(brain.root, one)) ? tableList(brain, one || '') : tablePage(brain, pos, { chars: num(flags.chars, undefined) }));
+    }
+    case 'checks': {
+      if (pos.shift() !== 'run') throw new UserError('Usage: checks run ["<test command>"] [--with <test files>] [--base <older ref>]');
+      return console.log(runChecks(brain, { cmd: pos[0], base: flags.base === true ? undefined : flags.base, files: flags.with && flags.with !== true ? String(flags.with).split(',') : [] }));
+    }
     case 'habits': {
       const show = (xs, n) => xs.slice(0, n).map(leadLine).join('\n');
       if (flags.diff) { const xs = changeLeads(brain, { base: flags.base === true ? undefined : flags.base }); return console.log(show(xs, num(flags.limit, 3)) || 'Nothing in this change breaks a habit of the code around it.'); }

@@ -32,7 +32,12 @@ validation:
     - id: impl-be.skills
       charge: 0.34
       why: "about from concept.parallel-lanes: protocol: check peers before changing, fit to them"
-nodes: [impl-be.habits, impl-be.sweep, impl-be.rules, impl-be.release-split]
+nodes:
+  - impl-be.habits
+  - impl-be.sweep
+  - impl-be.rules
+  - impl-be.release-split
+  - impl-be.table-promises
 links: []
 removals: []
 files: []
