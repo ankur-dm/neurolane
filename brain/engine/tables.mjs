@@ -128,7 +128,7 @@ export function usesOf(brain, t) {
   const out = { made: [], read: [], changed: [], removed: [], opened: [], rules: [], pointed: [] };
   for (const [file, lines] of files) {
     const at = [], imported = bare && file !== t.file && lines.some((l) => /\b(import|require)\b/.test(l) && bare.test(l) && l.includes(stem));
-    lines.forEach((raw, i) => { const l = big ? raw.replace(/(['"])[^'"]*\s[^'"]*\1/g, '""') : raw; if ((word.test(l) || (imported && bare.test(l))) && !comment(l) && !/^\s*(import|from\s+\S+\s+import)\b/.test(l) && !(file === t.file && i + 1 >= t.line && i + 1 <= t.end)) at.push(i + 1); });
+    lines.forEach((raw, i) => { const l = big ? raw.replace(/(['"])[^'"\s]*\s[^'"]*\1/g, '""') : raw; if ((word.test(l) || (imported && bare.test(l))) && !comment(l) && !/^\s*(import|from\s+\S+\s+import)\b/.test(l) && !(file === t.file && i + 1 >= t.line && i + 1 <= t.end)) at.push(i + 1); });
     if (!at.length) continue;
     const syms = (code.files[file].syms || []).filter((s) => s.kind !== 'file'), fns = new Map();
     for (const n of at) {

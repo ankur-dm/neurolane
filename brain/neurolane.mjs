@@ -14,7 +14,7 @@ import { bootAdd } from './engine/launch.mjs';
 import { tableList, tablePage, runChecks } from './engine/tables.mjs';
 import { splitRelease, releasePart, releaseLeft } from './engine/release.mjs';
 import { rules, rulesFor, gaps, ruleTitles, readMany } from './engine/rules.mjs';
-import { startProbe, scout, suspect, judge, verdict, probeReport } from './engine/probe.mjs';
+import { startProbe, pass, suspect, judge, verdict, probeReport } from './engine/probe.mjs';
 import { sweep, pick, split, partFiles, unread, sweepStatus, forget, readShare } from './engine/sweep.mjs';
 import { pathLeads, leadLine, lookup, changeLeads, mixed, factMap, answer } from './engine/habits.mjs';
 import { attackMap, formatAttack, writeUsecases, USECASES_ID } from './engine/attack.mjs';
@@ -97,11 +97,13 @@ Explore (pull)
                                         a fault hunt by many agents: cut a release (--base) or the
                                         product as it is (around its tables; --all: file by file) into
                                         parts, and say which agents to start on them
-  probe scout <part><look>              a small model reads one part, page by page, and files doubts:
+  probe pass <a|b|c> [--share 1/2]      a strong model reads all of it, page by page, new, changed and
+                                        least read code first, and files doubts:
                                         probe suspect <file:line> "<what breaks>" --why "<the code>"
   probe judge [--share 1/3]             a strong model gets each doubt with its code, and answers:
                                         probe verdict <n> real|old|no|open "<evidence>" ...
-  probe report                          what is real, already so before, open, and not read by anyone
+  probe report                          what is real, already so before, open, and not read by anyone;
+                                        keeps what was read and refuted in brain/checks/ for next time
   tables [folder]                       every table the product keeps, and how many places make, change
                                         and remove its records
   tables <name> <name> ...              what those tables promise (columns, rules, what points at them)
@@ -641,12 +643,12 @@ async function main() {
     case 'probe': {
       const [step, ...rest] = pos;
       if (step === 'start') return console.log(startProbe(brain, { base: flags.base === true ? 'HEAD' : flags.base, dirs: rest.map((d) => d.replace(/^\.\//, '').replace(/\/$/, '')), chars: num(flags.chars, undefined), all: !!flags.all }));
-      if (step === 'scout') return console.log(scout(brain, rest[0], num(flags.page, 0)));
+      if (step === 'pass') return console.log(pass(brain, rest[0], { share: flags.share === true ? '' : flags.share }));
       if (step === 'suspect') return console.log(suspect(brain, rest[0], rest.slice(1).join(' '), { why: flags.why === true ? '' : flags.why, by: flags.by === true ? '' : flags.by }));
       if (step === 'judge') return console.log(judge(brain, { share: flags.share === true ? '' : flags.share }));
       if (step === 'verdict') return console.log(verdict(brain, rest));
       if (step === 'report') return console.log(probeReport(brain));
-      throw new UserError('Usage: probe start [--base <ref>] [folder ...] | scout <part><a|b> | suspect <file:line> "..." --why "..." | judge [--share 1/3] | verdict <n> real|old|no|open "..." | report');
+      throw new UserError('Usage: probe start [--base <ref>] [folder ...] | pass <a|b|c> [--share 1/2] | suspect <file:line> "..." --why "..." | judge [--share 1/3] | verdict <n> real|old|no|open "..." | report');
     }
     case 'checks': {
       if (pos.shift() !== 'run') throw new UserError('Usage: checks run ["<test command>"] [--with <test files>] [--base <older ref>]');

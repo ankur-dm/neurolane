@@ -1806,7 +1806,7 @@ test('tables: what a table promises beside every place that touches its records'
   assert.match(p, /made by: app\/log\.go: Log:3/);
 });
 
-test('probe: scouts file suspicions, a judge gets each with its code, the report names what nobody read', () => {
+test('probe: three passes file suspicions, a judge gets each with its code, the report names what nobody read', () => {
   const s = sandbox();
   s.neurolane('init', '--vision', 'v');
   const put = (f, t) => { fs.mkdirSync(path.dirname(path.join(s.dir, f)), { recursive: true }); fs.writeFileSync(path.join(s.dir, f), t); };
@@ -1815,25 +1815,25 @@ test('probe: scouts file suspicions, a judge gets each with its code, the report
   s.git('add', '-A'); s.git('commit', '-qm', 'old');
   put('app/pay.py', 'def due(order, days=30):\n    """When."""\n    total = order.total\n    return total / days\n');
   s.git('add', '-A'); s.git('commit', '-qm', 'new');
-  assert.throws(() => s.neurolane('probe', 'scout', '1a'), /No probe is open/);
-  assert.match(s.neurolane('probe', 'start', '--base', 'HEAD~1'), /in 1 parts[\s\S]*start 2 scouts/);
-  const page = s.neurolane('probe', 'scout', '1a');
+  assert.throws(() => s.neurolane('probe', 'pass', 'a'), /No probe is open/);
+  assert.match(s.neurolane('probe', 'start', '--base', 'HEAD~1'), /in 1 parts[\s\S]*start 3 readers/);
+  const page = s.neurolane('probe', 'pass', 'a');
   assert.match(page, /- .*if order\.paid/); // what the change took away
   assert.match(page, /app\/api\.py/); // and who relies on it
-  assert.match(s.neurolane('probe', 'scout', '1a'), /You are done: all 1 pages/);
+  assert.match(s.neurolane('probe', 'pass', 'a'), /You are done: all 1 pages/);
   assert.throws(() => s.neurolane('probe', 'suspect', 'app/none.py:1', 'x'), /No file app\/none\.py/);
-  s.neurolane('probe', 'suspect', 'app/pay.py:4', 'A paid order is billed again', '--why', 'the paid check is gone', '--by', '1a');
-  s.neurolane('probe', 'suspect', 'app/api.py:5', 'The order may be missing', '--why', 'no check', '--by', '1a');
+  s.neurolane('probe', 'suspect', 'app/pay.py:4', 'A paid order is billed again', '--why', 'the paid check is gone', '--by', 'a');
+  s.neurolane('probe', 'suspect', 'app/api.py:5', 'The order may be missing', '--why', 'no check', '--by', 'a');
   const both = ['1/2', '2/2'].map((x) => s.neurolane('probe', 'judge', '--share', x)).join('\n');
   assert.equal(both.match(/== \d+\. app\/pay\.py/g).length, 1); // one judge has it, not both
   const j = s.neurolane('probe', 'judge');
   assert.match(j, /A paid order is billed again[\s\S]*before the change:[\s\S]*if order\.paid/);
-  assert.match(s.neurolane('probe', 'report'), /2 suspicions, 0 real[\s\S]*Not read by its scout: 1b 0 of 1 pages[\s\S]*Without a verdict: 1, 2/);
+  assert.match(s.neurolane('probe', 'report'), /2 suspicions, 0 real[\s\S]*Not read to the end: pass b 0 of 1 pages, pass c 0 of 1 pages[\s\S]*Without a verdict: 1, 2/);
   assert.throws(() => s.neurolane('probe', 'verdict', '1', 'maybe', 'x'), /A verdict is a number/);
   s.neurolane('probe', 'verdict', '1', 'real', 'paid orders get a bill', '2', 'no', 'every caller passes one');
-  s.neurolane('probe', 'scout', '1b');
+  s.neurolane('probe', 'pass', 'b'); s.neurolane('probe', 'pass', 'c');
   assert.match(s.neurolane('probe', 'judge'), /Every suspicion has a verdict \(2\)/);
-  assert.match(s.neurolane('probe', 'report'), /1 real, 0 older than the change, 1 refuted, 0 open[\s\S]*app\/pay\.py:4 due: paid orders get a bill[\s\S]*Every part was read/);
+  assert.match(s.neurolane('probe', 'report'), /1 real, 0 older than the change, 1 refuted, 0 open[\s\S]*app\/pay\.py:4 due: paid orders get a bill[\s\S]*Every page was read in all three passes/);
 });
 
 test('probe of the product: code stands beside the table it works on', () => {
@@ -1843,8 +1843,48 @@ test('probe of the product: code stands beside the table it works on', () => {
   put('app/models.py', 'from django.db import models\n\n\nclass Member(models.Model):\n    email = models.EmailField(unique=True)\n    nickname = models.TextField()\n');
   put('app/api.py', 'from app.models import Member\n\n\ndef join(email, nickname):\n    if not email:\n        raise ValueError(email)\n    return Member.objects.create(email=email)\n');
   s.git('add', '-A'); s.git('commit', '-qm', 'base');
-  assert.match(s.neurolane('probe', 'start'), /start 3 scouts/);
-  assert.match(s.neurolane('probe', 'scout', '1c'), /== TABLE Member app\/models\.py:4[\s\S]*nickname[\s\S]*== app\/api\.py[\s\S]*objects\.create\(email=email\)[\s\S]*What is missing leaves no trace/);
+  assert.match(s.neurolane('probe', 'start'), /start 3 readers/);
+  assert.match(s.neurolane('probe', 'pass', 'c'), /== TABLE Member app\/models\.py:4[\s\S]*nickname[\s\S]*== app\/api\.py[\s\S]*objects\.create\(email=email\)[\s\S]*What is missing leaves no trace/);
+});
+
+test('probe keeps what was read and refuted, and starts the next run where the code moved', () => {
+  const s = sandbox();
+  s.neurolane('init', '--vision', 'v');
+  const put = (f, t) => { fs.mkdirSync(path.dirname(path.join(s.dir, f)), { recursive: true }); fs.writeFileSync(path.join(s.dir, f), t); };
+  const big = (n) => `def ${n}(x):\n${Array.from({ length: 160 }, (_, i) => `    x = call_${n}_${i}(x, "some words to fill the page with", ${i})\n`).join('')}    return x\n`;
+  for (const n of ['alpha', 'bravo', 'delta', 'gamma', 'omega']) put(`app/${n}.py`, big(n));
+  put('app/client.py', '# This class is auto generated by OpenAPI Generator\n# Do not edit the class manually.\ndef written_by_a_tool(x):\n    return x\n');
+  put('app/rate.py', 'def rate_of(order):\n    if order.vip:\n        return 0\n    return 5\n');
+  put('app/bill.py', 'from app.rate import rate_of\n\n\ndef bill_for(order):\n    return order.total * rate_of(order)\n');
+  s.git('add', '-A'); s.git('commit', '-qm', 'one');
+  const all = (l) => { const out = []; for (;;) { const t = s.neurolane('probe', 'pass', l); if (/^You are done/.test(t)) return out; out.push(t); } };
+  assert.doesNotMatch(s.neurolane('probe', 'start', '--all'), /earlier run/);
+  const [a, b] = [all('a'), all('b')]; assert.ok(a.length > 2); assert.notEqual(a[0], b[0]); // each starts elsewhere
+  assert.equal(new Set(a.map((t) => t.split('\n')[0])).size, a.length); // and leaves nothing out
+  assert.doesNotMatch(a.join('\n'), /written_by_a_tool/);
+  all('c');
+  s.neurolane('probe', 'suspect', 'app/bill.py:5', 'A missing order crashes', '--why', 'no check', '--by', 'a');
+  s.neurolane('probe', 'suspect', 'app/rate.py:3', 'Anyone can be vip', '--why', 'no check', '--by', 'b');
+  s.neurolane('probe', 'verdict', '1', 'no', 'every caller has one', '2', 'real', 'the form sets it');
+  const kept = s.neurolane('probe', 'report').match(/brain\/checks\/\S+\.jsonl/)[0], text = fs.readFileSync(path.join(s.dir, kept), 'utf8');
+  assert.match(text, /"fn":"app\/bill\.py#bill_for"[^\n]*"looks":"abc"/); assert.match(text, /every caller has one/);
+  assert.doesNotMatch(text, /Anyone can be vip/); // an unfixed weakness is not committed
+  s.git('add', '-A'); s.git('commit', '-qm', 'kept');
+
+  // Nothing changed: all of it is read again, with what is known said beside it.
+  assert.match(s.neurolane('probe', 'start', '--all'), /From 1 earlier run: of the functions here 0 changed[^\n]*0 were never read/);
+  const again = all('a'); assert.equal(again.length, a.length);
+  assert.match(again.join('\n'), /refuted earlier, app\/bill\.py#bill_for: A missing order crashes \| because every caller has one/);
+  assert.match(again.join('\n'), /already confirmed, app\/rate\.py#rate_of: Anyone can be vip/);
+
+  // The rate changes: it comes first, with what it was, and the answer about the bill that uses it lapses.
+  put('app/rate.py', 'def rate_of(order):\n    return 5\n');
+  s.git('add', '-A'); s.git('commit', '-qm', 'two');
+  assert.match(s.neurolane('probe', 'start', '--all'), /1 changed since they were read, 1 use something that changed/);
+  const first = s.neurolane('probe', 'pass', 'a');
+  assert.match(first, /changed since they were last read: app\/rate\.py#rate_of/);
+  assert.match(first, /what changed:\n\s+- +if order\.vip/);
+  assert.doesNotMatch(first, /A missing order crashes|Anyone can be vip/);
 });
 
 test('checks run: failing on both versions is an old bug, failing only now a regression', () => {

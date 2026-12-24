@@ -30,7 +30,7 @@ const MARKUP = /\.(html?|tmpl|jinja2?|j2|vue|erb|hbs|twig)$/i;
 const logic = (ls) => (ls.join(' ').match(/\{%.*?%\}|\{\{.*?\}\}|<%.*?%>|\b(?:name|href|action|src|method|value|for|enctype|[@:]?on\w+|v-[\w-]+|data-[\w-]+)\s*=\s*(?:"[^"]*"|'[^']*')/g) || []).join(' ').replace(/["'\s]+/g, ' ');
 
 // All hunks by file, read in one go: asking git once per file takes a minute on a large release.
-function readHunks(brain, sha) {
+export function readHunks(brain, sha) {
   const by = new Map(), diff = brain.git(['-c', 'core.quotepath=off', 'diff', '-U3', '-w', '--ignore-blank-lines', '-M', '--src-prefix=a/', '--dst-prefix=b/', sha]) || '';
   let h = null, a = 0, b = 0, was = '', file = null;
   for (const l of diff.split('\n')) {

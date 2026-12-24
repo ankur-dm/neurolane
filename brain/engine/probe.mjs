@@ -1,27 +1,28 @@
-// Hunting faults in a release or in a whole product the way a red team works through a target: many
-// scouts read closely, one part each, and only file suspicions; one judge, who read none of it,
-// proves or refutes each suspicion from the code. Scouting takes attention more than wisdom, so a small
-// cheap model does it, more than once and with different questions. Judging takes wisdom but little reading,
-// because every suspicion comes with the code it is about. Nothing passes from one to the other but
-// what is written on disk: parts, suspicions, verdicts. So the judge's memory stays small, no part is
-// forgotten, and whoever comes later sees what was already refuted and why.
+// Hunting faults in a release or in a whole product. Several strong readers each go through all of the
+// code, starting in different places and with different questions, and file suspicions; judges, who
+// read none of it, prove or refute each from the code. One reading finds only some of what is there, and
+// the next one finds others, so what a reading leaves behind is kept in brain/checks/: which function was
+// read with which question, and what was refuted and why. It only sets the order of the next reading
+// (new, changed and least read first) and never leaves code out: read is not the same as right.
 import fs from 'node:fs';
 import path from 'node:path';
-import { UserError } from './store.mjs';
+import { UserError, hash } from './store.mjs';
 import { loadCodeIndex, allSymbols, indexDir } from './codeindex.mjs';
-import { releaseUnits } from './release.mjs';
+import { releaseUnits, readHunks } from './release.mjs';
 import { parts as codeParts, render } from './sweep.mjs';
 import { readTables, usesOf, declared } from './tables.mjs';
 
 const PAGE = 28_000; // characters: just under what agents' shells show of one command
-const PART = 130_000; // characters: with the scout's own searches it stays a short prompt, the cheap kind
+const PART = 130_000; // characters
+const READER = 800_000; // characters one reader goes through before a pass is shared between two
+const NOTE = 5_000; // characters on a page for what earlier runs left behind
 const BATCH = 5; // pages of suspicions one judge reads before a fresh one goes on
 const BODY = 40; // lines of a function shown with a suspicion
 
 const dirOf = (brain) => path.join(indexDir(brain), 'probe');
 const planFile = (brain) => path.join(dirOf(brain), 'plan.json');
 const read = (f) => { try { return fs.readFileSync(f, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)); } catch { return []; } };
-// One line per record, appended: many scouts write at once and none may lose another's.
+// One line per record, appended: many readers write at once and none may lose another's.
 const add = (brain, name, rec) => fs.appendFileSync(path.join(dirOf(brain), `${name}.jsonl`), `${JSON.stringify(rec)}\n`);
 function plan(brain) {
   try { return JSON.parse(fs.readFileSync(planFile(brain), 'utf8')); } catch { throw new UserError('No probe is open. Start one: `probe start --base <ref>` for a release, `probe start [folder ...]` for the product as it is.'); }
@@ -31,12 +32,11 @@ const LOOKS = {
   release: [
     'For every changed place ask what the old code guaranteed that the new code does not: a value set, converted or returned, a key, an order, a default, a check, a wait, a commit, a cleanup, a type, a position in an argument list. Then take the side of the one it hurts: data stored by the older version read by the new one; the failure path, the retry, the empty, missing or second one; the user without the right, or from another group; the secret that stays behind; the caller that passes arguments by position or leaves one out. Follow each into the code it reaches, also in files the release does not change.',
     'Check links, not logic. Open every place listed under "no longer here, still used", "uses of" and "is also defined at", and say whether what it expects is still delivered: the same keys and fields, the same type and format, saved for good, for all its cases. Search the repo for who else calls, overrides, declares or reads what changed: subclasses, signal handlers, permissions, tasks, stored values. Then hold each changed function next to the ones like it: a step they all have (a commit, a check, a filter, a conversion, an awaited call) and this one lacks.',
+    'What is missing leaves no trace on the page, so do not start from the code. For each changed function say first, from its name, its callers and what is stored, every step it must do in full: which records in which states it may touch, what it has to make, clear, claim, free, count, reset or announce, and what older data and older callers expect of it. Then read it and tick the steps off; one that is not there is a suspicion. Where one rule is written twice, as code and as a query or in two functions, compare them condition by condition.',
   ],
   product: [
     'Work out from what is stored (tables, their columns, required, unique and allowed values, links) what must obviously hold when a record is made, read, changed and removed, and ask of each function here whether it does: all given fields saved and none dropped, the right record picked, duplicates and bad values refused and good ones accepted, children and links taken care of, totals and dates right, nothing left behind. Take each column in turn: who writes it, who reads it, do they mean the same by it?',
     'Take the side of the one it hurts: may this person do this to this record, also through the list, the bulk action, the export or the job; does the filter hold for another owner, group or tenant; is what was removed, withdrawn, expired or hidden still counted, shown or allowed; the second call, the empty list, the last item, the boundary value. Then hold each function next to the ones like it: a filter, a check, a field or a step they all have and this one lacks, or two places that compute the same thing and disagree.',
-    // Without an older version to hold it against, a missing step leaves no trace in the code. The
-    // smallest models read over most of those, so one more look goes to the next model up.
     'What is missing leaves no trace on the page, so do not start from the code. For each function say first, from its name, its callers and what is stored, every step it must do in full: which records in which states it may touch (and which not: removed, hidden, decided, someone else\'s), which links it has to make or clear first, what has to be claimed, freed, counted, copied, reset or announced. Then read it and tick the steps off; one that is not there is a suspicion. Do the same for properties, queries, counts and handlers of events, which look too small to be wrong. Where one rule is written twice, as code and as a query or in two functions, compare them condition by condition.',
   ],
 };
@@ -52,9 +52,9 @@ export function startProbe(brain, { base, dirs = [], chars = PART, all = false }
     units = r.units.filter((u) => !LOOKS_ONLY.test(u.file) && (!dirs.length || dirs.some((d) => u.file === d || u.file.startsWith(`${d}/`)))); left = ` Left out: ${r.skipped.layout} places that change only layout, types or imports, and tests.`;
   } else {
     units = all ? null : tableUnits(brain, dirs);
-    if (units?.length) left = ` Each is a table with everything that makes, reads, changes, removes or opens its records. Code that touches no table is left out (${units.rest} functions; \`--all\` probes the code file by file instead).`;
+    if (units?.length) left = ` Each is a table with everything that makes, reads, changes, removes or opens its records. Code that touches no table comes last (\`--all\` goes file by file instead).`;
     // No tables, or all of it: a function next to its neighbours, headed by its file.
-    else units = codeParts(brain, (f) => !SKIP_HERE.test(f) && (!dirs.length || dirs.some((d) => f === d || f.startsWith(`${d}/`)))).map((p) => ({ file: p.file, line: p.line, end: p.end, name: p.name, text: render(p) }));
+    else units = codeParts(brain, (f) => !SKIP_HERE.test(f) && (!dirs.length || dirs.some((d) => f === d || f.startsWith(`${d}/`)))).map((p) => ({ file: p.file, line: p.line, end: p.end, name: p.name, fns: [p.key], text: render(p) }));
   }
   if (!units.length) return 'Nothing to probe there.';
   const files = new Map(); for (const u of units) (files.get(u.file) || files.set(u.file, []).get(u.file)).push(u);
@@ -66,21 +66,21 @@ export function startProbe(brain, { base, dirs = [], chars = PART, all = false }
     out[i].units.push(u); out[i].z += u.text.length + 1; z += u.text.length + 1;
   }
   const made = out.filter((p) => p.units.length);
+  keep(brain); const st = states(brain), known = recall(brain); stamp(units, st);
   fs.rmSync(dirOf(brain), { recursive: true, force: true }); fs.mkdirSync(dirOf(brain), { recursive: true });
-  fs.writeFileSync(planFile(brain), JSON.stringify({ mode, sha, label, parts: made.map((p) => p.units) }));
+  fs.writeFileSync(planFile(brain), JSON.stringify({ mode, sha, label, at: brain.git(['rev-parse', 'HEAD']) || '', run: `${new Date().toISOString().replace(/\D/g, '').slice(0, 14)}-${process.pid}`, known, parts: made.map((p) => p.units) }));
   const where = (p) => { if (p.units[0].text.startsWith('== TABLE')) return [...new Set(p.units.map((u) => u.name))].slice(0, 9).join(', '); const by = new Map(); for (const u of p.units) { const d = path.dirname(u.file); by.set(d, (by.get(d) || 0) + 1); } return [...by].sort((a, b) => b[1] - a[1]).slice(0, 4).map(([d]) => d).join(', '); };
+  const readers = Math.max(1, Math.ceil(total / READER)), passes = 'abc'.split('').map((l) => Array.from({ length: readers }, (_, i) => `${l}${readers > 1 ? ` --share ${i + 1}/${readers}` : ''}`).join(', '));
   return [`${units.length} places in ${made.length} parts: ${label}.${left}`, ...made.map((p, k) => `${k + 1}. ${p.units.length} places, ${pagesOf(brain, p.units, mode).length} pages: ${where(p)}`),
-    '', mode === 'release' ? `Now start ${made.length * 2} scouts side by side, on the smallest model you have: for each part one with look a and one with look b. Tell each only this:`
-      : `Now start ${made.length * 3} scouts side by side: for each part one with look a and one with look b on the smallest model you have, and one with look c on the next model up. Tell each only this:`,
-    `"In this repo run \`node brain/neurolane.mjs probe scout <part><look>\`, for example 1a, and do what it says until it says you are done. Change no code; its own commands may write their notes."`,
-    'You read none of the code meanwhile. Then `probe judge`.'].join('\n');
+    '', news(units, known), `Now start ${readers * 3} readers side by side on the strongest model you have${readers > 1 ? `, ${readers} for each pass` : ', one for each pass'}. Tell each only this, with its own pass (${passes.join('; ')}):`,
+    '"In this repo run `node brain/neurolane.mjs probe pass <pass>` and do what it says until it says you are done. Change no code; its own commands may write their notes."',
+    'You read none of the code meanwhile. Then `probe judge`.'].filter((l) => l !== null).join('\n');
 }
 
 // A table with all the code around it, wherever that code lives. Read file by file, the rule a
 // column states and the one function that breaks it are pages apart; here they are side by side, and
 // the other tables a function touches name it.
-const TABLE = 24_000; // characters of one table before it goes on in a second unit
-const CHANGES = /\b\w*(?:session|query|objects|delete|save|commit|insert|update|remove|create|filter|permission|allowed|can_\w+)\w*\b\s*[.(]/i;
+const TABLE = 19_000; // characters of one table before it goes on in a second unit
 function tableUnits(brain, dirs) {
   const { tables, files } = readTables(brain), at = new Map(), inDirs = (f) => !dirs.length || dirs.some((d) => f === d || f.startsWith(`${d}/`)), used = new Set(), out = [], touches = new Map(), order = [];
   const ps = codeParts(brain, (f) => !SKIP_HERE.test(f)); for (const p of ps) (at.get(p.file) || at.set(p.file, []).get(p.file)).push(p);
@@ -125,15 +125,15 @@ function tableUnits(brain, dirs) {
     const also = rest.slice(0, 40).map((p) => `${p.file.split('/').slice(-2).join('/')}:${p.line} ${p.name}`).join(', ');
     const decl = `== TABLE ${t.name} ${t.file}:${t.line}\n${declared(t).map((l) => l.replace(/^ {4}/, ' ')).join('\n').slice(0, 5000)}${u.pointed.length ? `\n pointed at by: ${u.pointed.slice(0, 12).map((p) => `${p.t.name} (${p.text.slice(0, 80)})`).join('; ')}` : ''}${also ? `\n also touched by (shown under another table): ${also}${rest.length > 40 ? ` and ${rest.length - 40} more` : ''}` : ''}`;
     if (!mine.length && !u.pointed.length) continue;
-    let cur = [], z = decl.length, file = '', n = 0; const flush = () => { if (cur.length || !n) out.push({ file: t.file, line: t.line, end: t.end, name: t.name, text: [n ? `== TABLE ${t.name}, its other code` : decl, ...cur].join('\n') }); n++; cur = []; z = 60; file = ''; };
-    for (const p of mine) { const x = render(p); if (z + x.length > TABLE && cur.length) flush(); if (p.file !== file) { cur.push(`== ${file = p.file}`); } cur.push(x); z += x.length + 1; }
+    const own = within(t.file, t.line, t.end).filter((p) => p.head).map((p) => p.key);
+    let cur = [], fns = [...own], z = decl.length, file = '', n = 0; const flush = () => { if (cur.length || !n) out.push({ file: t.file, line: t.line, end: t.end, name: t.name, fns, text: [n ? `== TABLE ${t.name}, its other code` : decl, ...cur].join('\n') }); n++; cur = []; fns = []; z = 60; file = ''; };
+    for (const p of mine) { const x = render(p); if (z + x.length > TABLE && cur.length) flush(); if (p.file !== file) { cur.push(`== ${file = p.file}`); } cur.push(x); fns.push(p.key); z += x.length + 1; }
     if (cur.length || !n) flush();
   }
-  // What no table claims but still stores, checks or removes something, file by file.
-  let cur = [], z = 0, file = ''; const flush = () => { if (cur.length) out.push({ file, line: 1, end: 1, name: path.dirname(file), text: ['== TABLE none by name: code that stores, checks or removes something', ...cur].join('\n') }); cur = []; z = 0; };
-  for (const p of ps) { if (p.head || used.has(p) || !inDirs(p.file) || p.w < 6 || !CHANGES.test(p.rows.map((r) => r[2]).join('\n'))) continue; used.add(p); const x = render(p); if (z + x.length > TABLE) flush(); if (p.file !== file || !cur.length) cur.push(`== ${file = p.file}`); cur.push(x); z += x.length + 1; }
+  // What no table claims, file by file: every pass reads all of the code.
+  let cur = [], fns = [], z = 0, file = ''; const flush = () => { if (cur.length) out.push({ file, line: 1, end: 1, name: path.dirname(file), fns, text: ['== TABLE none by name: the rest of the code', ...cur].join('\n') }); cur = []; fns = []; z = 0; };
+  for (const p of ps) { if (used.has(p) || !inDirs(p.file)) continue; used.add(p); const x = render(p); if (z + x.length > TABLE) flush(); if (p.file !== file || !cur.length) cur.push(`== ${file = p.file}`); cur.push(x); fns.push(p.key); z += x.length + 1; }
   flush();
-  out.rest = ps.filter((p) => !p.head && inDirs(p.file) && !used.has(p)).length;
   return out;
 }
 
@@ -149,29 +149,126 @@ function tablesFor(brain, units) {
 }
 
 function pagesOf(brain, units, mode) {
-  const pages = [], room = PAGE - 2600; let cur = [], z = 0, file = '';
+  const pages = [], room = PAGE - 2600 - NOTE; let cur = [], fns = [], z = 0, file = ''; const done = () => { pages.push({ text: cur.join('\n'), fns }); cur = []; fns = []; z = 0; };
   const byTable = units[0]?.text.startsWith('== TABLE');
   if (mode === 'product' && !byTable) { const t = tablesFor(brain, units); if (t.length) { cur.push('== stored elsewhere, used here', ...t); z = cur.join('\n').length; } }
   for (const u of units) {
     let t = u.text; if (mode === 'product' && !byTable && u.file !== file) t = `== ${u.file}\n${t}`; file = u.file;
     if (t.length > room) t = `${t.slice(0, room)}\n  ... cut here: open ${u.file} from line ${u.line}`;
-    if (z + t.length > room && cur.length) { pages.push(cur.join('\n')); cur = []; z = 0; if (mode === 'product' && !byTable && !t.startsWith('== ')) t = `== ${u.file}\n${t}`; }
-    cur.push(t); z += t.length + 1;
+    if (z + t.length > room && cur.length) { done(); if (mode === 'product' && !byTable && !t.startsWith('== ')) t = `== ${u.file}\n${t}`; }
+    cur.push(t); fns.push(...(u.fns || [])); z += t.length + 1;
   }
-  if (cur.length) pages.push(cur.join('\n'));
+  if (cur.length) done();
   return pages;
 }
 
-export function scout(brain, who, page = 0) {
-  const p = plan(brain), [, k, look] = String(who).match(/^(\d+)([a-z])$/) || [], units = p.parts[k - 1];
-  const looks = LOOKS[p.mode], q = looks[(look || '').charCodeAt(0) - 97];
-  if (!units || !q) throw new UserError(`Name a part and a look: probe scout 1a to ${p.parts.length}${'abc'[looks.length - 1]}.`);
-  const pages = pagesOf(brain, units, p.mode), shown = read(path.join(dirOf(brain), 'shown.jsonl')).filter((x) => x.who === who).map((x) => x.page);
-  page ||= (pages.findIndex((_, i) => !shown.includes(i + 1)) + 1) || pages.length + 1;
-  if (page > pages.length) { const n = read(path.join(dirOf(brain), 'suspects.jsonl')).filter((x) => x.who === who).length; return `You are done: all ${pages.length} pages of ${who} were shown, ${n} suspicions filed. Answer with just that number.`; }
-  add(brain, 'shown', { who, page });
-  return [pages[page - 1], '', `-- Part ${who}, page ${page} of ${pages.length}. ${q}`,
-    `-- Go through this page place by place before you go on. ${RULES.replace('probe suspect', `node brain/neurolane.mjs probe suspect --by ${who}`)}`, `-- Then: node brain/neurolane.mjs probe scout ${who}`].join('\n');
+// Every page once, but not from the first to the last: what is new, changed or least read comes first,
+// and of the rest each pass starts in another place, so that no page always gets the tired end.
+export function pass(brain, look, { share = '' } = {}) {
+  const p = plan(brain), q = LOOKS[p.mode]['abc'.indexOf(look)], [k, m] = /^\d+\/\d+$/.test(share) ? share.split('/').map(Number) : [1, 1];
+  if (!/^[abc]$/.test(look || '') || !q || k < 1 || k > m) throw new UserError('Name a pass: probe pass a, b or c (--share 1/2 when two readers divide it).');
+  const all = p.parts.flatMap((u, i) => pagesOf(brain, u, p.mode).map((g, j) => ({ ...g, part: i + 1, page: j + 1, id: `${i + 1}.${j + 1}` })));
+  const mine = all.filter((_, i) => Math.floor((i * m) / all.length) === k - 1), n = mine.length, off = Math.floor((n * 'abc'.indexOf(look)) / 3);
+  const rank = (g) => Math.min(9, ...g.fns.map((f) => times(p, f))), order = mine.map((g, i) => ({ ...g, r: rank(g), i: (i - off + n) % n })).sort((a, b) => a.r - b.r || a.i - b.i);
+  const shown = new Set(read(path.join(dirOf(brain), 'shown.jsonl')).filter((x) => x.look === look).map((x) => x.id)), g = order.find((x) => !shown.has(x.id)), at = mine.filter((x) => shown.has(x.id)).length + 1;
+  const sub = `node brain/neurolane.mjs probe`;
+  if (!g) { const c = read(path.join(dirOf(brain), 'suspects.jsonl')).filter((x) => x.who === look).length; return `You are done: all ${n} pages of pass ${look}${m > 1 ? ` ${share}` : ''} were shown, ${c} suspicions filed in it. Answer with just that number.`; }
+  add(brain, 'shown', { look, id: g.id, fns: g.fns });
+  return [g.text, '', before(brain, p, g), `-- Pass ${look}, page ${at} of ${n}. ${q}`,
+    `-- Go through this page place by place before you go on. ${RULES.replace('probe suspect', `${sub} suspect --by ${look}`)}`, `-- Then: ${sub} pass ${look}${m > 1 ? ` --share ${share}` : ''}`].filter((l) => l !== null).join('\n');
+}
+
+// -- What earlier runs left behind.
+// One file per run in brain/checks/, so that sessions on several branches never edit the same lines.
+const checksDir = (brain) => path.join(brain.dir, 'checks');
+const realFile = (brain) => path.join(indexDir(brain), 'probe-real.jsonl');
+
+// What a function says, and what the few functions and tables it names say: when one of those
+// changes, an answer about this one no longer holds.
+function states(brain) {
+  const ps = codeParts(brain), byName = new Map(), m = new Map();
+  for (const p of ps) { const n = p.name.split('.').at(-1); (byName.get(n) || byName.set(n, []).get(n)).push(p); }
+  for (const p of ps) {
+    const near = new Set(); for (const w of new Set(p.rows.map((r) => r[2]).join(' ').match(/[A-Za-z_$][\w$]{3,}/g) || [])) { const d = byName.get(w); if (d && d.length <= 3) for (const x of d) if (x.file !== p.file || x.name !== p.name) near.add(`${x.key}:${x.hash}`); }
+    m.set(p.key, { h: p.hash, d: hash([...near].sort().join()), file: p.file, line: p.line, end: p.end });
+  }
+  return m;
+}
+// Hunks name lines, records name functions.
+function stamp(units, st) {
+  const by = new Map(); for (const [k, x] of st) (by.get(x.file) || by.set(x.file, []).get(x.file)).push([k, x]);
+  for (const u of units) {
+    u.fns ||= (by.get(u.file) || []).filter(([, x]) => x.line <= u.line + u.text.split('\n').filter((l) => /^\s*\d+ [ +]/.test(l)).length && x.end >= u.line).map(([k]) => k);
+    u.st = Object.fromEntries(u.fns.filter((f) => st.has(f)).map((f) => { const { h, d, line, end, file } = st.get(f); return [f, { h, d, line, end, file }]; }));
+  }
+}
+const stOf = (p) => (p.st ||= Object.assign({}, ...p.parts.flat().map((u) => u.st)));
+
+// { read: { function: { h, d, looks } }, no: { function: [{ h, d, text, why }] }, real: ..., at: the last run's commit }
+function recall(brain) {
+  const out = { read: {}, no: {}, real: {}, at: '', runs: 0 }; let names = [];
+  try { names = fs.readdirSync(checksDir(brain)).filter((f) => f.endsWith('.jsonl')).sort(); } catch { return out; }
+  for (const f of names) {
+    const xs = read(path.join(checksDir(brain), f)); if (!xs.length) continue; out.runs++;
+    for (const x of xs) {
+      if (x.at) out.at = x.at;
+      else if (x.looks) { const o = out.read[x.fn], same = o && o.h === x.h && o.d === x.d; out.read[x.fn] = { h: x.h, d: x.d, looks: (same ? o.looks : '') + x.looks }; }
+      else if (x.no) (out.no[x.fn] ||= []).push(x);
+    }
+  }
+  for (const x of read(realFile(brain))) (out.real[x.fn] ||= []).push(x);
+  return out;
+}
+// 0: new or changed since it was read. 1: something it uses changed. Then one more for each reading.
+function times(p, f) { const o = p.known.read[f], s = stOf(p)[f]; return !o || !s || o.h !== s.h ? 0 : o.d !== s.d ? 1 : 1 + o.looks.length; }
+function news(units, known) {
+  if (!known.runs) return null;
+  const p = { known, parts: [units] }, n = { new: 0, changed: 0, near: 0, read: 0 };
+  for (const f of new Set(units.flatMap((u) => u.fns))) n[!known.read[f] ? 'new' : ['changed', 'near'][times(p, f)] || 'read']++;
+  return `From ${known.runs} earlier run${known.runs > 1 ? 's' : ''}: of the functions here ${n.changed} changed since they were read, ${n.near} use something that changed, ${n.new} were never read, ${n.read} are as they were. All are read again, those last.\n`;
+}
+
+let hunks = null;
+function before(brain, p, g) {
+  if (!p.known.runs) return null;
+  const short = (f) => f.replace(/^.*\/([^/]+\/[^/]+)$/, '$1'), by = { changed: [], near: [], new: [] }, out = [], st = stOf(p);
+  for (const f of new Set(g.fns)) { const t = times(p, f); if (!p.known.read[f]) by.new.push(f); else if (t < 2) by[t ? 'near' : 'changed'].push(f); }
+  const list = (t, xs) => { if (xs.length) out.push(`   ${t}: ${xs.slice(0, 12).map(short).join(', ')}${xs.length > 12 ? ` and ${xs.length - 12} more` : ''}`); };
+  list('changed since they were last read', by.changed); list('use something that changed since', by.near); list('never read before', by.new);
+  if (p.known.at && by.changed.length) {
+    hunks ||= readHunks(brain, p.known.at); let z = 0;
+    for (const f of by.changed) for (const h of hunks.get(st[f]?.file) || []) {
+      if (h.line > st[f].end || h.line + h.rows.length < st[f].line || h.said || !h.gone.length) continue;
+      const t = h.rows.filter((r) => /^\s*(?:\d+ \+|-)/.test(r)).slice(0, 30).map((r) => r.slice(0, 180)).join('\n'); if (z + t.length > NOTE / 2) continue;
+      h.said = true; z += t.length; out.push(`   ${short(f)}, what changed:`, t);
+    }
+  }
+  for (const f of new Set(g.fns)) for (const [k, t] of [['real', 'already confirmed'], ['no', 'refuted earlier']]) for (const x of p.known[k][f] || []) if (x.h === st[f]?.h && x.d === st[f]?.d) out.push(`   ${t}, ${short(f)}: ${x.text.slice(0, 200)}${k === 'no' ? ` | because ${x.why.slice(0, 200)}` : ''}`);
+  if (!out.length) return '-- Earlier runs read all of this page and it has not changed. That says it was read, not that it is right: they find only some of what is there.\n';
+  let z = 0; const cut = out.filter((l) => (z += l.length + 1) < NOTE - 400);
+  return ['-- From earlier runs (don\'t file again what is confirmed; a refutation holds for that one claim only):', ...cut, '   What is not named was read before and is unchanged: read, not proven right.', ''].join('\n');
+}
+
+// A run's reading and refutations go to brain/checks/, to be committed with the brain. What was
+// confirmed stays on this machine: a weakness nobody has fixed yet does not belong in a shared repo.
+function keep(brain) {
+  let p; try { p = plan(brain); } catch { return null; } if (!p.run) return null;
+  const st = stOf(p), looks = {}, done = verdicts(brain), out = [], real = [];
+  for (const x of read(path.join(dirOf(brain), 'shown.jsonl'))) for (const f of x.fns) if (!(looks[f] || '').includes(x.look)) looks[f] = (looks[f] || '') + x.look;
+  for (const [fn, l] of Object.entries(looks)) if (st[fn]) out.push({ fn, h: st[fn].h, d: st[fn].d, looks: l });
+  for (const g of groups(brain)) {
+    const v = done.get(g.id); if (!v || !/^(no|real)$/.test(v.is)) continue;
+    const fn = Object.keys(st).find((f) => st[f].file === g.file && st[f].line <= g.line && st[f].end >= g.line); if (!fn) continue;
+    const x = { fn, h: st[fn].h, d: st[fn].d, text: picked(g.xs).map((q) => q.text.slice(0, 200)).join(' / ').slice(0, 400), why: v.why.slice(0, 400), run: p.run };
+    if (v.is === 'no') out.push({ ...x, no: true }); else real.push(x);
+  }
+  if (!out.length) return null;
+  fs.mkdirSync(checksDir(brain), { recursive: true });
+  const f = path.join(checksDir(brain), `${p.run}.jsonl`);
+  fs.writeFileSync(f, `${[{ at: p.at }, ...out].map((x) => JSON.stringify(x)).join('\n')}\n`);
+  const old = read(realFile(brain)).filter((x) => x.run !== p.run);
+  fs.writeFileSync(realFile(brain), [...old, ...real].map((x) => `${JSON.stringify(x)}\n`).join(''));
+  return path.relative(brain.root, f);
 }
 
 export function suspect(brain, at, text, { why = '', by = '' } = {}) {
@@ -183,7 +280,7 @@ export function suspect(brain, at, text, { why = '', by = '' } = {}) {
   return 'Filed.';
 }
 
-// Suspicions about one function are one question, however many scouts had it and however they put it.
+// Suspicions about one function are one question, however many readers had it and however they put it.
 function groups(brain) {
   const xs = read(path.join(dirOf(brain), 'suspects.jsonl')), syms = new Map(), out = new Map();
   for (const s of allSymbols(loadCodeIndex(brain))) if (s.kind !== 'file' && s.kind !== 'class') (syms.get(s.file) || syms.set(s.file, []).get(s.file)).push(s);
@@ -192,12 +289,12 @@ function groups(brain) {
     const key = s ? `${x.file}#${s.name}:${s.line}` : `${x.file}:${Math.round(x.line / 15)}`;
     const g = out.get(key) || { file: x.file, line: x.line, s, xs: [] }; out.set(key, g); g.xs.push(x);
   }
-  // Numbered in the order they came in, so a number keeps its meaning while scouts still write.
+  // Numbered in the order they came in, so a number keeps its meaning while readers still write.
   return [...out.values()].map((g, i) => ({ ...g, id: i + 1, by: new Set(g.xs.map((x) => x.who)).size }));
 }
 const verdicts = (brain) => { const m = new Map(); for (const v of read(path.join(dirOf(brain), 'verdicts.jsonl'))) m.set(v.id, v); return m; };
 
-// Scouts that say the same need one line: a claim is new when its words are.
+// Readers that say the same need one line: a claim is new when its words are.
 function picked(xs) {
   const words = (x) => new Set(x.text.toLowerCase().match(/[a-z_]{5,}/g) || []), out = [];
   for (const x of xs) { const w = words(x); if (!out.some((y) => { const v = words(y); let n = 0; for (const q of w) if (v.has(q)) n++; return n / Math.max(1, Math.min(w.size, v.size)) > (Math.abs(y.line - x.line) < 6 ? 0.25 : 0.5); })) out.push(x); }
@@ -256,10 +353,12 @@ export function verdict(brain, args) {
 export function probeReport(brain) {
   const p = plan(brain), done = verdicts(brain), all = groups(brain), of = (is) => all.filter((g) => done.get(g.id)?.is === is), shown = read(path.join(dirOf(brain), 'shown.jsonl'));
   const line = (g) => `${g.id}. ${g.file}:${g.line}${g.s ? ` ${g.s.name}` : ''}: ${done.get(g.id).why}`;
-  const unread = p.parts.flatMap((u, k) => LOOKS[p.mode].map((_, i) => 'abc'[i]).map((l) => { const who = `${k + 1}${l}`, n = pagesOf(brain, u, p.mode).length, s = new Set(shown.filter((x) => x.who === who).map((x) => x.page)).size; return s < n ? `${who} ${s} of ${n} pages` : null; })).filter(Boolean);
-  const open = all.filter((g) => !done.has(g.id) || done.get(g.id).is === 'open');
+  const ids = p.parts.flatMap((u, i) => pagesOf(brain, u, p.mode).map((_, j) => `${i + 1}.${j + 1}`));
+  const unread = ['a', 'b', 'c'].map((l) => { const seen = new Set(shown.filter((x) => x.look === l).map((x) => x.id)), n = ids.filter((x) => seen.has(x)).length; return n < ids.length ? `pass ${l} ${n} of ${ids.length} pages` : null; }).filter(Boolean);
+  const file = keep(brain), open = all.filter((g) => !done.has(g.id) || done.get(g.id).is === 'open');
   return [`Probe of ${p.label}: ${all.length} suspicions, ${of('real').length} real, ${of('old').length} older than the change, ${of('no').length} refuted, ${open.length} open.`,
     ...of('real').map(line), ...(of('old').length ? ['Already so before:', ...of('old').map(line)] : []),
-    unread.length ? `Not read by its scout: ${unread.join(', ')}. Start those scouts again.` : 'Every part was read by all its scouts.',
-    open.length ? `Without a verdict: ${open.map((g) => g.id).join(', ')}.` : ''].filter(Boolean).join('\n');
+    unread.length ? `Not read to the end: ${unread.join(', ')}. Start those passes again.` : 'Every page was read in all three passes.',
+    open.length ? `Without a verdict: ${open.map((g) => g.id).join(', ')}.` : '',
+    file ? `Kept for the next run in ${file}: what was read and what was refuted. Commit it with the brain. What is real is kept on this machine only.` : ''].filter(Boolean).join('\n');
 }
