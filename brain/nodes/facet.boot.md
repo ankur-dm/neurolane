@@ -4,12 +4,12 @@ kind: facet
 title: "Boot sequence: how the system starts"
 parent: vision
 lifecycle: active
-version: 9
+version: 10
 created: 2026-12-21
-updated: 2026-12-21
+updated: 2026-12-24
 summary: "How this system starts: the launchers (Dockerfile, Makefile, scripts, compose, CI, manifests), the entry code they run, the definitions and modules on the way up, the env it needs and the services it waits for. Read before changing startup code or config."
 on_fire: "Starts at brain/neurolane.mjs. launched by package.json:7 bin neurolane: node brain/neurolane.mjs. 21 modules load at start. no required env found. 1 file(s) hold commands not followed (scripts/bench/scenarios.example.json). Changes on this path can stop the service starting: review lists them under STARTUP PATH."
-facts: ["startup runs main (from brain/neurolane.mjs (module code)) @main#v3.108b0ad8"]
+facts: ["startup runs main (from brain/neurolane.mjs (module code)) @main#v3.1afcc221"]
 receptors:
   terms:
     - boot
@@ -40,6 +40,7 @@ changelog:
   - "2026-12-21 v7: boot sequence refreshed"
   - "2026-12-21 v8: facts re-checked against the code"
   - "2026-12-21 v9: facts re-checked against the code"
+  - "2026-12-24 v10: facts re-checked against the code"
 boot_signature: 40757ed667ad
 ---
 

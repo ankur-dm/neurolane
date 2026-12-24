@@ -93,6 +93,15 @@ Explore (pull)
                                         --titles [--page n]: every team rule by its title, to choose
                                         the ones that bind a job and read them in one call
                                         --gaps [page]: functions no rule is about, to write rules for
+  probe start [--base <ref>] [folder ...] [--all]
+                                        a fault hunt by many agents: cut a release (--base) or the
+                                        product as it is (around its tables; --all: file by file) into
+                                        parts, and say which agents to start on them
+  probe scout <part><look>              a small model reads one part, page by page, and files doubts:
+                                        probe suspect <file:line> "<what breaks>" --why "<the code>"
+  probe judge [--share 1/3]             a strong model gets each doubt with its code, and answers:
+                                        probe verdict <n> real|old|no|open "<evidence>" ...
+  probe report                          what is real, already so before, open, and not read by anyone
   tables [folder]                       every table the product keeps, and how many places make, change
                                         and remove its records
   tables <name> <name> ...              what those tables promise (columns, rules, what points at them)

@@ -1806,6 +1806,47 @@ test('tables: what a table promises beside every place that touches its records'
   assert.match(p, /made by: app\/log\.go: Log:3/);
 });
 
+test('probe: scouts file suspicions, a judge gets each with its code, the report names what nobody read', () => {
+  const s = sandbox();
+  s.neurolane('init', '--vision', 'v');
+  const put = (f, t) => { fs.mkdirSync(path.dirname(path.join(s.dir, f)), { recursive: true }); fs.writeFileSync(path.join(s.dir, f), t); };
+  put('app/pay.py', 'def due(order, days=30):\n    """When."""\n    total = order.total\n    if order.paid:\n        return 0\n    return total / days\n');
+  put('app/api.py', 'from app.pay import due\n\n\ndef show(order):\n    return due(order)\n');
+  s.git('add', '-A'); s.git('commit', '-qm', 'old');
+  put('app/pay.py', 'def due(order, days=30):\n    """When."""\n    total = order.total\n    return total / days\n');
+  s.git('add', '-A'); s.git('commit', '-qm', 'new');
+  assert.throws(() => s.neurolane('probe', 'scout', '1a'), /No probe is open/);
+  assert.match(s.neurolane('probe', 'start', '--base', 'HEAD~1'), /in 1 parts[\s\S]*start 2 scouts/);
+  const page = s.neurolane('probe', 'scout', '1a');
+  assert.match(page, /- .*if order\.paid/); // what the change took away
+  assert.match(page, /app\/api\.py/); // and who relies on it
+  assert.match(s.neurolane('probe', 'scout', '1a'), /You are done: all 1 pages/);
+  assert.throws(() => s.neurolane('probe', 'suspect', 'app/none.py:1', 'x'), /No file app\/none\.py/);
+  s.neurolane('probe', 'suspect', 'app/pay.py:4', 'A paid order is billed again', '--why', 'the paid check is gone', '--by', '1a');
+  s.neurolane('probe', 'suspect', 'app/api.py:5', 'The order may be missing', '--why', 'no check', '--by', '1a');
+  const both = ['1/2', '2/2'].map((x) => s.neurolane('probe', 'judge', '--share', x)).join('\n');
+  assert.equal(both.match(/== \d+\. app\/pay\.py/g).length, 1); // one judge has it, not both
+  const j = s.neurolane('probe', 'judge');
+  assert.match(j, /A paid order is billed again[\s\S]*before the change:[\s\S]*if order\.paid/);
+  assert.match(s.neurolane('probe', 'report'), /2 suspicions, 0 real[\s\S]*Not read by its scout: 1b 0 of 1 pages[\s\S]*Without a verdict: 1, 2/);
+  assert.throws(() => s.neurolane('probe', 'verdict', '1', 'maybe', 'x'), /A verdict is a number/);
+  s.neurolane('probe', 'verdict', '1', 'real', 'paid orders get a bill', '2', 'no', 'every caller passes one');
+  s.neurolane('probe', 'scout', '1b');
+  assert.match(s.neurolane('probe', 'judge'), /Every suspicion has a verdict \(2\)/);
+  assert.match(s.neurolane('probe', 'report'), /1 real, 0 older than the change, 1 refuted, 0 open[\s\S]*app\/pay\.py:4 due: paid orders get a bill[\s\S]*Every part was read/);
+});
+
+test('probe of the product: code stands beside the table it works on', () => {
+  const s = sandbox();
+  s.neurolane('init', '--vision', 'v');
+  const put = (f, t) => { fs.mkdirSync(path.dirname(path.join(s.dir, f)), { recursive: true }); fs.writeFileSync(path.join(s.dir, f), t); };
+  put('app/models.py', 'from django.db import models\n\n\nclass Member(models.Model):\n    email = models.EmailField(unique=True)\n    nickname = models.TextField()\n');
+  put('app/api.py', 'from app.models import Member\n\n\ndef join(email, nickname):\n    if not email:\n        raise ValueError(email)\n    return Member.objects.create(email=email)\n');
+  s.git('add', '-A'); s.git('commit', '-qm', 'base');
+  assert.match(s.neurolane('probe', 'start'), /start 3 scouts/);
+  assert.match(s.neurolane('probe', 'scout', '1c'), /== TABLE Member app\/models\.py:4[\s\S]*nickname[\s\S]*== app\/api\.py[\s\S]*objects\.create\(email=email\)[\s\S]*What is missing leaves no trace/);
+});
+
 test('checks run: failing on both versions is an old bug, failing only now a regression', () => {
   const s = sandbox();
   s.neurolane('init', '--vision', 'v');

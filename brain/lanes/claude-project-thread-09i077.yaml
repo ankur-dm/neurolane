@@ -38,9 +38,10 @@ nodes:
   - impl-be.rules
   - impl-be.release-split
   - impl-be.table-promises
+  - impl-be.probe
 links: []
 removals: []
 files: []
-updates: [impl-be.cli, impl-be.skills]
+updates: [impl-be.cli, impl-be.skills, facet.boot]
 asks:
   - "Cut what neurolane puts into context by itself: short protocol, no session map, one-line search pointers, notes back after compaction"
