@@ -73,7 +73,7 @@ export function startProbe(brain, { base, dirs = [], chars = PART, all = false }
   const readers = Math.max(1, Math.ceil(total / READER)), passes = 'abc'.split('').map((l) => Array.from({ length: readers }, (_, i) => `${l}${readers > 1 ? ` --share ${i + 1}/${readers}` : ''}`).join(', '));
   return [`${units.length} places in ${made.length} parts: ${label}.${left}`, ...made.map((p, k) => `${k + 1}. ${p.units.length} places, ${pagesOf(brain, p.units, mode).length} pages: ${where(p)}`),
     '', news(units, known), `Now start ${readers * 3} readers side by side on the strongest model you have${readers > 1 ? `, ${readers} for each pass` : ', one for each pass'}. Tell each only this, with its own pass (${passes.join('; ')}):`,
-    '"In this repo run `node brain/neurolane.mjs probe pass <pass>` and do what it says until it says you are done. Change no code; its own commands may write their notes."',
+    '"In this repo run `node brain/neurolane.mjs probe pass <pass>` and do what it says until it says you are done. Change no code; its own commands may write their notes. Others read in the same copy: put helper files in a new temporary folder outside it."',
     'You read none of the code meanwhile. Then `probe judge`.'].filter((l) => l !== null).join('\n');
 }
 
