@@ -1880,10 +1880,13 @@ test('probe keeps what was read and refuted, and starts the next run where the c
   // The rate changes: it comes first, with what it was, and the answer about the bill that uses it lapses.
   put('app/rate.py', 'def rate_of(order):\n    return 5\n');
   s.git('add', '-A'); s.git('commit', '-qm', 'two');
+  put('app/rate.py', `def first(x):\n    return x\n\n\n${fs.readFileSync(path.join(s.dir, 'app/rate.py'), 'utf8')}`); // moved lines renumber suspicions, not what was said of them
+  const was = fs.readFileSync(path.join(s.dir, kept), 'utf8');
   assert.match(s.neurolane('probe', 'start', '--all'), /1 changed since they were read, 1 use something that changed/);
+  assert.equal(fs.readFileSync(path.join(s.dir, kept), 'utf8'), was);
   const first = s.neurolane('probe', 'pass', 'a');
   assert.match(first, /changed since they were last read: app\/rate\.py#rate_of/);
-  assert.match(first, /what changed:\n\s+- +if order\.vip/);
+  assert.match(first, /what changed:\n[\s\S]*- +if order\.vip/);
   assert.doesNotMatch(first, /A missing order crashes|Anyone can be vip/);
 });
 

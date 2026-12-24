@@ -256,10 +256,9 @@ function keep(brain) {
   const st = stOf(p), looks = {}, done = verdicts(brain), out = [], real = [];
   for (const x of read(path.join(dirOf(brain), 'shown.jsonl'))) for (const f of x.fns) if (!(looks[f] || '').includes(x.look)) looks[f] = (looks[f] || '') + x.look;
   for (const [fn, l] of Object.entries(looks)) if (st[fn]) out.push({ fn, h: st[fn].h, d: st[fn].d, looks: l });
-  for (const g of groups(brain)) {
-    const v = done.get(g.id); if (!v || !/^(no|real)$/.test(v.is)) continue;
-    const fn = Object.keys(st).find((f) => st[f].file === g.file && st[f].line <= g.line && st[f].end >= g.line); if (!fn) continue;
-    const x = { fn, h: st[fn].h, d: st[fn].d, text: picked(g.xs).map((q) => q.text.slice(0, 200)).join(' / ').slice(0, 400), why: v.why.slice(0, 400), run: p.run };
+  for (const v of done.values()) {
+    if (!/^(no|real)$/.test(v.is) || !st[v.fn]) continue;
+    const x = { fn: v.fn, h: st[v.fn].h, d: st[v.fn].d, text: v.text, why: v.why.slice(0, 400), run: p.run };
     if (v.is === 'no') out.push({ ...x, no: true }); else real.push(x);
   }
   if (!out.length) return null;
@@ -340,12 +339,14 @@ export function judge(brain, { share = '' } = {}) {
 }
 
 export function verdict(brain, args) {
-  plan(brain); const all = new Map(groups(brain).map((g) => [g.id, g])), out = [];
+  const st = stOf(plan(brain)), all = new Map(groups(brain).map((g) => [g.id, g])), out = [];
   if (!args.length || args.length % 3) throw new UserError('Usage: probe verdict <number> real|old|no|open "<evidence>" [<number> ...]');
   for (let i = 0; i < args.length; i += 3) {
     const [id, is, why] = [Number(args[i]), args[i + 1], args[i + 2]], g = all.get(id);
     if (!g || !/^(real|old|no|open)$/.test(is) || !why) throw new UserError(`Not recorded from here on: ${args.slice(i, i + 3).join(' ')}. A verdict is a number, one of real, old, no, open, and the evidence.`);
-    add(brain, 'verdicts', { id, is, why, file: g.file, line: g.line }); out.push(`${id} ${is}`);
+    // Said in full now: once the code moves on, the same number can stand for another suspicion.
+    const fn = Object.keys(st).find((f) => st[f].file === g.file && st[f].line <= g.line && st[f].end >= g.line);
+    add(brain, 'verdicts', { id, is, why, file: g.file, line: g.line, fn, text: picked(g.xs).map((q) => q.text.slice(0, 200)).join(' / ').slice(0, 400) }); out.push(`${id} ${is}`);
   }
   return `Recorded: ${out.join(', ')}.`;
 }
