@@ -10,16 +10,15 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { hash } from './store.mjs';
-import { indexDir, allSymbols } from './codeindex.mjs';
+import { indexDir, allSymbols, maskCode, langOf } from './codeindex.mjs';
 
 const FORMAT = hash(fs.readFileSync(fileURLToPath(import.meta.url), 'utf8'));
-const LANGS = [['js', /\.(m?[jt]sx?|cjs)$/i], ['py', /\.py$/i], ['jvm', /\.(java|kts?|scala|groovy)$/i], ['go', /\.go$/i], ['dart', /\.dart$/i],
-  ['rs', /\.rs$/i], ['cs', /\.cs$/i], ['swift', /\.swift$/i], ['rb', /\.rb$/i], ['php', /\.php$/i], ['c', /\.(c|cc|cpp|h|hpp)$/i]];
-const langOf = (file) => LANGS.find(([, re]) => re.test(file))?.[0] || null;
 // A bare call inside a class can mean its own method.
 const BARE_SELF = new Set(['jvm', 'cs', 'dart', 'swift', 'c', 'rb']);
 // Every file of a folder sees the others' top-level names.
 const SAME_FOLDER = new Set(['go', 'jvm', 'cs', 'swift']);
+// What a call can reach by name: not a file, a route or a callback, which only call others.
+const NAMED = (s) => !['file', 'route', 'key', 'table', 'callback'].includes(s.kind);
 const SELF = /^(self|this|cls|@|\$this)$/;
 
 const NOT_CALLS = new Set('if for while switch catch return function typeof new else do try throw await yield super import from case delete void sizeof synchronized assert print println elif lambda with match in is not and or as when guard unless until func fun fn def class interface struct enum type var let const val static async export default extends implements'.split(' '));
@@ -31,49 +30,6 @@ const COMMON = new Set(('get set add has put pop push shift map filter reduce fi
   + 'callback fetch header headers blob arrayBuffer formData abort arguments load dump loads dumps save create build parse print log info debug warn error warning exception group groups sub text json name path key value data result wait done cancel submit '
   + 'String Error Len Close Read Write Get Set Add Do Run Start Stop New Name Reset unwrap clone into iter collect ok expect isArray loadClass getClass getName toList toArray').split(' '));
 
-// The text with comments and string contents blanked, line breaks kept. Code inside a template
-// literal's ${} stays.
-export function maskCode(text, lang) {
-  const out = text.split(''), n = text.length, py = lang === 'py', hashy = py || lang === 'rb' || lang === 'php';
-  const blank = (a, b) => { for (let k = a; k < b && k < n; k++) if (out[k] !== '\n') out[k] = ' '; };
-  const stack = []; // open template literals: brace depth where each ${ began
-  let i = 0, depth = 0, last = '';
-  const template = (from) => { // from: first character inside the literal
-    let k = from;
-    while (k < n) {
-      if (text[k] === '\\') { k += 2; continue; }
-      if (text[k] === '`') { blank(from, k); return k + 1; }
-      if (text[k] === '$' && text[k + 1] === '{') { blank(from, k + 1); stack.push(depth); depth++; return k + 2; }
-      k++;
-    }
-    blank(from, n); return n;
-  };
-  while (i < n) {
-    const c = text[i], two = text.substr(i, 2);
-    if (hashy && c === '#' || !py && two === '//' && lang !== 'rb') { let e = text.indexOf('\n', i); if (e < 0) e = n; blank(i, e); i = e; continue; }
-    if (!py && two === '/*') { let e = text.indexOf('*/', i + 2); e = e < 0 ? n : e + 2; blank(i, e); i = e; continue; }
-    const triple = (c === '"' || c === "'") && text[i + 1] === c && text[i + 2] === c && !['js', 'go', 'c', 'rs'].includes(lang);
-    if (triple) { let e = text.indexOf(c.repeat(3), i + 3); e = e < 0 ? n : e + 3; blank(i + 1, e - 1); i = e; last = c; continue; }
-    if (c === '`' && (lang === 'js' || lang === 'go')) {
-      if (lang === 'go') { let e = text.indexOf('`', i + 1); if (e < 0) e = n; blank(i + 1, e); i = e + 1; } else i = template(i + 1);
-      last = '`'; continue;
-    }
-    if (c === '"' || c === "'" && !(lang === 'rs' && !/^'(\\.[^']*|[^'\\])'/.test(text.substr(i, 12)))) {
-      let k = i + 1;
-      while (k < n && text[k] !== c && text[k] !== '\n') k += text[k] === '\\' ? 2 : 1;
-      blank(i + 1, k); i = k + 1; last = c; continue;
-    }
-    if (c === '/' && lang === 'js' && (/[(,=:[!&|?{};+\n]/.test(last) || !last || /\b(return|typeof|case)\s*$/.test(text.slice(Math.max(0, i - 8), i)))) {
-      const m = text.slice(i, i + 400).match(/^\/(?:[^/\\\n[]|\\.|\[(?:[^\]\\\n]|\\.)*\])+\/[a-z]*/);
-      if (m) { blank(i, i + m[0].length); i += m[0].length; last = '/'; continue; }
-    }
-    if (c === '{') depth++;
-    if (c === '}') { depth--; if (stack.length && stack[stack.length - 1] === depth) { stack.pop(); i = template(i + 1); last = '`'; continue; } }
-    if (!/\s/.test(c)) last = c;
-    i++;
-  }
-  return out.join('');
-}
 
 const nameList = (s) => s.split(',').map((x) => x.trim()).filter(Boolean);
 // What a file brings in: [local name, name there, module]. '*' as the name there means the module
@@ -149,7 +105,7 @@ export function scanLinks(text, file, syms) {
   if (!lang) return null;
   const code = maskCode(text, lang), lines = code.split('\n');
   const { imports, exports } = importsOf(text, code, lang);
-  const defs = syms.filter((s) => !['file', 'route', 'key', 'table'].includes(s.kind));
+  const defs = syms.filter((s) => !['file', 'key', 'table'].includes(s.kind) && (s.kind !== 'route' || s.end > s.line));
   // Which definition each line belongs to: the innermost one that isn't a helper inside another.
   const owner = new Array(lines.length + 2).fill(0), klass = new Array(lines.length + 2).fill('');
   for (const s of defs) if (['class', 'type'].includes(s.kind)) for (let i = s.line; i <= s.end; i++) klass[i] = s.name;
@@ -166,7 +122,11 @@ export function scanLinks(text, file, syms) {
     let head = '';
     for (let i = s.line - 1; i < Math.min(lines.length, s.line + 11); i++) { head += `${lines[i]} `; if (/[{;]\s*$|:\s*$|=>/.test(lines[i])) break; }
     if (lang === 'go') { const m = head.match(/^func\s+\(\s*(\w+)?\s*\*?(\w+)/); if (m) { inClass[s.line] = m[2]; if (m[1]) (types[s.line] ||= map())[m[1]] = m[2]; } }
-    else if (!['class', 'type'].includes(s.kind) && klass[s.line]) inClass[s.line] = klass[s.line];
+    else if (lang === 'c' && s.kind === 'method' && head.includes('::')) { // void Foo::bar(...), written outside the class
+      const at = head.search(new RegExp(`::\\s*${s.name.replace(/\W/g, '\\$&')}\\s*\\(`));
+      const m = at > 0 && head.slice(0, at).match(/([A-Za-z_]\w*)\s*(?:<[^()]*>)?\s*$/);
+      if (m) inClass[s.line] = m[1]; else if (klass[s.line]) inClass[s.line] = klass[s.line];
+    } else if (!['class', 'type'].includes(s.kind) && klass[s.line]) inClass[s.line] = klass[s.line];
     if (s.kind === 'class' || s.kind === 'type') {
       const ps = lang === 'py' ? head.match(/class\s+\w+\s*(?:\[[^\]]*\])?\s*\(([^)]*)\)/)?.[1]
         : head.match(/\b(?:extends|implements|with)\s+([^{]+)/)?.[1] || (['jvm', 'cs', 'swift', 'c'].includes(lang) ? head.match(/\)?\s*:\s*(?:public\s+)?([^{]+)/)?.[1] : null);
@@ -179,13 +139,14 @@ export function scanLinks(text, file, syms) {
     }
   }
   const locals = new Set(imports.map((x) => x[0]));
-  const top = new Set(defs.filter((s) => !s.nested).map((s) => s.name));
+  const top = new Set(defs.filter((s) => !s.nested && NAMED(s)).map((s) => s.name));
   const sites = [], seen = new Set();
   const site = (ln, recv, name, kind) => {
     const at = owner[ln] || 0, k = `${at}|${recv}|${name}`;
     if (NOT_CALLS.has(name) || seen.has(k)) return;
     seen.add(k); sites.push([at, recv, name, ln, kind]);
   };
+  const inBody = new Set(defs.filter((s) => !['class', 'type'].includes(s.kind)).map((s) => s.line));
   const defAtLine = new Map(defs.map((s) => [s.line, s.name]));
   lines.forEach((raw, i) => {
     const ln = i + 1, own = owner[ln], c = klass[ln] || inClass[own] || '';
@@ -219,7 +180,8 @@ export function scanLinks(text, file, syms) {
       let recv = m[1].replace(/\s+/g, '').replace(/\([^()]*\)/g, '()').replace(/\.$/, '').split('.').slice(-3).join('.');
       if (!recv && (/[.)\]]$/.test(before) && /\.$/.test(before) || !before && /^\s*\./.test(l))) recv = '?';
       if (/^\s*\.\s*$/.test(l.slice(0, m.index)) && m[1] === '') recv = '?';
-      if (!recv && m[2] === defName && !/[=(]/.test(before)) continue; // the definition itself
+      if ((!recv || lang === 'c') && m[2] === defName && !/[=(]/.test(before)) continue; // the definition itself
+      if (lang === 'c' && !inBody.has(own) && /[\w*&>\]]$/.test(before)) continue; // int foo(int); declares, it doesn't call
       if (!recv && /\b(?:function|def|func|fun|fn)\s*\*?$/.test(before)) continue;
       site(ln, recv, m[2], 'call');
       // the calls and names along the chain count on their own: a.b().c()
@@ -230,7 +192,7 @@ export function scanLinks(text, file, syms) {
     // brings in or defines, so each leads somewhere known.
     for (const m of l.matchAll(/(?<![\w$.])((?:self|this)\.)?([A-Za-z_$][\w$]*)(?:\.([A-Za-z_$][\w$]*))?(?!\s*[\w$(=:])/g)) {
       if (m[1]) { if (!m[3] && top.has(m[2])) site(ln, 'self', m[2], 'ref'); continue; }
-      if (m[2] === defName) continue;
+      if (m[2] === defName || lang === 'c' && m[3] === defName) continue;
       if (m[3] ? locals.has(m[2]) : locals.has(m[2]) || top.has(m[2]) && m[2].length > 2 && !t[m[2]]) site(ln, m[3] ? m[2] : '', m[3] || m[2], 'ref');
     }
   });
@@ -242,7 +204,7 @@ export function scanLinks(text, file, syms) {
 // ---------- resolution ----------
 const noExt = (f) => f.replace(/(\.d)?\.[^./]+$/, '');
 function resolver(code, scans) {
-  const files = Object.keys(scans), bySuffix = new Map(), byDir = new Map(), byPkg = new Map(), tops = new Map(), members = new Map(), classes = new Map(), names = new Map();
+  const files = Object.keys(scans), bySuffix = new Map(), byDir = new Map(), byPkg = new Map(), tops = new Map(), members = new Map(), memberFiles = new Map(), classes = new Map(), names = new Map();
   const push = (m, k, v) => { const a = m.get(k); if (a) a.push(v); else m.set(k, [v]); };
   const testy = (f) => /(^|\/)(t|tests?|specs?|__tests__|testing|fixtures?|examples?|docs?|build|scripts|bench\w*)\/|[._-](test|spec)\.\w+$/i.test(f);
   for (const f of files) {
@@ -255,17 +217,27 @@ function resolver(code, scans) {
     if (sc.pkg !== undefined) push(byPkg, sc.pkg, f);
     const t = new Map();
     for (const s of code.files[f].syms) {
-      if (['file', 'route', 'key', 'table'].includes(s.kind)) continue;
+      if (!NAMED(s)) continue;
       const sym = { file: f, line: s.line, end: s.end, name: s.name, kind: s.kind, nested: s.nested, cls: sc.inClass[s.line] };
-      if (sym.cls) push(members, `${f}|${sym.cls}|${s.name.split('.').pop()}`, sym);
+      if (sym.cls) {
+        push(members, `${f}|${sym.cls}|${s.name.split('.').pop()}`, sym);
+        if (lang === 'c') { if (!memberFiles.has(sym.cls)) memberFiles.set(sym.cls, new Set()); memberFiles.get(sym.cls).add(f); }
+      }
       else if (!s.nested && !t.has(s.name)) t.set(s.name, sym);
       if (['class', 'type'].includes(s.kind)) push(classes, `${lang}|${s.name}`, sym);
       if (!testy(f) && !s.nested && s.kind !== 'constructor') push(names, `${lang}|${s.name}`, sym);
     }
     tops.set(f, t);
   }
-  // Go: a method's type may be defined in another file of the package.
-  const goClassFiles = (f) => (langOf(f) === 'go' ? byDir.get(`go|${path.posix.dirname(f)}`) || [f] : [f]);
+  // The other files a class's methods can stand in. Go: its package. C++: the class is often in a
+  // header and its methods in the .cc; when several classes share the name, only files with the
+  // same name as the class's own.
+  const classFiles = (f, name) => {
+    if (langOf(f) === 'go') return byDir.get(`go|${path.posix.dirname(f)}`) || [f];
+    if (langOf(f) !== 'c') return [f];
+    const one = (classes.get(`c|${name}`) || []).length < 2, stem = path.posix.basename(noExt(f));
+    return [f, ...[...memberFiles.get(name) || []].filter((g) => g !== f && (one || path.posix.basename(noExt(g)) === stem))];
+  };
   const memo = new Map();
   // The file(s) a module string means, from file f. null: outside the repo.
   const moduleFiles = (f, mod) => {
@@ -289,7 +261,10 @@ function resolver(code, scans) {
       const p = mod.replace(/^package:[^/]+\//, 'lib/').replace(/\.dart$/, '');
       hit = mod.startsWith('dart:') ? null : mod.startsWith('package:') ? suffix(p) : exact(path.posix.normalize(path.posix.join(path.posix.dirname(f), p)));
     } else if (lang === 'jvm') hit = byPkg.get(mod) || null;
-    else if (lang === 'c') hit = suffix(noExt(mod));
+    else if (lang === 'c') { // foo.h declares what foo.c defines, here or in another folder
+      const h = suffix(noExt(mod)), base = path.posix.basename(noExt(mod));
+      hit = h && [...new Set([...h, ...bySuffix.get(`c|${noExt(mod)}`), ...(bySuffix.get(`c|${base}`) || []).filter((x, _, a) => a.length <= 3)])];
+    }
     else if (lang === 'rs') hit = suffix(mod.replace(/^(crate|super|self)::/, '').replace(/::/g, '/'));
     memo.set(key, hit && hit.length ? hit : null);
     return memo.get(key);
@@ -352,7 +327,7 @@ function resolver(code, scans) {
   // A method of a class, or of the classes it extends.
   const member = (cls, name, skipOwn = false, depth = 0) => {
     if (!cls || depth > 6) return null;
-    if (!skipOwn) for (const g of goClassFiles(cls.file)) { const m = members.get(`${g}|${cls.name}|${name}`); if (m) return m[0]; }
+    if (!skipOwn) for (const g of classFiles(cls.file, cls.name)) { const m = members.get(`${g}|${cls.name}|${name}`); if (m) return m[0]; }
     for (const b of own(scans[cls.file].bases, cls.name) || []) { const p = classOf(cls.file, b); if (p && p !== cls) { const m = member(p, name, false, depth + 1); if (m) return m; } }
     return null;
   };
@@ -411,7 +386,7 @@ function resolver(code, scans) {
   const resolve = (f, [at, recv, name, , kind]) => {
     const sc = scans[f], lang = langOf(f);
     const clsName = at ? sc.inClass[at] || code.files[f].syms.find((s) => s.line === at && isClass(s))?.name : null;
-    const cls = clsName ? goClassFiles(f).map((g) => tops.get(g)?.get(clsName)).find(isClass) || (classes.get(`${lang}|${clsName}`) || []).find((c) => c.file === f) : null;
+    const cls = clsName ? classFiles(f, clsName).map((g) => tops.get(g)?.get(clsName)).find(isClass) || (classes.get(`${lang}|${clsName}`) || []).find((c) => c.file === f || lang === 'c') : null;
     let r = null;
     if (!recv) {
       if (cls && BARE_SELF.has(lang)) { const m = member(cls, name); if (m) return { sym: m, how: 'exact' }; }

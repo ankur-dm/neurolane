@@ -146,7 +146,7 @@ function scoreSymbols(brain, code, q, qText, syms) {
   const testy = TESTY;
   const raw = syms ? bm25(syms.map((s) => ({ s, ...tf(symbolParts(s)) })), q) : bm25All(brain, code, q);
   // Covering more of the question's words beats repeating one of them.
-  return raw.map((r) => ({ ...r, s: r.s * (testy(r.d.s.file) && !aboutTests ? 0.4 : 1) * (r.d.s.nested ? 0.3 : 1) * (r.d.s.kind === 'file' ? 0.7 : 1) * (0.5 + r.hit.size / Math.max(1, q.length)) }));
+  return raw.map((r) => ({ ...r, s: r.s * (testy(r.d.s.file) && !aboutTests ? 0.4 : 1) * (r.d.s.nested || r.d.s.kind === 'callback' ? 0.3 : 1) * (r.d.s.kind === 'file' ? 0.7 : 1) * (0.5 + r.hit.size / Math.max(1, q.length)) }));
 }
 
 // Exact identifiers the question names (finishRules, OrderService.place, /api/orders).
