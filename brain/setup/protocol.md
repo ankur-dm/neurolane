@@ -11,7 +11,7 @@ All commands below run with `node brain/neurolane.mjs <command>` from the repo r
 - **With hooks** (Claude Code, Codex, Gemini CLI, Copilot CLI): a short brain map arrives when the session starts, a `[brain] Neurons fired` block when your prompt or a file edit matches neurons, notes next to a code search the brain already covers, and the same notes for subagents. Read them before searching code. `doctor` shows whether the hooks really run.
 - **Without hooks** (any other agent): at the start of every ask run `ignite --text "<the ask>"`, and after editing a file run `ignite --files <path>`. The output is the same block.
 - Each fired line says why the neuron fired and what exists today (`now:`). If nothing fired, run `overview`, `search <words>` or `expand <id>`. Use `pack <id> --budget 4000` to load the context for a job, and `read <id> --tier full` only for the neuron you're actually changing.
-- **A question gets one call:** `ask "<question>"` (where is, how does, why, what depends on). It returns the exact code lines (`at file:line`, what they call), the neuron that owns them, the sentences of its notes that answer, rules and links, and an `open` range. Below the first lines, `link` shows what they call (`->`) and what calls them (`<-`, `?` marks a guess from the name alone), `more` lists up to 40 other places by file, and `test` names the tests that reach them. It says when the code changed after the note was written (trust the code there) and when it isn't sure. Fired notes carry the same `at:` lines. Open those lines instead of grepping.
+- **A question gets one call:** `ask "<question>"` (where is, how does, why, what depends on). It returns the exact code lines (`at file:line`, what they call), the neuron that owns them, the sentences of its notes that answer, rules and links, and an `open` range. Below the first lines, `link` shows what they call (`->`) and what calls them (`<-`, `?` marks a guess from the name alone), `more` lists up to 40 other places by file, and `test` names the tests that reach them. It says when the code changed after the note was written (trust the code there) and when it isn't sure. Fired notes carry the same `at:` lines. Open those lines instead of grepping. Places listed earlier in the session come as one `also` line (`--again` lists them all). For a repo that isn't cloned here: `ask --repo <peer or git url> "<question>"`.
 - Don't read whole directories to orient yourself. Fired neurons list their files under `code:`: open those. If the brain lacks something you needed, add it (step 3), so the next session finds it.
 
 ## 2. Every change goes through a change lane (mandatory)
@@ -58,12 +58,14 @@ Commit the `brain/` changes with the code they describe.
   - `--paths` for file globs. These are also the `code:` list agents edit, so point them at the real files a neuron owns today, never at files you hope to create.
 - When a note says how a specific function, class or file behaves, record it as a fact tied to that code: `fact <id> "refunds over 30 days need approval @approveRefund"`. The anchor is stamped with the code's hash; when that code changes, `ask`, `check` and the post-edit hook flag the fact, and you refresh it (`fact <id> --refresh`) or correct it. Notes without anchors still work, but nothing can tell when they go stale.
 - Put cross-cutting ideas such as validation, auth, payments or notifications in a `concept` neuron, linked with `about` to every neuron that implements them. A rule that applies to a whole kind of ask (every bug fix must be logged, say) gets `pin_on: [bugfix]` so it always fires for those asks. If following it always means touching a certain file, add `must_change: ["**/docs/fixed-bugs.txt"]`: the finish check then speaks up when that file wasn't changed.
+- **Rules nobody wrote down** are yours to work out. When your work shows something a later change must not break (from code, tests, docs, the request or common sense), keep it: `learn --add '{"rule":"<one promise>","at":["path:name"],"from":["path:line"]}'`. `learn [path]` prints a worksheet for an area. Edits and `ask` then show it at that code and at code linked to it, marked `(assumed)` until a person confirms it (`learn --ok <id>`). Weigh an assumed rule; if it is wrong, `learn --drop <id> --note "<why>"`.
 - `kind`, facet types, synapse types and signals are registered in `brain/schema.yaml`. Add a new one there instead of misusing an existing one.
 - Never reuse an id. Never delete neuron files by hand: use lanes, then `archive` (only with the user's approval).
 
 ## 4. Housekeeping
 
 - `check` validates the graph, flags new files in your lane that no neuron covers, and lists obsolete candidates. Review those with the user (the `brain-prune` skill).
+- Asked to build the brain (or it is empty)? `build --all` does everything in one go: map, rules, links and summaries. It prints one step at a time; do it and run it again until it says the brain is built. Don't wait to be asked for the parts.
 - `rollup` lists parents whose summaries went stale. Rewrite each one, then run `rollup --mark <id>`.
 - `layout --write` refreshes `facet.layout` after the repo's structure changes.
 - `view` writes `brain/viewer.html`, a browsable map where double-clicking a neuron expands it.
@@ -83,4 +85,4 @@ Commit the `brain/` changes with the code they describe.
 
 ## 6. Skills
 
-`neurolane install` also installs the `brain-*` skills (map, change, impact, plan, link-code, prune, rollup, eco) where your agent looks for them. If your agent has no skill support, the same instructions are in `brain/setup/claude/commands/*.md`: read the one you need and follow it.
+`neurolane install` also installs the `brain-*` skills (ask, build, map, change, impact, plan, learn, link-code, prune, rollup, eco) where your agent looks for them. If your agent has no skill support, the same instructions are in `brain/setup/claude/commands/*.md`: read the one you need and follow it.

@@ -80,3 +80,17 @@ synapses:
     type: about
     weight: 0.9
     note: answers point at the exact lines to extend
+  - from: impl-be.learn
+    to: impl-be.ask
+    type: depends_on
+    weight: 0.8
+    note: "uses its code index and links; ask prints the rules and remembers what it listed"
+    provisional: true
+    lane: claude-project-thread-q60j7h
+  - from: impl-be.learn
+    to: impl-be.cli
+    type: depends_on
+    weight: 0.8
+    note: learn verb, ruleNotes in the edit hooks, check lists rules whose code changed
+    provisional: true
+    lane: claude-project-thread-q60j7h

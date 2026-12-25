@@ -17,6 +17,10 @@ import { install, parseTargets, doctor } from './engine/install.mjs';
 import { writeViewer } from './engine/viewer.mjs';
 import { analyzeLayout, formatLayout, repoFiles, writeLayout, LAYOUT_ID } from './engine/layout.mjs';
 import { VERSION } from './engine/version.mjs';
+import { loadRules, addRules, setRule, placeRule, parseProposals, nextFocus, worksheet, markLooked, runAgent, findCode, ruleLine } from './engine/learn.mjs';
+import { buildAll } from './engine/build.mjs';
+import { sessionFromEnv, recordAsk, trailStats } from './engine/trail.mjs';
+import { fetchRepo, isLink, parseLink } from './engine/links.mjs';
 import { publishLane, relatedPeers, formatPeers, collectPeers } from './engine/peers.mjs';
 import { loadOwn, initEco, addEco, updateEco, removeEco, addPeer, exportCard, checkEco, overviewEco, showEco, impactEco, join, formatJoin, loadPeers, ecoDir, findConnection, formatConnections, showConnection, interdeps, formatInterdeps, markOk, discoverLocal, recordDiscovery, reviewNeeded, formatReview, redundantCopies, contractFor, resolvePeers, formatPeerStatus, updatePeers, mapPeer } from './engine/ecosystem.mjs';
 import { registryDir, registryCardsFor, dependents, formatDependents, publish, changes, formatChanges, formatNeighbourhood, cascade, formatCascade, readObserved, observed, formatObserved } from './engine/registry.mjs';
@@ -32,7 +36,13 @@ Explore (pull)
   ask "<question>" [--json] [--limit 3] one call for a question: the owning neuron, the code lines
                                         (file:line, what they call), the sentences that answer,
                                         rules and links; flags notes whose code changed since;
-                                        then links and up to 40 more places (--places N)
+                                        then links and up to 40 more places (--places N);
+                                        places listed earlier in the session are named in one line
+                                        (--again lists them all); --stats: how often the code
+                                        edited next was in the answer
+  ask --repo <peer | git url[#ref] | path> "<question>"
+                                        the same about a repo that isn't cloned here: its newest
+                                        commit is fetched into a cache and read, never run
   search <words>                        find neurons (same ranking as ask), with their best code line
   impact <id> [--threshold 0.2] [--signal product-change]
   pack <id> [--budget 4000]             minimal context for a job, within a token budget
@@ -54,6 +64,20 @@ Write
   fact <id> --list | --refresh [N] | --remove N
   index                                 build or refresh the code index now (ask and hooks do it
                                         by themselves; the prompt hook builds a cold one in the background)
+  learn [path|path:name|words ...] [--from file,file] [--budget 3500] [--count 6]
+                                        a worksheet to work rules out from: code no rule is about yet,
+                                        its callers, tests, history and what any text says about it
+                                        (--from adds docs, tickets, specs, schemas or logs)
+  learn --add '<json>' | --add < rules.jsonl
+                                        keep rules: {"rule","at":[code],"why","from":[evidence]}; the
+                                        code must exist; kept as assumed until a person confirms
+  learn --list [--all]                  the rules; --all also shows rejected ones
+  learn --ok <id> | --drop <id> [--note "why"] | --keep <id>
+                                        ok: a person confirmed it; drop: it is wrong, and isn't learned
+                                        again; keep: its code changed and it still holds
+  learn --run "<agent command>" [--rounds 1]
+                                        hand worksheets to an agent that reads stdin (claude -p,
+                                        codex exec -, a local model) and keep the rules it returns
   link <from> <to> --type T [--weight 0.8] [--note "..."] [--direction both|forward] [--conducts a,b]
   unlink <from> <to> --type T
 
@@ -134,6 +158,11 @@ Lifecycle and health
   rollup [--mark <id>]                  list parents whose summaries need rewriting
   archive <id>                          move an obsolete neuron to brain/_archive (ask first)
   build                                 rebuild index.json and receptors.json
+  build --all [--vision "..."] [--from file,file] [--skip "<glob>,..."] [--rules 12]
+                                        build the whole brain in one go: does what needs no judgement
+                                        (indexes, layout, links read from the code) and prints the next
+                                        step for the agent (vision, notes, rules, summaries); run it
+                                        again after each step until it says the brain is built
   view                                  write brain/viewer.html (open it in a browser)
 
 Setup
@@ -181,7 +210,7 @@ function init(brain, flags) {
       summary: String(flags.vision), receptors: { terms: [], symbols: [], paths: [] }, body: `## Digest\n\n${flags.vision}\n` });
   }
   buildIndex(brain);
-  return `Brain ready at ${path.relative(process.cwd(), brain.dir) || '.'}. Next: neurolane layout --write to record the repo's structure, then /brain-map to grow it, or neurolane add ...`;
+  return `Brain ready at ${path.relative(process.cwd(), brain.dir) || '.'}. Next: neurolane build --all maps the code, works out the rules and links it all, step by step.`;
 }
 
 function addNode(brain, id, f) {
@@ -439,6 +468,85 @@ function eco(brain, [sub, ...args], f) {
   }
 }
 
+// Rules worked out by an agent, kept with their evidence (engine/learn.mjs).
+async function learnCmd(brain, pos, flags) {
+  const code = loadCodeIndex(brain);
+  const handed = (list(flags.from) || []).map((f) => { if (!fs.existsSync(f)) throw new UserError(`--from ${f}: no such file`); return f; });
+  const told = (r) => [
+    ...r.added.map((x) => `+ ${x.id} ${x.rule}  [${x.at.map((a) => a.replace(/#v\d+\.\w+$/, '')).join(', ')}] from ${x.from.join(', ')}`),
+    ...r.merged.map((x) => `= ${x.id} already known; evidence added: ${x.rule}`),
+    ...r.refused.map((x) => `x refused "${x.rule}": ${x.why}`), ...r.notes.map((x) => `  note: ${x}`)];
+  if (flags.add) {
+    let text = flags.add === true ? pos.join(' ') : flags.add;
+    if (!text && !process.stdin.isTTY) for await (const c of process.stdin) text += c;
+    const proposals = parseProposals(text);
+    if (!proposals.length) throw new UserError('Usage: learn --add \'{"rule":"...","at":["path:name"],"from":["path:line"]}\' (or one object per line on stdin)');
+    const r = addRules(brain, code, proposals, { handed });
+    if (!r.added.length && !r.merged.length) process.exitCode = 1;
+    return told(r).join('\n');
+  }
+  if (flags.list) {
+    const rules = loadRules(brain).rules.filter((r) => flags.all || r.state !== 'rejected');
+    return rules.map((r) => { const p = placeRule(brain, code, r); return `- ${ruleLine({ ...r, text: r.rule, via: [], where: p.syms[0] })}${r.state === 'rejected' ? ' REJECTED' : ''}${p.changed ? ' (code changed since)' : ''}${p.syms.length ? '' : ' (its code is gone)'}\n    ${r.why ? `why: ${r.why}  ` : ''}from: ${r.from.join(', ')}${r.note ? `  note: ${r.note}` : ''}`; }).join('\n') || 'No rules learned yet. Run: learn';
+  }
+  for (const act of ['ok', 'drop', 'keep']) if (flags[act]) {
+    if (flags[act] === true) throw new UserError(`Usage: learn --${act} <id> [--note "why"]`);
+    const r = setRule(brain, code, flags[act], act, flags.note === true ? '' : flags.note);
+    return `${r.id} ${act === 'keep' ? `still holds (${r.state})` : r.state}: ${r.rule}`;
+  }
+  // What to look at: the paths, definitions or words given, or the code most in need of a rule.
+  const n = num(flags.count, 6);
+  const pick = () => {
+    if (!pos.length) return nextFocus(brain, code, { n });
+    const args = pos.map((p) => p.replace(/^\.\//, '').replace(/\/$/, ''));
+    const exact = args.flatMap((p) => findCode(brain, code, p)), defs = exact.filter((s) => s.kind !== 'file');
+    if (defs.length) return defs.slice(0, 12);
+    const files = new Set(exact.map((s) => s.file));
+    for (const dir of args) for (const f of Object.keys(code.files)) if (f.startsWith(`${dir}/`)) files.add(f);
+    if (files.size) {
+      const next = nextFocus(brain, code, { within: files, n });
+      return next.length ? next : exact.filter((s) => !code.files[s.file]).slice(0, 4); // a language the index doesn't read: the file itself
+    }
+    const hit = new Set(ask(brain, pos.join(' ')).scored.slice(0, 20).map(([s]) => s).filter((s) => s.kind !== 'file'));
+    return hit.size ? nextFocus(brain, code, { within: hit, n }) : [];
+  };
+  const none = 'Nothing left to look at here: every function that matters has a rule, or was looked at and has not changed.';
+  if (flags.run) {
+    if (flags.run === true) throw new UserError('Usage: learn --run "<agent command that reads a prompt on stdin>" [--rounds N]');
+    const out = [];
+    for (let i = 0; i < Math.max(1, num(flags.rounds, 1)); i++) {
+      const focus = pick();
+      if (!focus.length) { out.push(none); break; }
+      const w = worksheet(brain, code, focus, { handed, budget: num(flags.budget, 3500) });
+      const r = addRules(brain, code, parseProposals(runAgent(brain, flags.run, w.text)), { handed });
+      markLooked(brain, code, w.used);
+      out.push(`Round ${i + 1}: ${w.used.map((s) => s.name).join(', ')}: ${r.added.length} new, ${r.merged.length} known, ${r.refused.length} refused`, ...told(r));
+    }
+    return out.join('\n');
+  }
+  const focus = pick();
+  if (!focus.length) return none;
+  const w = worksheet(brain, code, focus, { handed, budget: num(flags.budget, 3500), reply: 'add' });
+  markLooked(brain, code, w.used);
+  return w.text;
+}
+
+// A brain over the code of another repo: a peer's name, a git link or a folder. Its own notes are
+// used when it has them; without any, the code answers alone.
+function otherRepo(brain, where) {
+  const peer = isLink(where) ? null : loadOwn(brain)?.peers?.[where];
+  const loc = peer ? (typeof peer === 'string' ? (isLink(peer) ? peer : path.resolve(brain.root, peer)) : `${peer.repo}${peer.ref ? `#${peer.ref}` : ''}`) : String(where);
+  if (!isLink(loc)) {
+    const dir = path.resolve(loc);
+    if (!fs.existsSync(dir) || !fs.statSync(dir).isDirectory()) throw new UserError(`--repo ${where}: not a peer (eco peers), a git link or a folder`);
+    return { brain: new Brain(path.join(dir, 'brain')), label: dir };
+  }
+  const { repo, ref } = parseLink(loc);
+  let got;
+  try { got = fetchRepo(repo, ref); } catch (e) { throw new UserError(e.message); }
+  return { brain: new Brain(path.join(got.dir, 'brain')), label: `${repo} at ${got.commit.slice(0, 10)}${got.note ? ` (${got.note})` : ''}, files in ${got.dir}` };
+}
+
 async function main() {
   const [cmd, ...rest] = process.argv.slice(2);
   const { pos, flags } = parseArgs(rest);
@@ -459,6 +567,12 @@ async function main() {
     throw new UserError('hook session | prompt | pre-search | subagent | pre-edit | post-edit | post-bash | stop [--agent claude|codex|gemini]');
   }
   if (cmd === 'init') return console.log(init(brain, flags));
+  if (cmd === 'build' && flags.all) {
+    if (typeof flags.vision === 'string') init(brain, flags);
+    const from = list(flags.from) || [];
+    for (const f of from) if (!fs.existsSync(f)) throw new UserError(`--from ${f}: no such file`);
+    return console.log(buildAll(brain, { from, skip: list(flags.skip) || [], rules: num(flags.rules, 12), link: (a, b, f) => link(brain, a, b, f) }));
+  }
   if (cmd === 'install') return console.log(install(brain, parseTargets(flags.target)));
   if (cmd === 'doctor') { const r = doctor(brain); console.log(r.text); if (!r.ok) process.exitCode = 1; return; }
   if (cmd === 'gate') {
@@ -466,6 +580,14 @@ async function main() {
     process.exitCode = gate(brain, pos[0], { advise: true });
     if (!process.exitCode) console.log(`OK to edit ${pos[0]}.`);
     return;
+  }
+  if (cmd === 'ask' && flags.repo) {
+    const q = pos.join(' ');
+    if (flags.repo === true || !q.trim()) throw new UserError('Usage: neurolane ask --repo <peer | git url[#ref] | path> "<question>"');
+    const other = otherRepo(brain, flags.repo);
+    const res = ask(other.brain, q, { limit: num(flags.limit, 3) });
+    if (flags.json) return console.log(JSON.stringify(answerJson(res, other.brain), null, 1));
+    return console.log(`repo ${other.label}\n${formatAnswer(other.brain, res, { places: num(flags.places, ASK_PLACES), again: true })}`);
   }
   if (!brain.exists()) throw new UserError('No brain here yet. Run: node brain/neurolane.mjs init --vision "..."');
   const idx = () => loadIndex(brain);
@@ -486,11 +608,18 @@ async function main() {
       return console.log(res.top.length ? res.top.map((t) => `- ${t.n.id} (${t.n.kind}, ${t.n.lifecycle}): ${t.n.summary || t.n.title}${t.syms[0] ? `\n    at ${t.syms[0].s.file}:${t.syms[0].s.line} ${t.syms[0].s.name}` : ''}`).join('\n') : 'No matches.');
     }
     case 'ask': {
+      if (flags.stats) return console.log(trailStats(brain));
+      if (typeof flags.again === 'string') pos.unshift(flags.again); // `--again "<question>"`
       const q = flags.text && flags.text !== true ? flags.text : pos.join(' ');
+      brain.session = sessionFromEnv();
       if (!q.trim()) throw new UserError('Usage: neurolane ask "<question>" [--json] [--limit 3] [--places 40]');
       const res = ask(brain, q, { limit: num(flags.limit, 3) });
-      return console.log(flags.json ? JSON.stringify(answerJson(res, brain), null, 1) : formatAnswer(brain, res, { places: num(flags.places, ASK_PLACES) }));
+      if (flags.json) return console.log(JSON.stringify(answerJson(res, brain), null, 1));
+      const text = formatAnswer(brain, res, { places: num(flags.places, ASK_PLACES), again: !!flags.again });
+      try { recordAsk(brain, res.q, res.listed || [], res.rules || []); } catch { /* bookkeeping only */ }
+      return console.log(text);
     }
+    case 'learn': return console.log(await learnCmd(brain, pos, flags));
     case 'fact': return console.log(factCmd(brain, pos, flags));
     case 'index': { const r = buildCodeIndex(brain); if (!flags.quiet) console.log(`Code index: ${r.files} files, ${r.symbols} symbols, ${r.ms} ms (brain/.index/).`); return; }
     case 'impact': return console.log(impact(brain, idx(), pos[0], { threshold: num(flags.threshold, 0.2), signal: flags.signal }));

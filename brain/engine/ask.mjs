@@ -9,6 +9,8 @@ import { isLive, section, hash, globMatch } from './store.mjs';
 import { loadIndex, tokens, lightStem, pathTo } from './graph.mjs';
 import { matchSeeds, contentScores } from './ignite.mjs';
 import { loadCalls } from './calls.mjs';
+import { rulesFor, ruleLine } from './learn.mjs';
+import { followed, seenBefore } from './trail.mjs';
 import { loadCodeIndex, allSymbols, symbolsNamed, ownersOf, filesOwnedBy, symbolParts, splitWords, indexDir, HASH_V } from './codeindex.mjs';
 
 // Words that say what kind of question it is, not what it is about.
@@ -35,7 +37,7 @@ export function askIntent(q) {
   return 'how';
 }
 
-const TESTY = (f) => /(^|\/)(test|tests|spec|__tests__|integration_test)\/|[._-](test|spec)\.\w+$|Tests?\.\w+$/.test(f);
+export const TESTY = (f) => /(^|\/)(test|tests|spec|__tests__|integration_test)\/|[._-](test|spec)\.\w+$|Tests?\.\w+$/.test(f);
 
 // ---------- facts: the notes cut into sentences, each findable on its own ----------
 // An anchor: @name (a function, class, constant or config key), @Class.method, @path/File.ext,
@@ -268,6 +270,9 @@ export function ask(brain, question, { limit = 3, idx, code } = {}) {
     }
   }
   for (const sym of named) bump(sym, 3 + ownerRank(sym));
+  // Code that was edited after an earlier question in much the same words.
+  const after = followed(brain, q);
+  if (after.size) for (const sym of [...after.keys()].flatMap((p) => { const cut = p.lastIndexOf(':'); return symbolsNamed(code, p.slice(cut + 1)).filter((s) => s.file === p.slice(0, cut)); })) lineScore.set(sym, (lineScore.get(sym) || 0) + 0.6 * after.get(`${sym.file}:${sym.name}`));
   // A test (a guard that scans the source, a spec) is rarely the line asked for: it ranks below
   // the code unless the question is about tests or names it.
   if (!/\btests?\b|\bspec\b|\bguard\b/i.test(question)) for (const [sym, v] of lineScore) if (TESTY(sym.file) && !named.includes(sym)) lineScore.set(sym, v * 0.5);
@@ -399,7 +404,7 @@ export function widen(res, calls, n = ASK_PLACES) {
 // ---------- output ----------
 const shortSig = (s) => `${s.name}${['function', 'method'].includes(s.kind) ? '()' : ` (${s.kind})`}`;
 
-export function formatAnswer(brain, res, { places = ASK_PLACES } = {}) {
+export function formatAnswer(brain, res, { places = ASK_PLACES, again = false } = {}) {
   const { question, intent, top, lines, idx, code } = res;
   const out = [`? ${question.trim()}  [${intent}]`];
   if (!top.length && !lines.length) {
@@ -419,7 +424,12 @@ export function formatAnswer(brain, res, { places = ASK_PLACES } = {}) {
   // Then the other places worth knowing, as code reads: file, then line and name. A rule question
   // is answered by the notes, and a name asked for by itself needs no list of others.
   const calls = showLines.length && intent !== 'rule' ? loadCalls(brain, code) : null;
-  if (calls) out.push(...placeLines(res, calls, showLines, places));
+  res.listed = [...showLines];
+  if (calls) out.push(...placeLines(res, calls, showLines, places, again ? () => false : seenBefore(brain)));
+  // Rules people or agents recorded about this code, or about code it is linked to.
+  const learned = rulesFor(brain, code, showLines, { text: question, max: intent === 'rule' ? 5 : 2 });
+  for (const r of learned) out.push(`rule ${ruleLine(r)}`);
+  res.rules = learned.map((r) => r.key || r.id);
   // 2. The notes: the neuron that owns it and the sentences that answer.
   const stale = new Map(staleFacts(brain, code, top.map((t) => t.n)).map((s) => [s.text, s]));
   top.forEach((t, i) => {
@@ -471,9 +481,11 @@ export function formatAnswer(brain, res, { places = ASK_PLACES } = {}) {
 
 // links: what each of the first lines calls (->) and what calls it (<-), "?" where only the name
 // says so. more: every other place, grouped by file. tests: the test files that reach the first lines.
-function placeLines(res, calls, first, places) {
+function placeLines(res, calls, first, places, seen) {
   const named = (s) => { const c = calls.classOf(s); return c && !s.name.includes('.') ? `${c}.${s.name}` : s.name; };
-  const wide = widen(res, calls, places).filter((s) => !first.includes(s));
+  // Places an earlier answer in this session listed stay in its context: only the best are named again.
+  const all = widen(res, calls, places).filter((s) => !first.includes(s));
+  const wide = all.filter((s) => !seen(s)), old = all.filter(seen);
   const out = [], listed = new Set([...first, ...wide]);
   const exactAsk = res.intent === 'where' && res.confident && first.some((s) => new RegExp(`(^|[^\\w$])${s.name.replace(/\W/g, '\\$&')}($|[^\\w$])`).test(res.question) && /[a-z][A-Z]|_|^[A-Z]/.test(s.name));
   const tests = new Set();
@@ -494,6 +506,7 @@ function placeLines(res, calls, first, places) {
     let head = 'more ';
     for (const [file, list] of byFile) { out.push(`${head}${file}: ${list.sort((a, b) => a.line - b.line).map((s) => `${s.line} ${named(s)}`).join(', ')}`); head = '     '; }
   }
+  if (!exactAsk) { res.listed.push(...wide); if (old.length) out.push(`also ${old.length} place(s) listed earlier, best first: ${old.slice(0, 5).map((s) => `${s.file}:${s.line} ${named(s)}`).join(', ')}${old.length > 5 ? ' (all: ask --again)' : ''}`); }
   if (tests.size) out.push(`test ${[...tests].slice(0, 4).join(', ')}${tests.size > 4 ? ` +${tests.size - 4}` : ''}`);
   return out;
 }

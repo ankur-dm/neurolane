@@ -27,7 +27,7 @@ const SHA = /^[0-9a-f]{7,40}$/;
 
 const git = (args, cwd) => execFileSync('git', args, {
   cwd, encoding: 'utf8', timeout: 120000, maxBuffer: 256 << 20, stdio: ['ignore', 'pipe', 'pipe'],
-  env: { ...process.env, GIT_TERMINAL_PROMPT: '0' },
+  env: { ...process.env, GIT_TERMINAL_PROMPT: '0', GIT_LFS_SKIP_SMUDGE: '1' },
 }).trim();
 
 // The commit a ref points at now, from the remote (no clone).
@@ -62,6 +62,39 @@ export function fetchEco(repo, commit) {
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
+}
+
+// The whole code of a repo at one commit, for questions about a repo that isn't cloned (`ask --repo`).
+// Only the newest commit asked about is kept. The code is read, never run: links in it are checked out as plain files,
+// so none can point outside the copy, and no hook or submodule comes along.
+export function fetchRepo(repo, ref) {
+  if (/^-/.test(repo) || ref && !/^[\w][\w./-]*$/.test(ref)) throw new Error('not a repo link or ref');
+  const base = path.join(linkDir(repo), 'code');
+  let commit, note = '';
+  try { commit = remoteHead(repo, ref); } catch (e) {
+    let last = null;
+    try { last = JSON.parse(fs.readFileSync(path.join(base, 'last.json'), 'utf8')); } catch { /* never fetched */ }
+    if (!last || !fs.existsSync(path.join(base, last.commit)) || (last.ref || '') !== (ref || '')) throw new Error(`cannot read ${repo}: ${firstLine(e)}`);
+    return { dir: path.join(base, last.commit), commit: last.commit, note: 'offline: the copy fetched earlier' };
+  }
+  const dir = path.join(base, commit);
+  if (!fs.existsSync(dir)) {
+    fs.mkdirSync(base, { recursive: true });
+    const tmp = fs.mkdtempSync(path.join(base, 'tmp-'));
+    try {
+      git(['init', '-q', '--template='], tmp);
+      git(['config', 'core.symlinks', 'false'], tmp);
+      git(['config', 'core.hooksPath', '/dev/null'], tmp);
+      git(['remote', 'add', 'origin', gitUrl(repo)], tmp);
+      git(['fetch', '-q', '--depth', '1', '--no-tags', '--no-recurse-submodules', 'origin', commit], tmp);
+      git(['checkout', '-q', 'FETCH_HEAD'], tmp);
+      try { fs.renameSync(tmp, dir); } catch (e) { if (!fs.existsSync(dir)) throw e; } // another session fetched it meanwhile
+    } catch (e) { throw new Error(`cannot fetch ${repo}: ${firstLine(e)}`); } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
+    for (const d of fs.readdirSync(base)) if (/^[0-9a-f]{40}$/.test(d) && d !== commit) fs.rmSync(path.join(base, d), { recursive: true, force: true });
+    note = 'fetched now';
+  }
+  fs.writeFileSync(path.join(base, 'last.json'), JSON.stringify({ commit, ref: ref || '' }));
+  return { dir, commit, note };
 }
 
 // The newest commit already in the cache, for working offline.

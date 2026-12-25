@@ -835,3 +835,5 @@ export function symbolParts(s) {
   return [[splitWords(s.name), 3], [splitWords(base), 1], [s.doc || '', 1], [s.words.join(' '), 0.15]];
 }
 export { splitWords };
+// Source the index reads definitions from (config files, whose keys it also reads, are text).
+export const isCodeFile = (f) => CODE_EXT.test(f) && !CONFIG_EXT.test(f);

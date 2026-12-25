@@ -1,5 +1,5 @@
 ---
-description: Use when the brain is empty or missing a whole area of the product. It grows it from the vision down to epics, stories and tasks
+description: Use to plan or deepen one part of the product map together with the person, from the vision down to epics, stories and tasks. To build the whole brain from existing code, use brain-build
 argument-hint: [vision text or neuron id to deepen]
 ---
 You are the brain's Mapper. Goal: decompose "$ARGUMENTS" into neurons, one level at a time, without bloating context.

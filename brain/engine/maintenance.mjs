@@ -7,6 +7,7 @@ import { uncoveredNewFiles } from './layout.mjs';
 import { reviewNeeded, formatReview } from './ecosystem.mjs';
 import { staleFacts, unverifiedFacts } from './ask.mjs';
 import { loadCodeIndex } from './codeindex.mjs';
+import { hasRules, loadRules, placeRule } from './learn.mjs';
 
 const words = (s) => String(s || '').trim().split(/\s+/).filter(Boolean).length;
 const daysSince = (d) => (Date.now() - Date.parse(d)) / 864e5;
@@ -70,6 +71,17 @@ export function check(brain) {
     for (const f of staleFacts(brain, loadCodeIndex(brain))) warnings.push(`${f.id}: fact "${f.text}" may be out of date (${f.bad.map((b) => `${b.name} ${b.state}${b.at ? ` at ${b.at}` : ''}`).join(', ')}): check it, then fact ${f.id} --refresh or edit it`);
     const old = unverifiedFacts(brain, loadCodeIndex(brain));
     if (old.length) warnings.push(`${old.length} fact(s) were stamped by an older neurolane (${[...new Set(old.map((f) => f.id))].slice(0, 5).join(', ')}${old.length > 5 ? ', ...' : ''}): their code can't be compared until you check each one and run fact <id> --refresh`);
+  } catch { /* the code index is a help, never a blocker */ }
+  try {
+    if (hasRules(brain)) {
+      const { rules, broken } = loadRules(brain), code = loadCodeIndex(brain);
+      if (broken.length) errors.push(`brain/rules.jsonl: ${broken.length} line(s) are not a rule (a merge conflict?): "${broken[0].slice(0, 60)}"`);
+      for (const r of rules.filter((x) => x.state !== 'rejected')) {
+        const p = placeRule(brain, code, r);
+        if (!p.syms.length) candidates.push(`rule ${r.id}: its code is gone (${p.gone.join(', ')}): learn --drop ${r.id}, or add it again for the code that took over`);
+        else if (p.changed) warnings.push(`rule ${r.id} "${r.rule.slice(0, 80)}": its code changed since; if it still holds: learn --keep ${r.id}`);
+      }
+    }
   } catch { /* the code index is a help, never a blocker */ }
   const stale = staleSummaries(brain, idx);
   for (const s of stale) warnings.push(`${s}: summary is stale (children changed); run /brain-rollup`);
