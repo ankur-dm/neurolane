@@ -1269,9 +1269,9 @@ test('links follow imports, re-exports, self and known types, not the name alone
     'test/cart.test.ts': "import { Basket, addTax } from '../src/index';\n// addTax('in a comment')\ndescribe('cart', () => {\n  it('adds up', () => {\n    const b = new Basket();\n    expect(b.total()).toBe(addTax(1));\n    log('Bill.total()');\n  });\n});\n",
   });
   assert.ok(js.includes('src/cart.ts:total -> src/cart.ts:sum'), js.join('\n'));
-  // Calls inside unnamed functions belong to the file.
-  assert.ok(js.includes('test/cart.test.ts:file -> src/cart.ts:total'), js.join('\n'));
-  assert.ok(js.includes('test/cart.test.ts:file -> src/tax.ts:addTax'), js.join('\n'));
+  // Calls inside an unnamed function start from it, under the name of the call it is given to.
+  assert.ok(js.includes('test/cart.test.ts:it "adds up" -> src/cart.ts:total'), js.join('\n'));
+  assert.ok(js.includes('test/cart.test.ts:it "adds up" -> src/tax.ts:addTax'), js.join('\n'));
   assert.ok(!js.some((l) => l.includes('src/other.ts')), 'a same-named definition elsewhere is not linked');
   const py = await linksOf({
     'app/__init__.py': 'from .http import Request\n',
@@ -1349,4 +1349,91 @@ export async function load<T extends { id: string }>(
   assert.deepEqual(ts, { A: [1, 16], create: [2, 10], run: [11, 15], load: [17, 21] }, 'braces in type parameters are not the body; a call with type arguments is not a definition');
   const py = defs('class C:\n    async def f(\n        self,\n        a: int = 1,  # a (\n    ) -> None:\n        self.g()\n        return 1\n\n    def g(self): return 1\n', 'a.py');
   assert.deepEqual(py, { C: [1, 9], f: [2, 7], g: [9, 9] }, '`) -> None:` does not end the function');
+});
+
+test('C and C++ definitions are found whatever their name, return type or layout', async () => {
+  const { scanText } = await import('../engine/codeindex.mjs');
+  const defs = (t, f) => scanText(t, f).slice(1).map((x) => `${x.kind} ${x.name} ${x.line}-${x.end}`);
+  assert.deepEqual(defs(`struct Curl_creds;
+CURLcode Curl_auth_get(struct Curl_easy *data,
+                       struct Curl_creds *creds)
+{
+  if(data) { /* } */
+    return go("}");
+  }
+}
+static char *dup_name(const char *n)
+{
+#ifdef A
+  if(n) {
+#else
+  if(!n) {
+#endif
+    return 0;
+  }
+  return 0;
+}
+int later(int a);
+static const int sizes[] = { 1, 2 };
+typedef struct { int x; } point_t;
+`, 'a.c'), ['function Curl_auth_get 2-8', 'function dup_name 9-19', 'class point_t 22-22']);
+  assert.deepEqual(defs(`namespace app {
+class Cart : public Base {
+ public:
+  Cart(int n) : n_{n}, m_(0) {}
+  int Total() const override { return n_; }
+  void Add(int);
+};
+void Cart::Add(int n) {
+  n_ += n;
+}
+template <typename T>
+bool operator==(const T& a, const T& b) {
+  return true;
+}
+}  // namespace app
+TEST(CartTest, Adds) {
+  Cart c(1);
+}
+`, 'a.cc'), ['class Cart 2-7', 'method Cart 4-4', 'method Total 5-5', 'method Add 8-10', 'function operator== 12-14', 'function CartTest.Adds 16-18']);
+});
+
+test('C++ links lead from a header to the methods and functions defined for it', async () => {
+  const cc = await linksOf({
+    'src/cart.h': 'class Cart {\n public:\n  void Add(int n);\n  int Total();\n};\nint tax_for(int n);\n',
+    'src/cart.cc': '#include "cart.h"\nvoid Cart::Add(int n) {\n  Total();\n}\nint Cart::Total() {\n  return tax_for(1);\n}\nint tax_for(int n) {\n  return n;\n}\n',
+    'src/shop.cc': '#include "cart.h"\nvoid Shop(int n) {\n  Cart cart;\n  cart.Add(n);\n  tax_for(n);\n}\n',
+  });
+  for (const l of ['src/cart.cc:Add -> src/cart.cc:Total', 'src/cart.cc:Total -> src/cart.cc:tax_for', 'src/shop.cc:Shop -> src/cart.cc:Add', 'src/shop.cc:Shop -> src/cart.cc:tax_for']) assert.ok(cc.includes(l), `${l}\n${cc.join('\n')}`);
+  assert.ok(!cc.some((l) => l.startsWith('src/cart.h')), `a declaration is not a call\n${cc.join('\n')}`);
+});
+
+test('unnamed functions are named by what holds them or the call they are given to, in every language', async () => {
+  const { scanText } = await import('../engine/codeindex.mjs');
+  const { scanLinks } = await import('../engine/calls.mjs');
+  // [file, text, the calls and the definition each one starts from]
+  const cases = [
+    ['a.js', "app.get('/users', async (req, res) => {\n  loadUsers(req);\n});\nemitter.on('close', function () {\n  cleanUp();\n});\nmodule.exports = function (o) {\n  return buildIt(o);\n};\nconst h = {\n  onOpen: function (e) { openIt(e); },\n  onClose: (e) => {\n    closeIt(e);\n  },\n};\ndescribe('Cart', function () {\n  it('adds', () => {\n    addItem(1);\n  });\n});\n", { loadUsers: 'GET /users', cleanUp: 'emitter.on "close"', buildIt: 'default', openIt: 'onOpen', closeIt: 'onClose', addItem: 'it "adds"' }],
+    ['a.ts', 'export default async (c: Ctx): Promise<void> => {\n  await startIt(c);\n};\n', { startIt: 'default' }],
+    ['a.go', 'package a\n\nvar handler = func(w W) {\n\tserveIt(w)\n}\n\nvar cmd = &Command{\n\tRun: func(a []string) {\n\t\trunIt(a)\n\t},\n}\n\nfunc outer() {\n\tgo func() {\n\t\tworkIt()\n\t}()\n}\n', { serveIt: 'handler', runIt: 'Run', workIt: 'outer' }],
+    ['a.py', 'area = lambda r: compute_area(r)\nOPS = {\n    "add": lambda a, b: add_two(a, b),\n}\n\n\ndef outer(xs):\n    return sorted(xs, key=lambda x: rank_of(x))\n', { compute_area: 'area', add_two: 'add', rank_of: 'outer' }],
+    ['a.kt', 'val greet = { name: String ->\n    sayHello(name)\n}\n', { sayHello: 'greet' }],
+    ['A.java', 'class A {\n    private final Runnable job = () -> {\n        runJob();\n    };\n    void go() {\n        list.forEach(x -> handleOne(x));\n    }\n}\n', { runJob: 'job', handleOne: 'go' }],
+    ['a.rb', 'describe "Cart" do\n  it "adds" do\n    add_item(1)\n  end\nend\nsquare = ->(x) { square_it(x) }\n', { add_item: 'it "adds"', square_it: 'square' }],
+    ['a.php', "<?php\nRoute::get('/users', function () {\n    return load_users();\n});\n$triple = fn($x) => triple_it($x);\n", { load_users: 'Route::get "/users"', triple_it: 'triple' }],
+    ['a.swift', 'let greet: (String) -> Void = { name in\n    sayHello(name)\n}\n', { sayHello: 'greet' }],
+    ['a.cs', 'class A {\n    private readonly Func<int, int> twice = (x) => {\n        return TwiceIt(x);\n    };\n}\n', { TwiceIt: 'twice' }],
+    ['a.cpp', 'auto twice = [](int x) {\n  return twice_it(x);\n};\nvoid run() {\n  each(a, [&](int x) { handle_one(x); });\n}\n', { twice_it: 'twice', handle_one: 'run' }],
+    ['a.dart', "void main() {\n  test('adds', () {\n    addItem(1);\n  });\n}\n", { addItem: 'test "adds"' }],
+    ['a.rs', 'fn run() {\n    items.iter().for_each(|x| handle_one(x));\n}\n', { handle_one: 'run' }],
+  ];
+  for (const [file, text, want] of cases) {
+    const syms = scanText(text, file), sites = scanLinks(text, file, syms).sites;
+    for (const [call, from] of Object.entries(want)) {
+      const at = sites.find((x) => x[2] === call)?.[0];
+      assert.equal(syms.find((s) => s.line === at && s.kind !== 'file')?.name, from, `${file}: ${call}`);
+    }
+  }
+  const cut = scanText("describe('Cart', function () {\n  it('adds', () => {\n    addItem(1);\n  });\n});\n", 'b.js').slice(1);
+  assert.deepEqual(cut.map((s) => [s.kind, s.name, s.line, s.end]), [['callback', 'describe "Cart"', 1, 5], ['callback', 'it "adds"', 2, 4]]);
 });
