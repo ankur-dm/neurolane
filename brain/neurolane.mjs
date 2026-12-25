@@ -8,7 +8,7 @@ import { Brain, UserError, DEFAULT_SCHEMA, today, findBrain } from './engine/sto
 import { stringifyYaml } from './engine/yaml.mjs';
 import { buildIndex, loadIndex, overview, expand, pathTo, readNode, links, search, impact, pack } from './engine/graph.mjs';
 import { ignite, formatIgnition } from './engine/ignite.mjs';
-import { ask, formatAnswer, answerJson, staleFacts, stampFact, parseFact, buildCodeIndex } from './engine/ask.mjs';
+import { ask, formatAnswer, ASK_PLACES, answerJson, staleFacts, stampFact, parseFact, buildCodeIndex } from './engine/ask.mjs';
 import { loadCodeIndex, HASH_V } from './engine/codeindex.mjs';
 import { openLane, currentLane, currentLane as laneOf, markRemoval, mergeLane, syncMain, promoteLane, promoteMerged, dropLane, laneStatus } from './engine/lanes.mjs';
 import { check, rollup } from './engine/maintenance.mjs';
@@ -31,7 +31,8 @@ Explore (pull)
   links <id> [--type T]                 synapses with their notes
   ask "<question>" [--json] [--limit 3] one call for a question: the owning neuron, the code lines
                                         (file:line, what they call), the sentences that answer,
-                                        rules and links; flags notes whose code changed since
+                                        rules and links; flags notes whose code changed since;
+                                        then links and up to 40 more places (--places N)
   search <words>                        find neurons (same ranking as ask), with their best code line
   impact <id> [--threshold 0.2] [--signal product-change]
   pack <id> [--budget 4000]             minimal context for a job, within a token budget
@@ -486,9 +487,9 @@ async function main() {
     }
     case 'ask': {
       const q = flags.text && flags.text !== true ? flags.text : pos.join(' ');
-      if (!q.trim()) throw new UserError('Usage: neurolane ask "<question>" [--json] [--limit 3]');
+      if (!q.trim()) throw new UserError('Usage: neurolane ask "<question>" [--json] [--limit 3] [--places 40]');
       const res = ask(brain, q, { limit: num(flags.limit, 3) });
-      return console.log(flags.json ? JSON.stringify(answerJson(res), null, 1) : formatAnswer(brain, res));
+      return console.log(flags.json ? JSON.stringify(answerJson(res, brain), null, 1) : formatAnswer(brain, res, { places: num(flags.places, ASK_PLACES) }));
     }
     case 'fact': return console.log(factCmd(brain, pos, flags));
     case 'index': { const r = buildCodeIndex(brain); if (!flags.quiet) console.log(`Code index: ${r.files} files, ${r.symbols} symbols, ${r.ms} ms (brain/.index/).`); return; }

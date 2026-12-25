@@ -4,6 +4,23 @@ All notable changes to neurolane are recorded here. The format follows [Keep a C
 
 ## [Unreleased]
 
+### Added
+
+- `ask` lists up to 40 places instead of 3, grouped by file as `line name` (`more`), with what the first lines call and what calls them (`link`, `?` marks a guess from the name alone) and the tests that reach them (`test`). `--places N` changes the number; a question about a rule keeps the short answer. On 240 past changes in four open-source repos, the places listed hold 62% of the functions the change edited, against 21% for the three lines shown before, in about 690 tokens instead of 140.
+- Real links between functions (`brain/engine/calls.mjs`, `brain/.index/calls.json`): each call is followed through imports, re-exports, `self`, parent classes and stated types to the definition it reaches. Calls inside unnamed functions, as most JavaScript tests are written, belong to their file.
+
+### Changed
+
+- `ask` answers from the code when no neuron matches, instead of returning nothing.
+- The code index finds TypeScript methods and arrow functions with typed parameters or return types, over several lines, and class fields that hold a function.
+- `ask` for what depends on something uses the links; matching callers by name is only the fallback, and says so.
+
+### Fixed
+
+- In JavaScript without semicolons, a one-line arrow function no longer runs to the end of the file. A fact tied to one is flagged once as changed: check it and run `fact <id> --refresh`.
+- The code index finds TypeScript functions and methods whose type parameters span several lines.
+- A Python function whose parameter list spans several lines no longer ends at the line that closes it, so its calls and hash cover its body. A fact tied to one is flagged once as changed, as above.
+
 ## [0.7.0] - 2026-12-20
 
 ### Added

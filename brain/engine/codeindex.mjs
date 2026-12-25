@@ -70,6 +70,57 @@ const JS_CONST = /^export\s+(?:const|let)\s+([A-Za-z_$][\w$]*)\s*(?::[^=]+)?=/;
 const METHOD = /^\s*(?:@\w+(?:\([^)]*\))?\s+)*(?:(?:public|private|protected|internal|static|final|abstract|override|async|synchronized|virtual|Future<[^>]*>|Stream<[^>]*>|[A-Za-z_][\w.]*(?:<[^()]*>)?(?:\[\])*\??)\s+)+([a-z_]\w*)\s*\([^;]*$/;
 // A JS class method or object method: name(args) {
 const JS_METHOD = /^\s+(?:static\s+)?(?:async\s+)?(?:get\s+|set\s+)?\*?([A-Za-z_$][\w$]*)\s*\([^)]*\)\s*\{\s*$/;
+// TypeScript shapes the one-line patterns miss: typed parameters and return types, generics, a
+// parameter list over several lines, arrow functions with types, and class fields holding one.
+const TS_MODS = '(?:(?:public|private|protected|static|async|override|readonly|declare|get|set)\\s+)*';
+const TS_METHOD = new RegExp(`^\\s+${TS_MODS}\\*?(#?[A-Za-z_$][\\w$]*)\\s*(?:<[^()]*>)?\\(`);
+const TS_ARROW = /^\s*(?:export\s+)?(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::[^=]+(?:=>[^=]+)?)?=\s*(?:async\s*)?(?:<[^()]*>\s*)?\(/;
+const TS_FIELD = new RegExp(`^\\s+${TS_MODS}(#?[A-Za-z_$][\\w$]*)\\s*(?::[^=]+)?=\\s*(?:async\\s*)?(?:<[^()]*>\\s*)?\\(`);
+const ARROW_TAIL = /^\s*(?::[^=;]+?(?:=>[^=;]+?)?)?=>/, METHOD_TAIL = /^\s*(?::\s*[^;=]+?)?\{\s*(?:\}\s*)?$/;
+// Whether what follows the parameter list opening at column k of line i, closed within 30 lines,
+// looks like a definition's body.
+function paramsTail(lines, i, k, tail) {
+  let depth = 0;
+  for (let j = i; j < Math.min(lines.length, i + 30); j++, k = 0) {
+    const s = stripStrings(lines[j]);
+    for (; k < s.length; k++) {
+      if (s[k] === '(') depth++;
+      else if (s[k] === ')' && --depth === 0) return tail.test(s.slice(k + 1));
+    }
+  }
+  return false;
+}
+// A name followed by type parameters, which may run over several lines: create<
+const TS_GENERIC = new RegExp(`^(?:(\\s*(?:export\\s+)?(?:default\\s+)?(?:async\\s+)?function\\s*\\*?\\s*)|\\s+${TS_MODS}\\*?)(#?[A-Za-z_$][\\w$]*)\\s*<`);
+// Where the parameter list opens after the type parameters starting at column k of line i:
+// [line, column], or null when it's no generic definition (a comparison, a type).
+function afterGenerics(lines, i, k) {
+  let depth = 0;
+  for (let j = i; j < Math.min(lines.length, i + 30); j++, k = 0) {
+    const s = stripStrings(lines[j]).replace(/=>/g, '__').replace(/(^|\s)\/\/.*$/, '$1');
+    for (; k < s.length; k++) {
+      if (depth === 0 && /\S/.test(s[k]) && s[k] !== '<') return s[k] === '(' ? [j, k] : null;
+      if (s[k] === '<') depth++;
+      else if (s[k] === '>') depth--;
+      else if (s[k] === ';' && !/[{,]/.test(s)) return null;
+    }
+  }
+  return null;
+}
+// [name, kind], and for a generic definition where its parameters open, so a brace inside the
+// type parameters isn't taken for the body.
+function tsDef(lines, i) {
+  const l = lines[i], g = l.match(TS_GENERIC);
+  if (g && !KEYWORDS.has(g[2])) {
+    const open = afterGenerics(lines, i, g[0].length - 1);
+    if (!open) return null;
+    if (g[1] !== undefined || paramsTail(lines, open[0], open[1], METHOD_TAIL)) return [g[2], g[1] !== undefined ? 'function' : 'method', open];
+    return null;
+  }
+  const arrow = l.match(TS_ARROW), fld = !arrow && l.match(TS_FIELD), m = arrow || fld || l.match(TS_METHOD);
+  if (!m || KEYWORDS.has(m[1])) return null;
+  return paramsTail(lines, i, m[0].length - 1, arrow || fld ? ARROW_TAIL : METHOD_TAIL) ? [m[1], arrow ? 'function' : fld ? 'field' : 'method'] : null;
+}
 // Routes: Spring, JAX-RS, Express/Fastify/Koa, Flask/FastAPI, Gin/Echo.
 // Each with the languages it belongs to, and a route path must start with "/" (a dict's
 // r.get('monthly') is not a route).
@@ -150,16 +201,22 @@ function codeOnly(body, indented = false) {
 const STR = /"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|`(?:[^`\\]|\\.)*`/g;
 function stripStrings(l) { return l.replace(STR, (m) => `${m[0]}${'_'.repeat(Math.max(0, m.length - 2))}${m[0]}`); }
 
+// In JavaScript a regex literal's brackets don't count either: strings and regexes blanked in one
+// pass, so a slash inside a string never starts a regex.
+const STR_OR_REGEX = new RegExp(`${STR.source}|(?<=(?:^|[(,=:[!&|?{};+>]|\\breturn)\\s*)/(?![*/])(?:[^/\\\\[]|\\\\.|\\[(?:[^\\]\\\\]|\\\\.)*\\])+/`, 'g');
+const stripLiterals = (l) => l.replace(STR_OR_REGEX, (m) => `${m[0]}${'_'.repeat(Math.max(0, m.length - 2))}${m[0]}`);
+
 // The line (1-based) where a definition starting on line i ends, from its brackets: a block body
 // ends where its braces balance, an arrow or expression body (`=> expr;`) at its closing `;`.
 // Braces inside the parameter list (Dart named parameters, JS destructuring) don't count. 0 when
 // neither shows within the first lines (a declaration, or a language without braces).
-function braceEnd(lines, i) {
+// from: the column to start at on line i.
+function braceEnd(lines, i, js = false, from = 0) {
   let paren = 0, brace = 0, flat = 0, opened = false, arrow = false, block = false;
   for (let j = i; j < lines.length; j++) {
-    let l = lines[j];
+    let l = j === i && from ? ' '.repeat(from) + lines[j].slice(from) : lines[j];
     if (block) { const e = l.indexOf('*/'); if (e < 0) continue; l = l.slice(e + 2); block = false; }
-    l = stripStrings(l).replace(/\/\*.*?\*\//g, '').replace(/(^|[\s;{}(),])\/\/.*$/, '$1'); // not the // of a regex literal like /\/\//
+    l = (js ? stripLiterals(l) : stripStrings(l)).replace(/\/\*.*?\*\//g, '').replace(/(^|[\s;{}(),])\/\/.*$/, '$1'); // not the // of a regex literal like /\/\//
     const b = l.indexOf('/*');
     if (b >= 0) { block = true; l = l.slice(0, b); }
     for (let k = 0; k < l.length; k++) {
@@ -175,11 +232,28 @@ function braceEnd(lines, i) {
         k++;
       } else if (c === ';' && paren === 0 && brace <= 0 && !opened) return j + 1;
     }
+    // JavaScript without semicolons: `=> expr` ends where its brackets are closed and the next
+    // line starts something new.
+    if (js && arrow && paren === 0 && brace <= 0 && !/(?:=>|[,=+*&|?:<([{-])\s*$/.test(l)) {
+      const next = lines.slice(j + 1, j + 4).find((x) => x.trim());
+      if (!next || !/^\s*(?:[.?:&|+*,)\]}]|=>|\/[/*])/.test(next) || indentOf(next) < indentOf(lines[i])) return j + 1;
+    }
     // A long parameter list (one per line) isn't a sign of a declaration: count lines from where
     // the brackets close, so a constructor with 20 named parameters still finds its body.
     if (!opened && !arrow) { if (paren === 0) flat++; if (flat > 12 || j - i > 300) return 0; }
   }
   return opened || arrow ? lines.length : 0;
+}
+
+// Python: the first line after a signature starting on line i. `) -> None:` closing a parameter
+// list stands at the def's own indent and doesn't end the function.
+function signatureEnd(lines, i) {
+  let depth = 0;
+  for (let j = i; j < Math.min(lines.length, i + 80); j++) {
+    for (const c of stripStrings(lines[j]).replace(/#.*$/, '')) { if ('([{'.includes(c)) depth++; else if (')]}'.includes(c)) depth--; }
+    if (depth <= 0) return j + 1;
+  }
+  return i + 1;
 }
 
 // Keys of a config file, as dotted paths, each spanning its own line (never the value's text).
@@ -214,12 +288,13 @@ export function scanText(text, file) {
     keys.unshift({ name: path.basename(file), kind: 'file', line: 1, end: lines.length, hash: hash(text), doc: '', calls: [], words: [] });
     return keys;
   }
-  const found = [];
+  const found = [], js = /\.(m?[jt]sx?|cjs)$/i.test(file);
   for (let i = 0; i < lines.length; i++) {
     const l = lines[i];
     if (l.length > 400 || !l.trim() || lineComment.test(l) && !/^\s*create\s/i.test(l)) continue;
-    const d = defAt(l, file);
-    if (d) found.push({ name: d[0], kind: d[1], line: i + 1, indent: indentOf(l) });
+    let d = defAt(l, file);
+    if (js && (!d || d[1] === 'const')) d = tsDef(lines, i) || d;
+    if (d) found.push({ name: d[0], kind: d[1], line: i + 1, indent: indentOf(l), open: d[2] });
   }
   // A constructor-shaped line counts only when its class is defined in the same file (Dart
   // widget trees are full of `Text(` lines at shallow indents).
@@ -233,11 +308,11 @@ export function scanText(text, file) {
     const s = found[k];
     let end = lines.length;
     if (s.kind === 'route' || s.kind === 'key' || s.kind === 'table' && !/\(/.test(lines[s.line - 1])) end = s.line;
-    else if (!py && (end = braceEnd(lines, s.line - 1)) > 0) { /* found */ }
+    else if (!py && (end = s.open ? braceEnd(lines, s.open[0], js, s.open[1]) : braceEnd(lines, s.line - 1, js)) > 0) { /* found */ }
     else if (/;\s*$/.test(lines[s.line - 1]) && !py) end = s.line;
     else {
       end = lines.length;
-      for (let j = s.line; j < lines.length; j++) {
+      for (let j = py ? signatureEnd(lines, s.line - 1) : s.line; j < lines.length; j++) {
         const l = lines[j];
         if (!l.trim() || indentOf(l) > s.indent || lineComment.test(l) && indentOf(l) >= s.indent) continue;
         if (!py && /^\s*[}\])]/.test(l)) { end = j + 1; break; }
@@ -267,11 +342,18 @@ export function scanText(text, file) {
     const s = found[k];
     if ((s.kind === 'constructor' || s.kind === 'method' && classes.has(s.name)) && inBody(s)) found.splice(k, 1);
   }
+  // `name = (...) => ...` is a method only as a field of a class, not an assignment in a function.
+  for (let k = found.length - 1; k >= 0; k--) {
+    const s = found[k];
+    if (s.kind !== 'field') continue;
+    const around = found.filter((o) => o !== s && o.line < s.line && o.end >= s.line).sort((a, b) => b.line - a.line)[0];
+    if (around?.kind === 'class') s.kind = 'method'; else found.splice(k, 1);
+  }
   // A helper defined inside another function is rarely what a question is about.
   for (const s of found) {
     if (found.some((o) => o !== s && o.line < s.line && o.end >= s.line && o.kind !== 'class' && s.kind !== 'method')) s.nested = true;
   }
-  for (const s of found) delete s.indent;
+  for (const s of found) { delete s.indent; delete s.open; }
   // The file itself, for code outside any definition (scripts, configs, migrations): found by its
   // name and the comment at its top.
   const head = [];
