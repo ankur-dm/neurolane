@@ -3,8 +3,7 @@ id: impl-be.learn
 kind: impl-be
 title: "Learn and build: the brain worked out from the project"
 parent: vision
-lifecycle: provisional
-lane: claude-project-thread-q60j7h
+lifecycle: active
 version: 2
 created: 2026-12-25
 updated: 2026-12-25
@@ -24,7 +23,7 @@ receptors:
 facets: []
 refs: []
 tags: []
-changelog: ["2026-12-25 v2: build --all"]
+changelog: ["2026-12-25 v2: build --all", 2026-12-25 promoted from lane claude-project-thread-q60j7h]
 ---
 
 ## Digest

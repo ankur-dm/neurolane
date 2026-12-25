@@ -21,6 +21,7 @@ Every change also goes through the brain first, in a **change lane** tied to the
   - [v0.5.0: the right rules at the right moment, at less cost](#v050-the-right-rules-at-the-right-moment-at-less-cost)
   - [v0.6.0: agents use the brain without being asked](#v060-agents-use-the-brain-without-being-asked)
   - [v0.7.0: one call answers, tied to the code](#v070-one-call-answers-tied-to-the-code)
+  - [v0.8.0: rules the agent works out itself](#v080-rules-the-agent-works-out-itself)
 - [Install a release](#install-a-release)
 - [Using it](#using-it)
 - [Docs](#docs)
@@ -123,6 +124,7 @@ stateDiagram-v2
 | **v0.5.1** | New-file warnings see code inside git submodules and catch near-copies by name (OtpRateLimitFilter beside RateLimitingFilter). |
 | **v0.6.0** | Agents use the brain on every task without being asked: at session start, in subagents and next to code searches, in Claude Code, Codex, Gemini CLI and Copilot CLI. `doctor` shows the hooks really run. |
 | **v0.7.0** | One `ask` call answers a question with the exact code lines and the notes that explain them; facts tied to code are flagged when that code changes. |
+| **v0.8.0** | "Build the brain" does everything in one go, team rules are worked out from the project and follow the links between functions, and `ask` lists far more of the right code. |
 
 See [`CHANGELOG.md`](CHANGELOG.md) for the full list.
 
@@ -303,7 +305,7 @@ flowchart LR
 **What we built.**
 
 - **A code index.** Every function, class, method, route and table in the repo, with its line, the comment above it and what it calls, joined to the neuron that owns its file. It lives in `brain/.index/` (never committed) and only rescans files that changed. Language-neutral patterns cover JavaScript and TypeScript, Python, Java, Kotlin, Dart, Go, Rust, Swift, C# and SQL.
-- **`ask "<question>"`: one call per question.** It reads the question's shape (where, how, why, what depends) and answers in short labelled lines: the code lines that answer (`at file:line`), the owning neuron, the one or two sentences of its notes that answer, rules and links, and the range to `open`. Under them, `link` lines show what the code calls and what calls it, `more` lists up to 40 other places grouped by file (`--places N`), and `test` names the tests that reach it. It says when it isn't sure instead of guessing, and when the code changed after the note was written, so the agent trusts the code there. `--json` gives the same answer to scripts.
+- **`ask "<question>"`: one call per question.** It reads the question's shape (where, how, why, what depends) and answers in short labelled lines: the code lines that answer (`at file:line`), the owning neuron, the one or two sentences of its notes that answer, rules and links, and the range to `open`. It says when it isn't sure instead of guessing, and when the code changed after the note was written, so the agent trusts the code there. `--json` gives the same answer to scripts.
 - **Exact lines everywhere.** Fired notes carry `at:` lines, a code search for a defined name is told its line, and `search` uses the same ranking as `ask`.
 - **Facts tied to the code.** `fact <id> "refunds over 30 days need approval @approveRefund"` records a fact with an anchor stamped with that code's hash. When the code changes, `ask` marks the fact, `check` lists it, and the hook after an edit says so while the agent is still in that code. `fact <id> --refresh` re-stamps it once it is checked. Nothing in today's notes is dropped or rewritten.
 
@@ -322,19 +324,23 @@ flowchart LR
     S -->|"yes"| T["Flag it: trust the code, refresh the fact"]
 ```
 
-### Next release: rules the agent works out itself
+### v0.8.0: rules the agent works out itself
 
-**The problem.** Rules only helped when a person had written them down, and they reached an agent only when words or file names matched.
+**The problem.** Rules only helped when a person had written them down, and they reached an agent only when words or file names matched. And `ask` showed only three code lines, so it often left out code that had to change too.
 
 **What we built.**
 
 - **"Build the brain" does everything.** `build --all` goes from an empty brain to a map of the code, its rules and its links in one request. It can stop anywhere and go on later.
 - **`learn` works rules out.** neurolane gathers the evidence (code, callers, tests, history, docs, and any ticket, spec, schema or log you hand it) and the agent adds the common sense. Each rule is kept with its evidence and marked assumed until you confirm it. One you reject stays rejected.
 - **Rules follow the links.** Change a function and you see the rules of what it calls and what calls it, even if none of them mentions your file.
+- **More of the right code in one call.** Under the first lines of an `ask`, `link` shows what the code calls and what calls it, `more` lists up to 40 other places grouped by file (`--places N`), and `test` names the tests that reach it. Calls are followed through imports, parent classes and stated types; a guess is marked `?`.
+- **Better reading of the code.** C and C++ functions are found from their braces and headers, and callbacks, lambdas and other unnamed functions are listed too.
 - **Less repetition.** `ask` doesn't list the same places twice in a session, and learns from which code was edited after a question.
 - **Repos you haven't cloned.** `ask --repo <git url> "<question>"`.
 
-None of this knows a language or framework. Rules were tried on one open-source project each in Python, TypeScript, Go, Rust and Java. Whether agents make fewer mistakes with them has not been measured yet.
+**Measured.** On 240 past changes in four open-source repos, the places `ask` lists hold 62% of the functions each change edited, against 21% for v0.7.0, in about 690 tokens instead of 140. In a test with real agents on 24 tasks this made no difference to the result: agents with and without it found the same code. On two C++ projects the code index finds 95% and 94% of the functions, against 47% and 3% before.
+
+The rules know no language or framework. They were tried on one open-source project each in Python, TypeScript, Go, Rust and Java. Whether agents make fewer mistakes with them has not been measured yet.
 
 ```mermaid
 flowchart LR
@@ -350,7 +356,7 @@ flowchart LR
 Pick a version from [Releases](https://github.com/ankur-dm/neurolane/releases) and pin it. From the root of the repo you want to map:
 
 ```sh
-V=v0.7.0
+V=v0.8.0
 curl -fsSL https://github.com/ankur-dm/neurolane/releases/download/$V/neurolane-$V.tar.gz \
   | tar -xz --strip-components=1 neurolane-$V/brain
 node brain/neurolane.mjs init --vision "One or two sentences about the product"
@@ -382,7 +388,7 @@ Skills use the [Agent Skills](https://agentskills.io) `SKILL.md` format. For an 
 Upgrades replace only the CLI, engine, skills and hooks. Your neurons, lanes, synapses and `schema.yaml` stay as they are.
 
 ```sh
-V=v0.7.0
+V=v0.8.0
 rm -rf brain/engine brain/setup brain/git-hooks
 curl -fsSL https://github.com/ankur-dm/neurolane/releases/download/$V/neurolane-$V.tar.gz \
   | tar -xz --strip-components=1 neurolane-$V/brain

@@ -1,6 +1,6 @@
 name: claude-project-thread-9r568f
 branch: claude/project-thread-9r568f
-status: open
+status: promoted
 opened: 2026-12-25
 ask: "Fix what the code lookup misses: C functions starting with a capital, and unnamed functions in every language"
 validation:
@@ -22,3 +22,5 @@ links: []
 removals: []
 files: []
 updates: [impl-be.ask]
+merged: 2026-12-25
+promoted: 2026-12-25

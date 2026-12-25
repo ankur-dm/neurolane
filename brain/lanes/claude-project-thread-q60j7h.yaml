@@ -1,6 +1,6 @@
 name: claude-project-thread-q60j7h
 branch: claude/project-thread-q60j7h
-status: open
+status: promoted
 opened: 2026-12-25
 ask: Learn team rules automatically from code and other artifacts, show them along links, don't repeat places, learn from what follows an answer, ask about repos not cloned
 validation:
@@ -37,3 +37,5 @@ links: ["impl-be.learn|depends_on|impl-be.ask", "impl-be.learn|depends_on|impl-b
 removals: []
 files: []
 updates: [impl-be.ask, vision]
+merged: 2026-12-25
+promoted: 2026-12-25
