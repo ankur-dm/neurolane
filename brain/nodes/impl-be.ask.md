@@ -4,7 +4,7 @@ kind: impl-be
 title: "Ask: one-call answers from notes and code"
 parent: vision
 lifecycle: active
-version: 23
+version: 24
 created: 2026-12-20
 updated: 2026-12-25
 summary: "One call per question: ask ranks neuron sentences, receptors and a code index of every symbol together and answers with exact file:line, the owning neuron, the sentences that answer, rules and links. Facts anchored to code get flagged when that code changes."
@@ -17,7 +17,7 @@ facts:
   - "body hashes keep string contents and drop comments and whitespace, so a changed rate in quotes is a change and a re-wrapped call is not @codeOnly#v2.e7dc4c06"
   - "a call links to a definition only when an import, self, a parent or a stated type leads there, or one specific name fits; otherwise it is left out @resolver#v2.cfccf207"
   - "the prompt and search hooks never load the links: only formatAnswer, answerJson and the index command do @loadCalls#v2.2e996731"
-  - "a brace-language definition ends where its braces balance (strings, JS regexes and the parameter list don't count), an arrow body at its semicolon or, in JS without one, where the next line starts something new, Python at the next line back at its indent @braceEnd#v2.36734f0f"
+  - "a brace-language definition ends where its braces balance (strings, JS regexes and the parameter list don't count), an arrow body at its semicolon or, in JS without one, where the next line starts something new, Python at the next line after its signature that is back at its indent @braceEnd#v2.8a69d75a"
 receptors:
   terms:
     - ask command
@@ -69,6 +69,7 @@ changelog:
   - "2026-12-25 v21: removed a fact"
   - "2026-12-25 v22: added a fact"
   - "2026-12-25 v23: facts re-checked against the code"
+  - "2026-12-25 v24: facts re-checked against the code"
 ---
 
 ## Digest
