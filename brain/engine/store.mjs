@@ -64,6 +64,10 @@ export const DEFAULT_SCHEMA = {
     stale_after_days: 30,
     peer_threshold: 0.5, // how related another session's lane must be before it is shown
   },
+  rules: {
+    per_edit: 3, // learned rules shown after one edit, each once a session
+    learn: true, // once a session, when code no rule is about changes, say how to record one
+  },
   summary_words: { summary: 40, digest: 250, on_fire: 60 },
 };
 

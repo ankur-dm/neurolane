@@ -9,6 +9,13 @@ All notable changes to neurolane are recorded here. The format follows [Keep a C
 - `ask` lists up to 40 places instead of 3, grouped by file as `line name` (`more`), with what the first lines call and what calls them (`link`, `?` marks a guess from the name alone) and the tests that reach them (`test`). `--places N` changes the number; a question about a rule keeps the short answer. On 240 past changes in four open-source repos, the places listed hold 62% of the functions the change edited, against 21% for the three lines shown before, in about 690 tokens instead of 140.
 - Real links between functions (`brain/engine/calls.mjs`, `brain/.index/calls.json`): each call is followed through imports, re-exports, `self`, parent classes and stated types to the definition it reaches. Calls inside unnamed functions, as most JavaScript tests are written, belong to their file.
 
+- `learn`: rules nobody wrote down, worked out by the agent. `learn [path]` prints a worksheet for code no rule is about yet: the code, its callers, tests and history, and what any text in the repo or handed over with `--from` says about it. `learn --add` checks that the code and evidence a rule names exist and keeps it in `brain/rules.jsonl` as assumed until a person confirms it (`--ok`); a rejected rule (`--drop`) isn't learned again. `learn --run "<agent command>"` does it without a session. It knows no language, framework or product, and files in a language the index doesn't read take rules as a whole.
+- Rules travel along the links between functions: an edit, or an `ask`, shows the rules of the code itself and of code it calls or is called by, at most three per edit and each once a session. `check` lists rules whose code changed or is gone.
+- `ask` names places it already listed in the session in one line instead of sending them again (`--again` lists all), as long as the hooks show the context still holds them.
+- `ask` ranks code higher when it was edited after an earlier question in much the same words. `ask --stats` says how often the edited code was in the answer. Kept in `brain/.state/`, never committed.
+- `ask --repo <peer | git url | folder> "<question>"` answers about a repo that isn't cloned: its newest commit is fetched into a cache and read, never run.
+- A `brain-learn` skill, and `rules.per_edit` and `rules.learn` in `schema.yaml`.
+
 ### Changed
 
 - `ask` answers from the code when no neuron matches, instead of returning nothing.

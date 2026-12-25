@@ -12,7 +12,7 @@ const SRC = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 
 function sandbox() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'neurolane-'));
-  fs.cpSync(SRC, path.join(dir, 'brain'), { recursive: true, filter: (p) => !/[/\\](nodes|lanes|_archive|\.state|test)([/\\]|$)/.test(p.slice(SRC.length)) && !/(schema\.yaml|synapses\.yaml|index\.json|receptors\.json|viewer\.html)$/.test(p) });
+  fs.cpSync(SRC, path.join(dir, 'brain'), { recursive: true, filter: (p) => !/[/\\](nodes|lanes|_archive|\.state|test)([/\\]|$)/.test(p.slice(SRC.length)) && !/(schema\.yaml|synapses\.yaml|rules\.jsonl|index\.json|receptors\.json|viewer\.html)$/.test(p) });
   const git = (...a) => execFileSync('git', a, { cwd: dir, stdio: 'pipe' }).toString().trim();
   git('init', '-q', '-b', 'main'); git('config', 'user.email', 't@t'); git('config', 'user.name', 't');
   const neurolane = (...a) => execFileSync('node', ['brain/neurolane.mjs', ...a], { cwd: dir, encoding: 'utf8' });
@@ -1349,4 +1349,159 @@ export async function load<T extends { id: string }>(
   assert.deepEqual(ts, { A: [1, 16], create: [2, 10], run: [11, 15], load: [17, 21] }, 'braces in type parameters are not the body; a call with type arguments is not a definition');
   const py = defs('class C:\n    async def f(\n        self,\n        a: int = 1,  # a (\n    ) -> None:\n        self.g()\n        return 1\n\n    def g(self): return 1\n', 'a.py');
   assert.deepEqual(py, { C: [1, 9], f: [2, 7], g: [9, 9] }, '`) -> None:` does not end the function');
+});
+
+// ---------- learned rules, session memory, other repos ----------
+const files = (s, map) => { for (const [f, t] of Object.entries(map)) { fs.mkdirSync(path.dirname(path.join(s.dir, f)), { recursive: true }); fs.writeFileSync(path.join(s.dir, f), t); } };
+const context = (r) => (r.stdout ? JSON.parse(r.stdout).hookSpecificOutput.additionalContext : '');
+// The same small shop in three languages: nothing about learning or reach may depend on which one it is.
+const SHOPS = {
+  'pay.py': { pay: 'def charge(order, amount):\n    """Takes the money."""\n    total = order.total\n    return total - amount\n\n\ndef unrelated(x):\n    y = x\n    return y\n', shop: 'from pay import charge\n\n\ndef checkout(cart):\n    order = cart.order\n    return charge(order, 1)\n', other: 'shop.py' },
+  'pay.ts': { pay: 'export function charge(order, amount) {\n  const total = order.total;\n  return total - amount;\n}\n\nexport function unrelated(x) {\n  const y = x;\n  return y;\n}\n', shop: 'import { charge } from "./pay";\n\nexport function checkout(cart) {\n  const order = cart.order;\n  return charge(order, 1);\n}\n', other: 'shop.ts' },
+  'pay.go': { pay: 'package shop\n\nfunc charge(order Order, amount int) int {\n\ttotal := order.Total\n\treturn total - amount\n}\n\nfunc unrelated(x int) int {\n\ty := x\n\treturn y\n}\n', shop: 'package shop\n\nfunc checkout(cart Cart) int {\n\torder := cart.Order\n\treturn charge(order, 1)\n}\n', other: 'shop.go' },
+};
+
+test('a learned rule reaches the code that calls it, in any language, once a session', () => {
+  for (const [pay, x] of Object.entries(SHOPS)) {
+    const s = sandbox(); s.neurolane('init', '--vision', 'A shop');
+    files(s, { [pay]: x.pay, [x.other]: x.shop, 'docs/money.md': 'A charge is never more than the order total.\n' });
+    s.git('add', '-A'); s.git('commit', '-qm', 'shop');
+    const out = s.neurolane('learn', '--add', JSON.stringify({ rule: 'An order is never charged more than its total.', at: [`${pay}:charge`], from: ['docs/money.md:1'], why: 'customers lose money' }));
+    assert.match(out, /^\+ r[0-9a-f]{7} An order is never charged/, pay);
+    s.hook('session', { session_id: 'a', source: 'startup' });
+    s.hook('prompt', { session_id: 'a', prompt: 'let people pay in parts' });
+    const edit = () => context(s.hook('post-edit', { session_id: 'a', tool_input: { file_path: x.other, new_string: 'cart.' } }));
+    const first = edit();
+    assert.match(first, /\(assumed\): An order is never charged more than its total\..*calls pay\.\w+:\d+ charge/, pay);
+    assert.match(first, /learn --drop r/);
+    assert.doesNotMatch(edit(), /never charged more/, 'said once');
+    s.hook('session', { session_id: 'a', source: 'compact' });
+    assert.match(edit(), /never charged more/, 'said again to a context that lost it');
+    assert.doesNotMatch(context(s.hook('post-edit', { session_id: 'b', tool_input: { file_path: pay, new_string: /y :?= x/.exec(x.pay)[0] } })), /never charged more/, 'unlinked code in the same file is left alone');
+    assert.match(s.neurolane('ask', 'where does checkout happen'), /rule r\w+ \(assumed\): An order is never charged/, pay);
+  }
+});
+
+test('learn --add checks what a rule names: code, evidence, repeats and rejected rules', () => {
+  const s = sandbox(); s.neurolane('init', '--vision', 'A shop');
+  files(s, { 'pay.ts': SHOPS['pay.ts'].pay, 'two.ts': 'export class A {\n  run() {\n    return 1;\n  }\n}\nexport class B {\n  run() {\n    return 2;\n  }\n}\n', 'site/[id]/page.zig': 'fn page() void {}\n' });
+  const add = (...r) => spawnSync('node', ['brain/neurolane.mjs', 'learn', '--add'], { cwd: s.dir, input: r.map((x) => (typeof x === 'string' ? x : JSON.stringify(x))).join('\n'), encoding: 'utf8' });
+  const bad = add({ rule: 'No such code.', at: ['pay.ts:nope'] }, { rule: 'No place.' }, { at: ['pay.ts:charge'] }, { rule: 'Run twice is safe.', at: ['two.ts:run'] }, '{"rule": broken}', { rule: 'x '.repeat(400), at: ['pay.ts:charge'] });
+  assert.equal(bad.status, 1);
+  assert.equal(bad.stdout.match(/^x refused/gm).length, 6, bad.stdout);
+  assert.match(bad.stdout, /in 2 places: write path:Class\.name/);
+  assert.ok(!fs.existsSync(path.join(s.dir, 'brain/rules.jsonl')), 'nothing kept');
+  const ok = add({ rule: 'An order is never charged more than its total.', at: ['pay.ts:3'], from: ['gone.md:3', '../../etc/passwd', 'commit 1234567'] }, { rule: 'Running B twice is safe.', at: ['two.ts:B.run'], from: ['two.ts:7'] }, { rule: 'A page is shown only to its owner.', at: ['site/[id]/page.zig'] });
+  assert.match(ok.stdout, /evidence not found, left out: gone\.md:3, \.\.\/\.\.\/etc\/passwd, commit 1234567/);
+  assert.match(ok.stdout, /\[pay\.ts:charge\] from sense/, 'a line number leads to its function; no evidence is common sense');
+  assert.match(ok.stdout, /\[two\.ts:B\.run\]/);
+  assert.match(ok.stdout, /\[site\/\[id\]\/page\.zig\]/, 'a language the index does not read takes rules as a file');
+  const zig = add({ rule: 'A page never shows a price in the wrong currency.', at: ['site/[id]/page.zig:page'] }, { rule: 'Leaving a page saves nothing by itself.', at: ['site/[id]/page.zig:page'] });
+  assert.equal(zig.stdout.match(/^\+ .*\[site\/\[id\]\/page\.zig\]/gm).length, 2, zig.stdout);
+  assert.match(add({ rule: 'An order is never charged more than the total.', at: ['pay.ts:charge'], from: ['pay.ts:2'] }).stdout, /^= r\w+ already known/);
+  const id = s.neurolane('learn', '--list').match(/(r\w{7}) \(assumed\): An order/)[1];
+  assert.match(s.neurolane('learn', '--drop', id, '--note', 'tips are allowed'), /rejected/);
+  assert.match(add({ rule: 'An order is never charged more than its total.', at: ['pay.ts:charge'] }).stdout, /was rejected: tips are allowed/);
+  assert.doesNotMatch(s.neurolane('learn', '--list'), /An order/);
+});
+
+test('a learned rule follows its code: changed, moved, gone, kept, and a broken line', () => {
+  const s = sandbox(); s.neurolane('init', '--vision', 'A shop');
+  files(s, { 'pay.ts': SHOPS['pay.ts'].pay });
+  s.neurolane('learn', '--add', '{"rule":"An order is never charged more than its total.","at":["pay.ts:charge"]}');
+  assert.doesNotMatch(s.neurolane('check'), /rule r/);
+  files(s, { 'pay.ts': SHOPS['pay.ts'].pay.replace('total - amount', 'total + amount') });
+  const id = s.neurolane('check').match(/rule (r\w+) "An order.*its code changed since/)[1];
+  s.neurolane('learn', '--keep', id);
+  assert.doesNotMatch(s.neurolane('check'), /rule r/);
+  assert.match(s.neurolane('learn', '--list'), /\(assumed\)/, 'keeping a rule is not a person confirming it');
+  fs.mkdirSync(path.join(s.dir, 'lib')); fs.renameSync(path.join(s.dir, 'pay.ts'), path.join(s.dir, 'lib/pay.ts'));
+  assert.match(s.neurolane('learn', '--list'), /lib\/pay\.ts:\d+ charge/);
+  fs.rmSync(path.join(s.dir, 'lib/pay.ts'));
+  assert.match(s.neurolane('check'), /rule r\w+: its code is gone \(pay\.ts:charge\)/);
+  fs.appendFileSync(path.join(s.dir, 'brain/rules.jsonl'), '<<<<<<< HEAD\n');
+  assert.match(spawnSync('node', ['brain/neurolane.mjs', 'check'], { cwd: s.dir, encoding: 'utf8' }).stdout, /1 line\(s\) are not a rule/);
+  s.neurolane('learn', '--ok', id);
+  assert.match(fs.readFileSync(path.join(s.dir, 'brain/rules.jsonl'), 'utf8'), /"confirmed"[\s\S]*<<<<<<< HEAD/, 'a line it cannot read is kept');
+});
+
+test('the worksheet gathers code, callers, tests, docs, history and handed-over material, and leaves secrets out', () => {
+  const s = sandbox(); s.neurolane('init', '--vision', 'A shop');
+  files(s, { 'pay.ts': SHOPS['pay.ts'].pay.replaceAll('charge', 'chargeOrder'), 'shop.ts': SHOPS['pay.ts'].shop.replaceAll('charge', 'chargeOrder'), 'test/pay.test.ts': 'import { chargeOrder } from "../pay";\n\ntest("never above the total", () => {\n  chargeOrder({ total: 1 }, 2);\n});\n', 'docs/money.txt': 'Refunds go through chargeOrder with a negative amount.\n', '.env': 'chargeOrder key hunter2-secret\n' });
+  s.git('add', '-Af'); s.git('commit', '-qm', 'Cap chargeOrder at the total');
+  const ticket = path.join(s.dir, '..', `${path.basename(s.dir)}-ticket.txt`);
+  fs.writeFileSync(ticket, 'Support: chargeOrder took money twice when the page was reloaded.\n');
+  const w = s.neurolane('learn', 'pay.ts:chargeOrder', '--from', ticket);
+  for (const re of [/## pay\.ts:chargeOrder/, /used by:\n {2}shop\.ts:5 checkout/, /tests:\n {2}test\/pay\.test\.ts:4/, /docs\/money\.txt:1 Refunds go/, /ticket\.txt:1 Support/, /commit [0-9a-f]+ Cap chargeOrder/, /learn --add <<'RULES'/]) assert.match(w, re);
+  assert.doesNotMatch(w, /hunter2/);
+  assert.match(s.neurolane('learn', '--add', JSON.stringify({ rule: 'Loading a page again never charges twice.', at: ['pay.ts:chargeOrder'], from: [ticket] }), '--from', ticket), /from given /);
+  // By itself it goes on to what it hasn't looked at.
+  const seen = [s.neurolane('learn', '--count', '1'), s.neurolane('learn', '--count', '1'), s.neurolane('learn', '--count', '1')].map((x) => x.match(/^## (\S+)/m)?.[1] || x.trim().slice(0, 12));
+  assert.deepEqual([...seen].sort(), ['Nothing left', 'pay.ts:unrelated', 'shop.ts:checkout']);
+  fs.rmSync(ticket);
+});
+
+test('learn --run hands the worksheet to any agent command and keeps the rules it returns', () => {
+  const s = sandbox(); s.neurolane('init', '--vision', 'A shop');
+  files(s, { 'pay.ts': SHOPS['pay.ts'].pay });
+  files(s, { 'agent.cjs': 'let t = ""; process.stdin.on("data", (d) => (t += d)).on("end", () => { if (!t.includes("## pay.ts:")) process.exit(3); console.log("Here you go:\\n```json\\n" + JSON.stringify({ rule: "An order is never charged more than its total.", at: ["pay.ts:charge"], from: ["pay.ts:2"] }) + "\\n```"); });\n' });
+  assert.match(s.neurolane('learn', 'pay.ts', '--run', 'node agent.cjs'), /Round 1: .*1 new, 0 known, 0 refused/);
+  const fail = spawnSync('node', ['brain/neurolane.mjs', 'learn', 'pay.ts:charge', '--run', 'exit 4'], { cwd: s.dir, encoding: 'utf8' });
+  assert.equal(fail.status, 1);
+  assert.match(fail.stderr, /agent command failed \(exit 4\)/);
+});
+
+test('ask names places it listed earlier in one line, only while the context surely holds them', () => {
+  const s = sandbox(); seedCode(s);
+  const asked = (session, ...a) => execFileSync('node', ['brain/neurolane.mjs', 'ask', ...a], { cwd: s.dir, encoding: 'utf8', env: { ...process.env, NEUROLANE_SESSION: session } });
+  fs.writeFileSync(path.join(s.dir, 'src/server/reset.ts'), 'import { checkPassword } from "./validators/signup";\n\nexport function applyReset(token, pw) {\n  return checkPassword(pw);\n}\n');
+  const q = 'how is the password length checked';
+  asked('x', q);
+  assert.match(asked('x', q), /more .*applyReset/, 'no hook told it when the context starts over: nothing is left out');
+  s.hook('session', { session_id: 'y', source: 'startup' });
+  assert.match(asked('y', q), /more .*applyReset/);
+  const again = asked('y', q);
+  assert.doesNotMatch(again, /more .*applyReset/);
+  assert.match(again, /also \d+ place\(s\) listed earlier, best first: .*applyReset/);
+  assert.match(asked('y', '--again', q), /more .*applyReset/);
+  s.hook('session', { session_id: 'y', source: 'compact' });
+  assert.match(asked('y', q), /more .*applyReset/, 'a compacted context lost them');
+  s.hook('subagent', { session_id: 'y' });
+  assert.match(asked('y', q), /more .*applyReset/, 'a subagent has seen none of them');
+});
+
+test('code edited after a question ranks higher the next time it is asked', () => {
+  const s = sandbox(); s.neurolane('init', '--vision', 'A shop');
+  files(s, { 'a.ts': '// Shipping cost of a parcel.\nexport function parcelCost(p) {\n  const w = p.weight;\n  return w * 2;\n}\n', 'b.ts': 'export function band(p) {\n  const k = p.kg;\n  return k > 3 ? 9 : 1;\n}\n' });
+  const asked = (id) => execFileSync('node', ['brain/neurolane.mjs', 'ask', 'what is the shipping cost of a parcel'], { cwd: s.dir, encoding: 'utf8', env: { ...process.env, NEUROLANE_SESSION: id } });
+  s.hook('session', { session_id: 'one', source: 'startup' });
+  s.hook('prompt', { session_id: 'one', prompt: 'heavy parcels cost too little' });
+  assert.doesNotMatch(asked('one'), /b\.ts/);
+  s.hook('post-edit', { session_id: 'one', tool_input: { file_path: 'b.ts', new_string: 'return k > 3 ? 9 : 1;' } });
+  assert.match(asked('two'), /at {3}b\.ts:1 band\(\)/);
+  assert.match(s.neurolane('ask', '--stats'), /1 definition\(s\) edited, 0 of them named by the answer/);
+  assert.equal(s.git('status', '--porcelain', '--', 'brain/.state'), '', 'what one machine learned is not committed');
+});
+
+test('ask --repo reads a repo that is not cloned, never runs it, and works offline from the last copy', () => {
+  const s = sandbox(); s.neurolane('init', '--vision', 'A shop');
+  const far = fs.mkdtempSync(path.join(os.tmpdir(), 'neurolane-far-')), cache = fs.mkdtempSync(path.join(os.tmpdir(), 'neurolane-cache-'));
+  const git = (...a) => execFileSync('git', a, { cwd: far, stdio: 'pipe' }).toString().trim();
+  git('init', '-q', '-b', 'main'); git('config', 'user.email', 't@t'); git('config', 'user.name', 't');
+  fs.writeFileSync(path.join(far, 'tax.py'), 'def sales_tax(order):\n    rate = order.rate\n    return rate\n');
+  fs.symlinkSync('/etc/hostname', path.join(far, 'evil.py'));
+  git('add', '-A'); git('commit', '-qm', 'tax');
+  const run = (...a) => spawnSync('node', ['brain/neurolane.mjs', 'ask', ...a], { cwd: s.dir, encoding: 'utf8', env: { ...process.env, NEUROLANE_CACHE: cache } });
+  const url = `file://${far}`, one = run('--repo', url, 'where is the sales tax worked out');
+  assert.match(one.stdout, /at {3}tax\.py:1 sales_tax\(\)/, one.stderr);
+  const copy = one.stdout.match(/files in (.+)/)[1].trim();
+  assert.ok(!fs.lstatSync(path.join(copy, 'evil.py')).isSymbolicLink(), 'a link in the repo cannot point outside the copy');
+  assert.equal(s.git('status', '--porcelain', '--', 'tax.py'), '');
+  s.neurolane('eco', 'init', '--service', 'shop'); 
+  assert.match(run('--repo', far, 'where is the sales tax worked out').stdout, /tax\.py:1/, 'a folder works too');
+  fs.renameSync(far, `${far}-gone`);
+  assert.match(run('--repo', url, 'where is the sales tax worked out').stdout, /offline: the copy fetched earlier[\s\S]*tax\.py:1/);
+  const bad = run('--repo', 'nobody', 'where is tax');
+  assert.equal(bad.status, 1);
+  assert.match(bad.stderr, /not a peer/);
 });

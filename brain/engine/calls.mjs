@@ -3,7 +3,8 @@
 // says how it was found: "exact" (an import, the same file, self, or a known type leads there) or
 // "name" (the only definition of that name in the repo, so probably right). A call that fits
 // neither is left out: no link is better than a wrong one.
-// Read only by `ask`, never by the prompt hook. brain/.index/calls.json keeps what each file says
+// Read by `ask` and `learn`, and after an edit when the repo has rules to follow along links; never by
+// the prompt hook. brain/.index/calls.json keeps what each file says
 // (keyed by the file's hash) and the links, worked out again when any code changed.
 import fs from 'node:fs';
 import path from 'node:path';

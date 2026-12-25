@@ -322,6 +322,28 @@ flowchart LR
     S -->|"yes"| T["Flag it: trust the code, refresh the fact"]
 ```
 
+### Next release: rules the agent works out itself
+
+**The problem.** Rules only helped when a person had written them down, and they reached an agent only when words or file names matched.
+
+**What we built.**
+
+- **`learn` works rules out.** neurolane gathers the evidence (code, callers, tests, history, docs, and any ticket, spec, schema or log you hand it) and the agent adds the common sense. Each rule is kept with its evidence and marked assumed until you confirm it. One you reject stays rejected.
+- **Rules follow the links.** Change a function and you see the rules of what it calls and what calls it, even if none of them mentions your file.
+- **Less repetition.** `ask` doesn't list the same places twice in a session, and learns from which code was edited after a question.
+- **Repos you haven't cloned.** `ask --repo <git url> "<question>"`.
+
+None of this knows a language or framework. Rules were tried on one open-source project each in Python, TypeScript, Go, Rust and Java. Whether agents make fewer mistakes with them has not been measured yet.
+
+```mermaid
+flowchart LR
+    E["Code, callers, tests, history, docs, tickets"] --> W["learn: worksheet"]
+    W --> A["Agent's common sense"]
+    A --> R["Rules + evidence (assumed)"]
+    P["You confirm or reject"] --> R
+    R -->|"along function links"| X["Shown at the next edit or ask"]
+```
+
 ## Install a release
 
 Pick a version from [Releases](https://github.com/ankur-dm/neurolane/releases) and pin it. From the root of the repo you want to map:

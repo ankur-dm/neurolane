@@ -12,6 +12,8 @@ import { newFileAdvice, covers, submodulePaths } from './layout.mjs';
 import { relatedPeers, formatPeers, unseen } from './peers.mjs';
 import { ask, staleFacts } from './ask.mjs';
 import { loadCodeIndex, ownersOf } from './codeindex.mjs';
+import { hasRules, rulesFor, ruleLine, touched, loadRules, placeRule } from './learn.mjs';
+import { startSession, forkSession, followEdit, followSearch, rulesSeen, markRules } from './trail.mjs';
 
 // Related lanes from other sessions not shown yet. Never lets a peer lookup break a hook.
 function peerNotice(brain, opts) {
@@ -65,6 +67,29 @@ function beat(brain, event) {
 }
 export function heartbeats(brain) {
   try { return JSON.parse(fs.readFileSync(path.join(brain.stateDir, HEARTBEAT), 'utf8')); } catch { return {}; }
+}
+
+// Rules about the code an edit touched, and about the code linked to it, each said once a session.
+// Also ties the edit to the questions asked before it. The first time a session changes code no rule
+// is about, one line says how to keep what this work shows.
+export function ruleNotes(brain, files, snippets = []) {
+  const code = loadCodeIndex(brain);
+  const syms = files.slice(0, 10).flatMap((f) => safe(() => touched(brain, code, f, snippets)) || []);
+  if (!syms.length) return '';
+  safe(() => followEdit(brain, syms, lastAsk(brain)?.at || 0));
+  const cfg = brain.schema.rules || {};
+  const seen = rulesSeen(brain);
+  const rules = rulesFor(brain, code, syms.slice(0, 40), { max: cfg.per_edit ?? 3, skip: seen });
+  if (rules.length) {
+    markRules(brain, rules.map((r) => r.key || r.id));
+    const guess = rules.find((r) => r.state === 'assumed');
+    return `[brain] Rules this code must keep:\n${rules.map((r) => `- ${ruleLine(r)}`).join('\n')}${guess ? `\nAssumed rules were worked out from the project, not confirmed: weigh them. If one is wrong: \`${CLI} learn --drop ${guess.id} --note "<why>"\`.` : ''}`;
+  }
+  if (cfg.learn === false || seen('learn')) return '';
+  const real = syms.filter((s) => s.kind !== 'file' && s.end - s.line >= 2).slice(0, 3); // a one-liner rarely holds a rule
+  if (!real.length || hasRules(brain) && loadRules(brain).rules.some((r) => placeRule(brain, code, r).syms.some((s) => syms.includes(s)))) return '';
+  markRules(brain, ['learn']);
+  return `[brain] No rule is recorded about ${real.map((s) => s.name).join(', ')}. If this work shows something a later change must not break (from the code, tests, docs, the request or plain common sense), keep it when you finish: \`${CLI} learn --add '{"rule":"<one promise>","at":["path:name"],"from":["path:line"]}'\`. Nothing to keep is fine.`;
 }
 
 // The files a tool call edits. Claude and Gemini name one (file_path); Codex's apply_patch
@@ -223,6 +248,7 @@ export async function onSession(brain) {
   brain.session = input.session_id;
   beat(brain, 'SessionStart');
   if (!brain.exists()) return;
+  safe(() => startSession(brain, input.source));
   emit('SessionStart', safe(() => primer(brain)));
 }
 
@@ -256,6 +282,7 @@ export async function onPreSearch(brain) {
   if (!brain.exists()) return;
   const words = searchWords(input);
   if (!words) return;
+  safe(() => followSearch(brain, lastAsk(brain)?.at || 0));
   // Notes already shown since this request began are in the agent's context: never repeat them.
   const shown = brain.loadState().shown || {}, since = lastAsk(brain)?.at || 0;
   const res = safe(() => ignite(brain, { text: words, brief: true }));
@@ -284,6 +311,7 @@ export async function onSubagent(brain) {
   brain.session = input.session_id;
   beat(brain, 'SubagentStart');
   if (!brain.exists()) return;
+  safe(() => forkSession(brain));
   const a = lastAsk(brain);
   const res = a ? safe(() => ignite(brain, { text: a.ask, remember: false })) : null;
   const fired = res ? formatIgnition(res, { header: false }) : '';
@@ -353,7 +381,7 @@ export async function onPostEdit(brain) {
   const res = ignite(brain, { files: src, code: code.filter(Boolean).join('\n'), signal: 'code-change', brief: true });
   const st = brain.loadState(); st.edit_at = Date.now(); brain.saveState(st);
   const peers = peerNotice(brain, { lane, files: src });
-  emit('PostToolUse', [...advice, formatIgnition(res), peers, ...src.map((rel) => safe(() => ecoNudge(brain, rel))), safe(() => factNudge(brain, src))].filter(Boolean).join('\n\n'));
+  emit('PostToolUse', [...advice, formatIgnition(res), peers, ...src.map((rel) => safe(() => ecoNudge(brain, rel))), safe(() => factNudge(brain, src)), safe(() => ruleNotes(brain, src, [ti.new_string, ti.new_source, ...(ti.edits || []).map((e) => e.new_string)]))].filter(Boolean).join('\n\n'));
 }
 
 // Facts that describe code in these files and no longer match it: said right after the edit, while
@@ -392,7 +420,8 @@ export async function onPostBash(brain) {
   const res = ignite(brain, { files: files.slice(0, 20), code: addedCode(brain, files.slice(0, 20), 100_000), signal: 'code-change', brief: true });
   const fired = formatIgnition(res);
   const facts = safe(() => factNudge(brain, files));
-  if (fired || facts) emit('PostToolUse', [fired && `[brain] That command changed ${files.length} file(s): ${files.slice(0, 5).join(', ')}${files.length > 5 ? ', ...' : ''}\n${fired}`, facts].filter(Boolean).join('\n\n'));
+  const learned = safe(() => ruleNotes(brain, files));
+  if (fired || facts || learned) emit('PostToolUse', [fired && `[brain] That command changed ${files.length} file(s): ${files.slice(0, 5).join(', ')}${files.length > 5 ? ', ...' : ''}\n${fired}`, facts, learned].filter(Boolean).join('\n\n'));
 }
 
 // Bookkeeping the agent used to do by hand: a new source file no neuron covers joins the neuron
