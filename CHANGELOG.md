@@ -18,6 +18,8 @@ All notable changes to neurolane are recorded here. The format follows [Keep a C
 ### Fixed
 
 - In JavaScript without semicolons, a one-line arrow function no longer runs to the end of the file. A fact tied to one is flagged once as changed: check it and run `fact <id> --refresh`.
+- The code index finds TypeScript functions and methods whose type parameters span several lines.
+- A Python function whose parameter list spans several lines no longer ends at the line that closes it, so its calls and hash cover its body. A fact tied to one is flagged once as changed, as above.
 
 ## [0.7.0] - 2026-12-20
 

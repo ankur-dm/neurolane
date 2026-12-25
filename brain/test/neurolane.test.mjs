@@ -1320,3 +1320,33 @@ test('JavaScript definitions with types, over several lines, or without semicolo
   const re = scanText("const cut = (s) => s.split(/[(\\/]|\"/).map((x) => x);\nexport function next() {\n  return '=/' + 1;\n}\n", 'src/r.js');
   assert.deepEqual(re.filter((x) => x.kind !== 'file').map((x) => [x.name, x.line, x.end]), [['cut', 1, 1], ['next', 2, 4]]);
 });
+
+test('type parameters over several lines and long Python signatures keep the right range', async () => {
+  const { scanText } = await import('../engine/codeindex.mjs');
+  const defs = (t, f) => Object.fromEntries(scanText(t, f).slice(1).map((x) => [x.name, [x.line, x.end]]));
+  const ts = defs(`export class A {
+  public create<
+    T extends { a: string; b: number } = X,
+    C extends (x: T) => void = Y,
+  >(
+    a: T,
+  ): B {
+    if (a < 3) { go(a); }
+    return compare<T>(a);
+  }
+  run() {
+    foo<
+      T
+    >(3);
+  }
+}
+export async function load<T extends { id: string }>(
+  x: T,
+): Promise<T> {
+  return x;
+}
+`, 'a.ts');
+  assert.deepEqual(ts, { A: [1, 16], create: [2, 10], run: [11, 15], load: [17, 21] }, 'braces in type parameters are not the body; a call with type arguments is not a definition');
+  const py = defs('class C:\n    async def f(\n        self,\n        a: int = 1,  # a (\n    ) -> None:\n        self.g()\n        return 1\n\n    def g(self): return 1\n', 'a.py');
+  assert.deepEqual(py, { C: [1, 9], f: [2, 7], g: [9, 9] }, '`) -> None:` does not end the function');
+});
