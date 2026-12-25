@@ -18,6 +18,7 @@ import { writeViewer } from './engine/viewer.mjs';
 import { analyzeLayout, formatLayout, repoFiles, writeLayout, LAYOUT_ID } from './engine/layout.mjs';
 import { VERSION } from './engine/version.mjs';
 import { loadRules, addRules, setRule, placeRule, parseProposals, nextFocus, worksheet, markLooked, runAgent, findCode, ruleLine } from './engine/learn.mjs';
+import { buildAll } from './engine/build.mjs';
 import { sessionFromEnv, recordAsk, trailStats } from './engine/trail.mjs';
 import { fetchRepo, isLink, parseLink } from './engine/links.mjs';
 import { publishLane, relatedPeers, formatPeers, collectPeers } from './engine/peers.mjs';
@@ -157,6 +158,11 @@ Lifecycle and health
   rollup [--mark <id>]                  list parents whose summaries need rewriting
   archive <id>                          move an obsolete neuron to brain/_archive (ask first)
   build                                 rebuild index.json and receptors.json
+  build --all [--vision "..."] [--from file,file] [--skip "<glob>,..."] [--rules 12]
+                                        build the whole brain in one go: does what needs no judgement
+                                        (indexes, layout, links read from the code) and prints the next
+                                        step for the agent (vision, notes, rules, summaries); run it
+                                        again after each step until it says the brain is built
   view                                  write brain/viewer.html (open it in a browser)
 
 Setup
@@ -204,7 +210,7 @@ function init(brain, flags) {
       summary: String(flags.vision), receptors: { terms: [], symbols: [], paths: [] }, body: `## Digest\n\n${flags.vision}\n` });
   }
   buildIndex(brain);
-  return `Brain ready at ${path.relative(process.cwd(), brain.dir) || '.'}. Next: neurolane layout --write to record the repo's structure, then /brain-map to grow it, or neurolane add ...`;
+  return `Brain ready at ${path.relative(process.cwd(), brain.dir) || '.'}. Next: neurolane build --all maps the code, works out the rules and links it all, step by step.`;
 }
 
 function addNode(brain, id, f) {
@@ -561,6 +567,12 @@ async function main() {
     throw new UserError('hook session | prompt | pre-search | subagent | pre-edit | post-edit | post-bash | stop [--agent claude|codex|gemini]');
   }
   if (cmd === 'init') return console.log(init(brain, flags));
+  if (cmd === 'build' && flags.all) {
+    if (typeof flags.vision === 'string') init(brain, flags);
+    const from = list(flags.from) || [];
+    for (const f of from) if (!fs.existsSync(f)) throw new UserError(`--from ${f}: no such file`);
+    return console.log(buildAll(brain, { from, skip: list(flags.skip) || [], rules: num(flags.rules, 12), link: (a, b, f) => link(brain, a, b, f) }));
+  }
   if (cmd === 'install') return console.log(install(brain, parseTargets(flags.target)));
   if (cmd === 'doctor') { const r = doctor(brain); console.log(r.text); if (!r.ok) process.exitCode = 1; return; }
   if (cmd === 'gate') {

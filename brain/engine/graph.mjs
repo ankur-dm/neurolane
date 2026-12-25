@@ -180,7 +180,7 @@ const line = (n, extra = '') => {
 export function overview(brain, idx, { all = false } = {}) {
   const ok = (n) => all || isLive(n);
   const roots = Object.values(idx.nodes).filter((n) => !n.parent && ok(n));
-  if (!roots.length) return 'The brain is empty. Start with: node brain/neurolane.mjs init --vision "..." or /brain-map';
+  if (!roots.length) return 'The brain is empty. Build it in one go with: node brain/neurolane.mjs build --all';
   const out = [];
   for (const r of roots) {
     out.push(line(r));

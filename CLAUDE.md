@@ -64,6 +64,7 @@ Commit the `brain/` changes with the code they describe.
 ## 4. Housekeeping
 
 - `check` validates the graph, flags new files in your lane that no neuron covers, and lists obsolete candidates. Review those with the user via `/brain-prune`.
+- Asked to build the brain (or it is empty)? `build --all` does everything in one go: map, rules, links and summaries. It prints one step at a time; do it and run it again until it says the brain is built. Don't wait to be asked for the parts.
 - `rollup` lists parents whose summaries went stale. Rewrite each one, then run `rollup --mark <id>`.
 - `layout --write` refreshes `facet.layout` after the repo's structure changes.
 - `view` writes `brain/viewer.html`, a browsable map where double-clicking a neuron expands it.

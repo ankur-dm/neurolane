@@ -1505,3 +1505,30 @@ test('ask --repo reads a repo that is not cloned, never runs it, and works offli
   assert.equal(bad.status, 1);
   assert.match(bad.stderr, /not a peer/);
 });
+
+test('build --all goes from nothing to a built brain, one step at a time, and links what calls each other', () => {
+  const s = sandbox();
+  files(s, { 'src/pay/pay.ts': SHOPS['pay.ts'].pay, 'src/shop/shop.ts': 'import { charge, unrelated } from "../pay/pay";\n\nexport function checkout(cart) {\n  const order = cart.order;\n  return charge(order, 1) + unrelated(2);\n}\n', 'src/odd/tax.zig': 'fn tax() void {}\n', 'demo/try.ts': 'export function demo() {\n  return 1;\n}\n', 'test/pay.test.ts': 'import { charge } from "../src/pay/pay";\ncharge({ total: 1 }, 1);\n', 'README.md': 'A shop.\n' });
+  const spec = path.join(s.dir, 'spec.txt'); fs.writeFileSync(spec, 'The charge function must take tips.\n');
+  const build = (...a) => s.neurolane('build', '--all', ...a);
+  assert.match(build(), /^Step: the vision/);
+  const map = build('--vision', 'A shop', '--from', spec);
+  assert.match(map, /Step: map the code\. 0 of 4 source files/, 'tests and docs need no note, an unknown language does');
+  assert.match(map, /src\/odd|tax\.zig|\.\/\*\*|src\/\*\*/);
+  assert.match(build('--skip', 'demo/**'), /0 of 3 source files/);
+  const add = (id, p) => s.neurolane('add', id, '--kind', 'impl-be', '--parent', 'vision', '--title', id, '--summary', `The ${id}`, '--paths', p);
+  add('be.pay', 'src/pay/**'); add('be.shop', 'src/shop/**');
+  assert.match(build(), /2 of 3 source files belong to a neuron[\s\S]*tax\.zig|src\/odd/, 'goes on from what is there');
+  add('be.tax', 'src/odd/**');
+  const rules = build();
+  assert.match(rules, /Linked 1 pair/);
+  assert.match(fs.readFileSync(path.join(s.dir, 'brain/synapses.yaml'), 'utf8'), /from: be\.shop\n\s+to: be\.pay/);
+  assert.match(rules, /Step: rules for be\.pay[\s\S]*spec\.txt:1 The charge function must take tips/, 'what was handed over is remembered');
+  s.neurolane('learn', '--add', '{"rule":"An order is never charged more than its total.","at":["src/pay/pay.ts:charge"]}');
+  assert.match(build(), /Step: rules for be\.shop/);
+  assert.match(build(), /Step: what you were handed/);
+  assert.match(build(), /Step: summaries/);
+  s.neurolane('rollup', '--mark', 'vision');
+  assert.match(build(), /The brain is built: 5 neurons over all 3 source files, 1 links, 1 rule\(s\), 1 of them assumed/);
+  assert.match(build(), /The brain is built/, 'and stays built');
+});

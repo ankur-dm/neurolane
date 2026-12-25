@@ -328,6 +328,7 @@ flowchart LR
 
 **What we built.**
 
+- **"Build the brain" does everything.** `build --all` goes from an empty brain to a map of the code, its rules and its links in one request. It can stop anywhere and go on later.
 - **`learn` works rules out.** neurolane gathers the evidence (code, callers, tests, history, docs, and any ticket, spec, schema or log you hand it) and the agent adds the common sense. Each rule is kept with its evidence and marked assumed until you confirm it. One you reject stays rejected.
 - **Rules follow the links.** Change a function and you see the rules of what it calls and what calls it, even if none of them mentions your file.
 - **Less repetition.** `ask` doesn't list the same places twice in a session, and learns from which code was edited after a question.
@@ -393,7 +394,7 @@ Read [`CHANGELOG.md`](CHANGELOG.md) before a minor upgrade while neurolane is on
 
 ## Using it
 
-Restart your agent, then ask it to run the `brain-map` skill (`/brain-map` in Claude Code) to grow the graph. After that, just work as usual: the agent reads fired neurons, opens a lane for each change and keeps the brain up to date.
+Restart your agent, then ask it to "build the brain" (`/brain-build` in Claude Code). One go maps the code, works out the team rules, links the parts and writes the summaries. After that, just work as usual: the agent reads fired neurons, opens a lane for each change and keeps the brain up to date.
 
 Commands you will use most (all run as `node brain/neurolane.mjs <command>`):
 

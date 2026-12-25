@@ -344,12 +344,14 @@ function saidAbout(corpus, s, handed, max) {
   // Its name counts when it can only be a name: several words in one, or written as code. Not inside a path.
   const esc = s.name.replace(/[^\w]/g, '\\$&'), compound = splitWords(s.name).trim().split(/\s+/).length > 1;
   const named = s.name.length > 2 ? new RegExp(compound ? `(^|[^\\w$/])${esc}($|[^\\w$/])(?!\\w+$)` : `[\`'"~]([\\w$.:]*[.:])?${esc}[\`'"(]|(^|[^\\w$/])${esc}\\(`) : null;
+  const given = s.name.length > 2 ? new RegExp(`(^|[^\\w$])${esc}($|[^\\w$])`, 'i') : null;
   const full = [...q].reduce((a, w) => a + corpus.idf(w), 0) || 1;
   const hits = [];
   for (const p of corpus.list) {
     let v = 0, k = 0;
     for (const w of q) if (p.words.has(w)) { v += corpus.idf(w); k++; }
-    const byName = named && named.test(p.text);
+    // In material someone handed over, the plain word is enough: it was given because it matters here.
+    const byName = named && named.test(p.text) || given && handed.includes(p.file) && given.test(p.text);
     if (!byName && (k < 2 || v / full < 0.45)) continue;
     hits.push({ p, v: v / full + (byName ? 0.8 : 0) + (handed.includes(p.file) ? 0.5 : 0) });
   }
