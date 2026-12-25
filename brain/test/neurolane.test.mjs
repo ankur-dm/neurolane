@@ -1249,3 +1249,74 @@ test('a repo whose file list is over 1 MB is listed whole', async () => {
   const files = repoFiles(new Brain(path.join(s.dir, 'brain')));
   assert.ok(files.filter((f) => f.startsWith('src/many/')).length === 9500, `${files.length} files`);
 });
+
+// ---------- links between functions, and the wider answer ----------
+async function linksOf(files) {
+  const { scanText } = await import('../engine/codeindex.mjs');
+  const { scanLinks, resolveLinks } = await import('../engine/calls.mjs');
+  const code = { files: {} }, scans = {};
+  for (const [f, text] of Object.entries(files)) { code.files[f] = { syms: scanText(text, f) }; scans[f] = scanLinks(text, f, code.files[f].syms); }
+  const name = (f, l) => (l ? code.files[f].syms.find((s) => s.line === l && s.kind !== 'file').name : 'file');
+  return resolveLinks(code, scans).map(([ff, fl, tf, tl, how, kind]) => `${ff}:${name(ff, fl)} ${kind === 'call' ? '->' : kind} ${tf}:${name(tf, tl)}${how === 'exact' ? '' : '?'}`);
+}
+
+test('links follow imports, re-exports, self and known types, not the name alone', async () => {
+  const js = await linksOf({
+    'src/cart.ts': 'export class Cart {\n  total(): number {\n    return this.sum();\n  }\n  sum = (x?: number): number => {\n    return 1;\n  };\n}\n',
+    'src/index.ts': "export { Cart as Basket } from './cart';\nexport * from './tax';\n",
+    'src/tax.ts': 'export const addTax = (\n  n: number,\n): number => {\n  return n;\n};\n',
+    'src/other.ts': 'export function addTax(n) {\n  return n;\n}\nexport class Bill {\n  total() {\n    return 2;\n  }\n}\n',
+    'test/cart.test.ts': "import { Basket, addTax } from '../src/index';\n// addTax('in a comment')\ndescribe('cart', () => {\n  it('adds up', () => {\n    const b = new Basket();\n    expect(b.total()).toBe(addTax(1));\n    log('Bill.total()');\n  });\n});\n",
+  });
+  assert.ok(js.includes('src/cart.ts:total -> src/cart.ts:sum'), js.join('\n'));
+  // Calls inside unnamed functions belong to the file.
+  assert.ok(js.includes('test/cart.test.ts:file -> src/cart.ts:total'), js.join('\n'));
+  assert.ok(js.includes('test/cart.test.ts:file -> src/tax.ts:addTax'), js.join('\n'));
+  assert.ok(!js.some((l) => l.includes('src/other.ts')), 'a same-named definition elsewhere is not linked');
+  const py = await linksOf({
+    'app/__init__.py': 'from .http import Request\n',
+    'app/http.py': 'class Base:\n    def copy(self):\n        return self.replace()\n\n    def replace(self):\n        return self\n\n\nclass Request(Base):\n    def replace(self):\n        return super().replace()\n',
+    'app/use.py': 'import json\nfrom app import Request\n\n\ndef send(req: Request, text):\n    text.replace("a", "b")\n    json.loads(text)\n    return req.copy()\n\n\ndef make():\n    r = Request()\n    return r.replace()\n',
+  });
+  for (const l of ['app/http.py:copy -> app/http.py:replace', 'app/http.py:replace -> app/http.py:replace', 'app/use.py:send -> app/http.py:copy', 'app/use.py:make -> app/http.py:replace']) assert.ok(py.includes(l), `${l}\n${py.join('\n')}`);
+  assert.ok(!py.some((l) => l.startsWith('app/use.py:send') && l.endsWith('replace')), 'text.replace() is not Request.replace()');
+});
+
+test('links work across a Go package and a Java package, and names like constructor are safe', async () => {
+  const go = await linksOf({
+    'srv/a.go': 'package srv\n\ntype Server struct {\n\tpool *Pool\n}\n\nfunc (s *Server) Run() {\n\ts.pool.Take()\n\thelper()\n}\n',
+    'srv/b.go': 'package srv\n\ntype Pool struct{}\n\nfunc (p *Pool) Take() {\n}\n\nfunc helper() {\n}\n',
+  });
+  assert.ok(go.includes('srv/a.go:Run -> srv/b.go:Take') && go.includes('srv/a.go:Run -> srv/b.go:helper'), go.join('\n'));
+  const java = await linksOf({
+    'src/main/java/a/Repo.java': 'package a;\n\npublic class Repo {\n    public Order find(String id) {\n        return null;\n    }\n}\n',
+    'src/main/java/a/Service.java': 'package a;\n\npublic class Service {\n    private final Repo repo;\n\n    public Order load(String id) {\n        return repo.find(id);\n    }\n}\n',
+  });
+  assert.ok(java.includes('src/main/java/a/Service.java:load -> src/main/java/a/Repo.java:find'), java.join('\n'));
+  // A name that is also a property of every object, and a field whose type depends on itself.
+  await linksOf({ 'src/x.ts': 'export class A {\n  constructor(private constructor: B) {\n    this.next = this.next.step();\n    constructor.toString();\n  }\n}\n' });
+});
+
+test('ask lists up to 40 more places grouped by file, with links and the tests that reach them', () => {
+  const s = sandbox(); seedCode(s);
+  fs.writeFileSync(path.join(s.dir, 'src/server/reset.ts'), 'import { checkPassword } from "./validators/signup";\n\nexport function applyReset(token, pw) {\n  return checkPassword(pw);\n}\n');
+  fs.mkdirSync(path.join(s.dir, 'test'), { recursive: true });
+  fs.writeFileSync(path.join(s.dir, 'test/signup.test.ts'), 'import { checkPassword } from "../src/server/validators/signup";\n\ntest("short", () => {\n  checkPassword("x");\n});\n');
+  const out = s.neurolane('ask', 'how is the password length checked');
+  assert.match(out, /link checkPassword <- .*applyReset src\/server\/reset\.ts:4/);
+  assert.match(out, /more src\/server\/reset\.ts: 3 applyReset/); // no word of the question is in it: the link leads there
+  assert.match(out, /test test\/signup\.test\.ts/);
+  assert.doesNotMatch(s.neurolane('ask', 'how is the password length checked', '--places', '1'), /more /);
+  assert.doesNotMatch(s.neurolane('ask', 'why must passwords be long'), /more /);
+  const json = JSON.parse(s.neurolane('ask', 'how is the password length checked', '--json'));
+  assert.ok(json.places.some((p) => p.name === 'applyReset' && p.line === 3));
+});
+
+test('JavaScript definitions with types, over several lines, or without semicolons are found with their range', async () => {
+  const { scanText } = await import('../engine/codeindex.mjs');
+  const syms = scanText('export class Ctx {\n  header = (name: string): void => {\n    set(name)\n  }\n  json(\n    body: unknown,\n  ): Response {\n    return go(body)\n  }\n}\nconst pick = (a: string): string => a.trim()\nconst wide = (\n  a: string,\n): string => {\n  local = () => a\n  return a\n}\nrun(\n  pick,\n)\n', 'src/c.ts');
+  const at = (n) => { const x = syms.find((y) => y.name === n); return x && [x.kind, x.line, x.end]; };
+  assert.deepEqual([at('header'), at('json'), at('pick'), at('wide'), at('local'), at('run')], [['method', 2, 4], ['method', 5, 9], ['function', 11, 11], ['function', 12, 17], undefined, undefined]);
+  const re = scanText("const cut = (s) => s.split(/[(\\/]|\"/).map((x) => x);\nexport function next() {\n  return '=/' + 1;\n}\n", 'src/r.js');
+  assert.deepEqual(re.filter((x) => x.kind !== 'file').map((x) => [x.name, x.line, x.end]), [['cut', 1, 1], ['next', 2, 4]]);
+});

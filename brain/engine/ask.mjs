@@ -8,6 +8,7 @@ import path from 'node:path';
 import { isLive, section, hash, globMatch } from './store.mjs';
 import { loadIndex, tokens, lightStem, pathTo } from './graph.mjs';
 import { matchSeeds, contentScores } from './ignite.mjs';
+import { loadCalls } from './calls.mjs';
 import { loadCodeIndex, allSymbols, symbolsNamed, ownersOf, filesOwnedBy, symbolParts, splitWords, indexDir, HASH_V } from './codeindex.mjs';
 
 // Words that say what kind of question it is, not what it is about.
@@ -116,6 +117,7 @@ export function buildCodeIndex(brain) {
   const t0 = Date.now();
   const code = loadCodeIndex(brain);
   postings(brain, code);
+  loadCalls(brain, code);
   try { fs.rmSync(path.join(brain.dir, '.index', 'building'), { force: true }); } catch { /* fine */ }
   return { files: Object.keys(code.files).length, symbols: allSymbols(code).length, ms: Date.now() - t0 };
 }
@@ -203,7 +205,8 @@ export function ask(brain, question, { limit = 3, idx, code } = {}) {
   // "Where" wants code: a note with no matching code line yields to one that has some.
   if (intent === 'where' && symBy.size) for (const id of rank.keys()) if (!symBy.has(id)) rank.set(id, rank.get(id) * 0.6);
   const ranked = [...rank].sort((a, b) => b[1] - a[1]);
-  if (!ranked.length || !q.length && !named.length) return { question, intent, q, top: [], lines: [], confident: false, idx, code, nodes };
+  // No neuron has to match: the code can answer on its own.
+  if (!ranked.length && !symHits.length || !q.length && !named.length) return { question, intent, q, top: [], lines: [], scored: [], confident: false, idx, code, nodes };
 
   // 3. For the top neurons: their code lines and sentences. A symbol counts for a neuron when the
   // neuron owns its file or lists it, and more when one of its matching sentences names it.
@@ -228,7 +231,7 @@ export function ask(brain, question, { limit = 3, idx, code } = {}) {
   }
   // The code lines that answer, across neurons: how well the symbol fits the question, how well
   // its owner fits, and whether a matching sentence of the notes names it.
-  const maxRank = ranked[0][1] || 1;
+  const maxRank = ranked[0]?.[1] || 1;
   const ownerRank = (s) => Math.max(0, ...ownersOf(idx, s.file).map((o) => rank.get(o) || 0), rank.get(listed.get(s.name)) || 0) / maxRank;
   // Code-like names (camelCase, PascalCase, snake_case), anchors, and plain words only where at
   // most two files define that name ("publish"): a common one ("keys", "regime") would lift
@@ -268,8 +271,9 @@ export function ask(brain, question, { limit = 3, idx, code } = {}) {
   // A test (a guard that scans the source, a spec) is rarely the line asked for: it ranks below
   // the code unless the question is about tests or names it.
   if (!/\btests?\b|\bspec\b|\bguard\b/i.test(question)) for (const [sym, v] of lineScore) if (TESTY(sym.file) && !named.includes(sym)) lineScore.set(sym, v * 0.5);
-  const lines = [...lineScore].sort((a, b) => b[1] - a[1]).map(([sym]) => sym)
-    .filter((sym, i, all) => all.findIndex((o) => o.file === sym.file && o.line === sym.line) === i).slice(0, 4);
+  const seenAt = new Set();
+  const scored = [...lineScore].sort((a, b) => b[1] - a[1]).filter(([sym]) => { const k = `${sym.file}:${sym.line}`; return !seenAt.has(k) && seenAt.add(k); });
+  const lines = scored.slice(0, 4).map(([sym]) => sym);
   // Confident only when the signals agree: the first line belongs to the first neuron, it is
   // backed by the notes or covers most of the question, and it clearly beats the next file's line.
   const symCover = new Map(symHits.slice(0, 200).map((h) => [h.d.s, cover(h.hit)]));
@@ -283,7 +287,7 @@ export function ask(brain, question, { limit = 3, idx, code } = {}) {
   const margin = !rival || scoreOf(first) >= 1.15 * scoreOf(rival); // 1.05 let 15 of 70 wrong answers through on DheeMoney
   const best = Math.max(0, ...factHits.slice(0, 5).map((h) => cover(h.hit)), first ? symCover.get(first) || 0 : 0, named.length ? 1 : 0);
   const confident = Boolean(named.length && first && named.includes(first)) || Boolean(agrees && backed && margin && best >= 0.5);
-  return { question, intent, q, top, lines, confident, coverage: best, why: confident ? '' : !first ? 'no code line matched' : !agrees ? 'the first code line belongs to none of the neurons named here' : !backed ? 'no note names the first code line and it covers few of the words' : !margin ? 'another file scores almost as high' : 'few of the question\'s words matched', idx, code, nodes, rank };
+  return { question, intent, q, top, lines, scored, confident, coverage: best, why: confident ? '' : !first ? 'no code line matched' : !agrees ? 'the first code line belongs to none of the neurons named here' : !backed ? 'no note names the first code line and it covers few of the words' : !margin ? 'another file scores almost as high' : 'few of the question\'s words matched', idx, code, nodes, rank };
 }
 
 // ---------- staleness: has the code moved on since the note was written? ----------
@@ -373,13 +377,32 @@ export function stampFact(brain, code, n, raw) {
 // The day of the last commit that touched any of these files: one git call.
 function lastCommitDay(brain, files) { return brain.git(['log', '-1', '--format=%cs', '--', ...files]) || null; }
 
+// ---------- the wider list: more places, and what the best ones link to ----------
+// The best 40 matches each pass their score on to the code they call and the code that calls them
+// (a guessed link passes on less, and a function with many links less to each). A place several
+// good matches lead to rises even when its own text shares no word with the question.
+// Measured on 240 past changes in four repos it was not tuned on (Python, JavaScript, Go, Java):
+// 40 places chosen this way hold more of the functions a change edited than the best 40 on text.
+export const ASK_PLACES = 40;
+export function widen(res, calls, n = ASK_PLACES) {
+  const aboutTests = /\btests?\b|\bspec\b/i.test(res.question);
+  const ok = (s) => !['file', 'key'].includes(s.kind) && (aboutTests || !TESTY(s.file));
+  const base = res.scored.filter(([s]) => ok(s));
+  const score = new Map(base);
+  for (const [s, v] of base.slice(0, 40)) for (const side of [calls.from(s), calls.to(s)]) {
+    const linked = side.filter((l) => ok(l.sym));
+    for (const l of linked) score.set(l.sym, (score.get(l.sym) || 0) + v * (l.how === 'exact' ? 1 : 0.6) / Math.sqrt(1 + linked.length / 6));
+  }
+  return [...score].sort((a, b) => b[1] - a[1]).slice(0, n).map(([s]) => s);
+}
+
 // ---------- output ----------
 const shortSig = (s) => `${s.name}${['function', 'method'].includes(s.kind) ? '()' : ` (${s.kind})`}`;
 
-export function formatAnswer(brain, res) {
+export function formatAnswer(brain, res, { places = ASK_PLACES } = {}) {
   const { question, intent, top, lines, idx, code } = res;
   const out = [`? ${question.trim()}  [${intent}]`];
-  if (!top.length) {
+  if (!top.length && !lines.length) {
     out.push('No neuron or code matched. Try other words, or `overview` for the map; grep is the fallback.');
     return out.join('\n');
   }
@@ -393,6 +416,10 @@ export function formatAnswer(brain, res) {
     const o = owner(s);
     out.push(`at   ${s.file}:${s.line} ${shortSig(s)}${calls.length ? `  calls ${calls.join(', ')}` : ''}${o ? `  [${o}]` : ''}${doc ? `\n       ${doc}` : ''}`);
   });
+  // Then the other places worth knowing, as code reads: file, then line and name. A rule question
+  // is answered by the notes, and a name asked for by itself needs no list of others.
+  const calls = showLines.length && intent !== 'rule' ? loadCalls(brain, code) : null;
+  if (calls) out.push(...placeLines(res, calls, showLines, places));
   // 2. The notes: the neuron that owns it and the sentences that answer.
   const stale = new Map(staleFacts(brain, code, top.map((t) => t.n)).map((s) => [s.text, s]));
   top.forEach((t, i) => {
@@ -428,8 +455,10 @@ export function formatAnswer(brain, res) {
       }
     }
     if (intent === 'impact' && showLines.length) {
-      const callers = callersOf(code, showLines.slice(0, 2).map((x) => x.name), new Set(showLines.map((x) => x.file)));
-      if (callers.length) out.push(`  used by ${callers.slice(0, 6).map((c) => `${c.file}:${c.line} ${c.name}`).join(', ')}`);
+      // Files the links don't cover (a language they don't read) still match by name.
+      const linked = showLines.slice(0, 2).some((x) => calls?.to(x).length);
+      const callers = linked ? [] : callersOf(code, showLines.slice(0, 2).map((x) => x.name), new Set(showLines.map((x) => x.file)));
+      if (callers.length) out.push(`  used by (same name) ${callers.slice(0, 6).map((c) => `${c.file}:${c.line} ${c.name}`).join(', ')}`);
     }
     // Only rules that bear on this question, not every rule linked to a broad neuron.
     const rules = idx.synapses.filter((s) => s.type === 'about' && s.to === n.id && idx.nodes[s.from]?.kind === 'concept' && isLive(idx.nodes[s.from])).map((s) => idx.nodes[s.from]);
@@ -438,6 +467,35 @@ export function formatAnswer(brain, res) {
   const first = showLines[0];
   if (first) out.push(`open ${first.file}:${first.line}-${first.end}`);
   return out.join('\n');
+}
+
+// links: what each of the first lines calls (->) and what calls it (<-), "?" where only the name
+// says so. more: every other place, grouped by file. tests: the test files that reach the first lines.
+function placeLines(res, calls, first, places) {
+  const named = (s) => { const c = calls.classOf(s); return c && !s.name.includes('.') ? `${c}.${s.name}` : s.name; };
+  const wide = widen(res, calls, places).filter((s) => !first.includes(s));
+  const out = [], listed = new Set([...first, ...wide]);
+  const exactAsk = res.intent === 'where' && res.confident && first.some((s) => new RegExp(`(^|[^\\w$])${s.name.replace(/\W/g, '\\$&')}($|[^\\w$])`).test(res.question) && /[a-z][A-Z]|_|^[A-Z]/.test(s.name));
+  const tests = new Set();
+  for (const s of first) {
+    const side = (list, arrow) => {
+      for (const l of list) if (TESTY(l.sym.file)) tests.add(l.sym.file);
+      const code = list.filter((l) => l.kind !== 'ref' || l.sym.kind !== 'type').filter((l) => !TESTY(l.sym.file)).sort((a, b) => (b.how === 'exact') - (a.how === 'exact'));
+      if (!code.length) return '';
+      const texts = [...new Set(code.map((l) => `${l.sym.kind === 'file' ? '' : named(l.sym)}${l.how === 'exact' ? '' : '?'}${l.sym.file === s.file ? `:${arrow === '<-' ? l.line : l.sym.line}` : exactAsk || !listed.has(l.sym) || arrow === '<-' ? ` ${l.sym.file}:${arrow === '<-' ? l.line : l.sym.line}` : ''}`.trim()))];
+      return ` ${arrow} ${texts.slice(0, 6).join(', ')}${texts.length > 6 ? ` +${texts.length - 6}` : ''}`;
+    };
+    const line = side(calls.from(s), '->') + side(calls.to(s), '<-');
+    if (line) out.push(`link ${named(s)}${line}`);
+  }
+  if (!exactAsk) {
+    const byFile = new Map();
+    for (const s of wide) (byFile.get(s.file) || byFile.set(s.file, []).get(s.file)).push(s);
+    let head = 'more ';
+    for (const [file, list] of byFile) { out.push(`${head}${file}: ${list.sort((a, b) => a.line - b.line).map((s) => `${s.line} ${named(s)}`).join(', ')}`); head = '     '; }
+  }
+  if (tests.size) out.push(`test ${[...tests].slice(0, 4).join(', ')}${tests.size > 4 ? ` +${tests.size - 4}` : ''}`);
+  return out;
 }
 
 function callersOf(code, names, skipFiles) {
@@ -459,7 +517,8 @@ export function codeHits(brain, idx, code, text, id, k = 2) {
   return scoreSymbols(brain, code, q, text, mine).filter((r) => r.hit.size >= Math.min(2, q.length)).sort((a, b) => b.s - a.s).slice(0, k).map((r) => r.d.s);
 }
 
-export function answerJson(res) {
+export function answerJson(res, brain) {
+  const calls = brain && res.scored.length ? loadCalls(brain, res.code) : null;
   return {
     question: res.question, intent: res.intent, confident: res.confident,
     answers: res.top.map((t) => ({
@@ -467,5 +526,6 @@ export function answerJson(res) {
       code: t.syms.map(({ s }) => ({ file: s.file, line: s.line, end: s.end, name: s.name, kind: s.kind, doc: s.doc || undefined })),
       facts: t.facts.map((f) => ({ text: f.text, source: f.src })),
     })),
+    places: calls ? widen(res, calls).map((s) => ({ file: s.file, line: s.line, end: s.end, name: s.name, class: calls.classOf(s) || undefined })) : [],
   };
 }
