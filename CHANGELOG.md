@@ -4,6 +4,12 @@ All notable changes to neurolane are recorded here. The format follows [Keep a C
 
 ## [Unreleased]
 
+### Fixed
+
+- `learn` and `build --all` no longer print secrets. Values that are named like a secret (password, token, API key, a login in a link) or that look like random characters show as `<hidden>` in worksheets, whatever they come from: config, code, docs, material handed over or commit messages. The same goes for code comments in `ask` and for the text of a rule before it is kept in `brain/rules.jsonl`. A secret already in the repo stays there: replace it.
+- `build --all` no longer adds more automatic links each time it runs. A neuron gets at most three, counting the `depends_on` links it already has, and an automatic link removed with `unlink` stays out. Extra links from builds with 0.8.0 are not removed: take them out with `unlink`.
+- `learn --add` accepts every name a worksheet or `ask` shows: overloaded methods, methods written outside their class (`Shop.Run` in Go), names with a colon or quotes (routes, callbacks), and `path:line name`. A rule about one form of an overloaded method is no longer flagged when another form changes. When a name is still unclear, the refusal lists what to write.
+
 ## [0.8.0] - 2026-12-25
 
 ### Added

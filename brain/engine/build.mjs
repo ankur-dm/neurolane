@@ -44,9 +44,15 @@ export function unmapped(brain, idx, { size = 25 } = {}) {
   return { total: src.length, areas: out.sort((a, b) => b.files.length - a.files.length) };
 }
 
+// How such a link says where it came from: `unlink` reads it too.
+export const READ = '(read from the code)';
 // Which neurons lean on which, counted from the calls between their code. Weighted low: it shows in
 // links and impact, but is too weak to fire a neighbour on every prompt.
 export function linkFromCode(brain, idx, code, { min = 2, each = 3 } = {}) {
+  // At most `each` a neuron, counting the ones it has and the ones someone took out: a build that runs
+  // again, step by step or next month, adds nothing for the same code.
+  const out = new Map([...brain.loadNodes().values()].filter((n) => n.no_link?.length).map((n) => [n.id, n.no_link]));
+  const refused = (a, b) => out.get(a)?.includes(b) || out.get(b)?.includes(a);
   const calls = loadCalls(brain, code), pairs = new Map();
   const owner = new Map();
   const of = (f) => { if (!owner.has(f)) { const o = ownersOf(idx, f).filter((id) => owns(idx.nodes[id])); owner.set(f, o.length === 1 ? o[0] : null); } return owner.get(f); };
@@ -63,11 +69,13 @@ export function linkFromCode(brain, idx, code, { min = 2, each = 3 } = {}) {
   }
   const syn = [...brain.loadSynapses()], joined = (a, b) => syn.some((s) => s.from === a && s.to === b || s.from === b && s.to === a) || idx.nodes[a].parent === b || idx.nodes[b].parent === a;
   const used = new Map(), added = [];
+  for (const s of syn) if (s.type === 'depends_on') used.set(s.from, (used.get(s.from) || 0) + 1);
+  for (const [id, no] of out) used.set(id, (used.get(id) || 0) + no.length);
   for (const p of [...pairs.values()].sort((x, y) => y.n - x.n)) {
-    if (p.n < min || (used.get(p.a) || 0) >= each || joined(p.a, p.b)) continue;
+    if (p.n < min || (used.get(p.a) || 0) >= each || joined(p.a, p.b) || refused(p.a, p.b)) continue;
     used.set(p.a, (used.get(p.a) || 0) + 1);
     const names = [...p.to].sort((x, y) => y[1] - x[1]).slice(0, 3).map(([n]) => n);
-    added.push({ from: p.a, to: p.b, type: 'depends_on', weight: 0.35, note: `calls ${names.join(', ')} (read from the code)` });
+    added.push({ from: p.a, to: p.b, type: 'depends_on', weight: 0.35, note: `calls ${names.join(', ')} ${READ}` });
     syn.push(added[added.length - 1]);
   }
   return added;
