@@ -7,7 +7,8 @@ All notable changes to neurolane are recorded here. The format follows [Keep a C
 ### Added
 
 - `ask` lists up to 40 places instead of 3, grouped by file as `line name` (`more`), with what the first lines call and what calls them (`link`, `?` marks a guess from the name alone) and the tests that reach them (`test`). `--places N` changes the number; a question about a rule keeps the short answer. On 240 past changes in four open-source repos, the places listed hold 62% of the functions the change edited, against 21% for the three lines shown before, in about 690 tokens instead of 140.
-- Real links between functions (`brain/engine/calls.mjs`, `brain/.index/calls.json`): each call is followed through imports, re-exports, `self`, parent classes and stated types to the definition it reaches. Calls inside unnamed functions, as most JavaScript tests are written, belong to their file.
+- Real links between functions (`brain/engine/calls.mjs`, `brain/.index/calls.json`): each call is followed through imports, re-exports, `self`, parent classes and stated types to the definition it reaches. Methods written outside their class (`void Foo::bar()`) belong to it, and a `.h` leads to the `.c` that defines what it declares.
+- Unnamed functions (callbacks, lambdas, closures, Ruby blocks) are in the code index in JavaScript, TypeScript, Python, Go, Java, Kotlin, Swift, C#, C++, Rust, PHP, Ruby and Dart. Each is named by what holds it (`onClose`, `default`) or by the call it is given to (`it "adds an item"`, `emitter.on "close"`), so calls inside it start from there and not from the file. One inside a named function still counts as that function's code.
 
 ### Changed
 
@@ -18,6 +19,8 @@ All notable changes to neurolane are recorded here. The format follows [Keep a C
 ### Fixed
 
 - In JavaScript without semicolons, a one-line arrow function no longer runs to the end of the file. A fact tied to one is flagged once as changed: check it and run `fact <id> --refresh`.
+- C and C++ definitions are read from the braces and headers, not one line at a time: functions starting with a capital (`Curl_...`), returning pointers, with a signature over several lines, or in a class or namespace are found, and names in parameter lists are no longer taken for functions. On fmt and yaml-cpp it finds 95% and 94% of the functions universal-ctags lists, against 47% and 3% before. A fact tied to C or C++ code may be flagged once.
+- In JavaScript, `describe('x', function () {` is no longer listed as a method called `describe`, and Ruby methods without parameters are found.
 - The code index finds TypeScript functions and methods whose type parameters span several lines.
 - A Python function whose parameter list spans several lines no longer ends at the line that closes it, so its calls and hash cover its body. A fact tied to one is flagged once as changed, as above.
 

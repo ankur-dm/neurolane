@@ -18,6 +18,10 @@ const CODE_EXT = /\.(m?[jt]sx?|cjs|py|java|kt|kts|scala|groovy|dart|go|rs|rb|php
 // Config files: their keys are indexed (app.jwt.expiry-ms), never their values.
 const CONFIG_EXT = /\.(ya?ml|properties|toml)$/i;
 
+const LANGS = [['js', /\.(m?[jt]sx?|cjs)$/i], ['py', /\.py$/i], ['jvm', /\.(java|kts?|scala|groovy)$/i], ['go', /\.go$/i], ['dart', /\.dart$/i],
+  ['rs', /\.rs$/i], ['cs', /\.cs$/i], ['swift', /\.swift$/i], ['rb', /\.rb$/i], ['php', /\.php$/i], ['c', /\.(c|cc|cpp|h|hpp)$/i]];
+export const langOf = (file) => LANGS.find(([, re]) => re.test(file))?.[0] || null;
+
 // Words that look like a call or a definition but never are.
 const KEYWORDS = new Set('if for while switch catch return function typeof new else do try throw await yield super this import export from case delete void sizeof synchronized assert print println elif lambda with match'.split(' '));
 
@@ -36,6 +40,8 @@ const DEFS = [
   [/^type\s+([A-Z]\w*)\s+(?:struct|interface)\b/, 'type'],
   // Rust, Kotlin, Swift
   [/^\s*(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?fn\s+([A-Za-z_]\w*)/, 'function'],
+  // Ruby
+  [/^\s*def\s+(?:self\.)?([a-z_]\w*[?!=]?)\s*$/, 'function'],
   // Shell: name() {  or  function name {
   [/^\s*(?:function\s+)?([A-Za-z_][\w-]*)\s*\(\)\s*\{/, 'function'],
   [/^\s*(?:(?:public|private|protected|internal|open|override|suspend|inline|operator|static|final)\s+)*fun\s+(?:<[^>]*>\s*)?(?:[\w.]+\.)?([A-Za-z_]\w*)\s*\(/, 'function'],
@@ -160,7 +166,7 @@ function defAt(line, ext) {
     const m = line.match(/^\s{1,4}(?:@\w+(?:\([^)]*\))?\s+)*([A-Z]\w*)\s*\([^;]*\)\s*(?:throws\s+[\w.,\s]+)?\{\s*$/);
     if (m) return [m[1], 'constructor'];
   }
-  if (/\.(java|cs|dart|kt|scala|groovy|cpp|cc|c|hpp|h)$/i.test(ext)) {
+  if (/\.(java|cs|dart|kt|scala|groovy)$/i.test(ext)) {
     const m = line.match(METHOD);
     if (m && !KEYWORDS.has(m[1]) && !/^\s*(return|new|else|throw|await)\b/.test(line) && !/[=]\s*[^=]/.test(line.split('(')[0])) return [m[1], 'method'];
   }
@@ -196,6 +202,50 @@ function codeOnly(body, indented = false) {
   }
   return out;
 }
+// The text with comments and string contents blanked, line breaks kept. Code inside a template
+// literal's ${} stays.
+export function maskCode(text, lang) {
+  const out = text.split(''), n = text.length, py = lang === 'py', hashy = py || lang === 'rb' || lang === 'php';
+  const blank = (a, b) => { for (let k = a; k < b && k < n; k++) if (out[k] !== '\n') out[k] = ' '; };
+  const stack = []; // open template literals: brace depth where each ${ began
+  let i = 0, depth = 0, last = '';
+  const template = (from) => { // from: first character inside the literal
+    let k = from;
+    while (k < n) {
+      if (text[k] === '\\') { k += 2; continue; }
+      if (text[k] === '`') { blank(from, k); return k + 1; }
+      if (text[k] === '$' && text[k + 1] === '{') { blank(from, k + 1); stack.push(depth); depth++; return k + 2; }
+      k++;
+    }
+    blank(from, n); return n;
+  };
+  while (i < n) {
+    const c = text[i], two = text.substr(i, 2);
+    if (hashy && c === '#' || !py && two === '//' && lang !== 'rb') { let e = text.indexOf('\n', i); if (e < 0) e = n; blank(i, e); i = e; continue; }
+    if (!py && two === '/*') { let e = text.indexOf('*/', i + 2); e = e < 0 ? n : e + 2; blank(i, e); i = e; continue; }
+    const triple = (c === '"' || c === "'") && text[i + 1] === c && text[i + 2] === c && !['js', 'go', 'c', 'rs'].includes(lang);
+    if (triple) { let e = text.indexOf(c.repeat(3), i + 3); e = e < 0 ? n : e + 3; blank(i + 1, e - 1); i = e; last = c; continue; }
+    if (c === '`' && (lang === 'js' || lang === 'go')) {
+      if (lang === 'go') { let e = text.indexOf('`', i + 1); if (e < 0) e = n; blank(i + 1, e); i = e + 1; } else i = template(i + 1);
+      last = '`'; continue;
+    }
+    if (c === '"' || c === "'" && !(lang === 'rs' && !/^'(\\.[^']*|[^'\\])'/.test(text.substr(i, 12)))) {
+      let k = i + 1;
+      while (k < n && text[k] !== c && text[k] !== '\n') k += text[k] === '\\' ? 2 : 1;
+      blank(i + 1, k); i = k + 1; last = c; continue;
+    }
+    if (c === '/' && lang === 'js' && (/[(,=:[!&|?{};+\n]/.test(last) || !last || /\b(return|typeof|case)\s*$/.test(text.slice(Math.max(0, i - 8), i)))) {
+      const m = text.slice(i, i + 400).match(/^\/(?:[^/\\\n[]|\\.|\[(?:[^\]\\\n]|\\.)*\])+\/[a-z]*/);
+      if (m) { blank(i, i + m[0].length); i += m[0].length; last = '/'; continue; }
+    }
+    if (c === '{') depth++;
+    if (c === '}') { depth--; if (stack.length && stack[stack.length - 1] === depth) { stack.pop(); i = template(i + 1); last = '`'; continue; } }
+    if (!/\s/.test(c)) last = c;
+    i++;
+  }
+  return out.join('');
+}
+
 // String contents blanked (quotes kept), so braces and comment markers inside them don't count.
 // The hash keeps their text: only brace counting and comment finding use this. Same length as l.
 const STR = /"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|`(?:[^`\\]|\\.)*`/g;
@@ -279,6 +329,277 @@ function configKeys(lines, file) {
   return out;
 }
 
+// C and C++ are read as declarations, not line by line: a name with a parameter list and a body is
+// a function whatever its case (Curl_open, DBImpl::Get), its return type (unsigned f, struct x *f)
+// or its layout (type, parameters and brace on lines of their own), and a type that is only named
+// in a parameter list is no definition.
+const C_FILE = /\.(c|cc|cpp|h|hpp)$/i;
+const C_LITERAL = /\/\/(?:\\\r?\n|[^\n])*|\/\*[\s\S]*?(?:\*\/|$)|\bR"([^()\\\s]{0,16})\([\s\S]*?\)\1"|"(?:[^"\\\n]|\\[\s\S])*"|(?<![\da-fA-F])'(?:[^'\\\n]|\\[\s\S])+'/g;
+const C_ATTRIBUTE = /\b(?:__attribute__|__attribute|__declspec|_Alignas|alignas|noexcept|throw|decltype|__asm__|asm|requires|explicit)$/;
+const C_WORDS = new Set('if for while switch catch return sizeof do else defined case new delete throw int char void long short unsigned signed float double bool const static struct union enum class'.split(' '));
+const blankText = (s) => s.replace(/[^\n]/g, ' ');
+
+// The function a header (the text before a body's brace) defines: [name, its column, qualified].
+function cFunction(head) {
+  let depth = 0, open = -1, macro = null;
+  for (let k = 0; k < head.length; k++) {
+    if (head[k] === '(' && depth++ === 0) open = k;
+    if (head[k] !== ')' || --depth !== 0) continue;
+    const before = head.slice(0, open).trimEnd(), inner = head.slice(open + 1, k), after = head.slice(k + 1);
+    if (C_ATTRIBUTE.test(before)) continue;
+    const op = before.match(/\boperator\s*([^\w\s(]{1,3}|(?:new|delete)\s*(?:\[\s*\])?|""\s*\w+|[A-Za-z_][\w:<>*&\s]*)?$/);
+    if (op && (op[1] || !/^\s*\(/.test(after))) return [`operator${/^\w/.test(op[1] || '') ? ' ' : ''}${(op[1] || '()').trim()}`, op.index, /::\s*$/.test(before.slice(0, op.index))];
+    if (op) return ['operator()', op.index, /::\s*$/.test(before.slice(0, op.index))];
+    const m = before.match(/((?:[A-Za-z_]\w*\s*(?:<[^()]*>)?\s*::\s*)*)((?:~\s*)?[A-Za-z_]\w*)(?:\s*<[^()]*>)?$/);
+    if (!m) continue;
+    const name = m[2].replace(/\s/g, ''), typed = m[1] || /\S/.test(before.slice(0, m.index));
+    // int (*handler(int sig))(int): the name sits inside the first parentheses.
+    const ptr = inner.match(/^\s*\*+\s*(\w+)\s*\(/);
+    if (ptr && /^\s*\(/.test(after)) return [ptr[1], open + 1 + inner.indexOf(ptr[1]), false];
+    if (C_WORDS.has(name)) return null;
+    // API(int) name(args): a macro around the return type, and the name follows.
+    if ((/^[A-Z][A-Z_\d]*$/.test(name) || !typed) && /^\s*(?!const\b|noexcept\b|override\b|final\b|throw\b|requires\b|try\b)[A-Za-z_*&][\w:<>\s*&]*\(/.test(after)) { macro ||= [name, m.index, false]; continue; }
+    // TEST(Suite, Case) and DEFINE_THING(name): named by what the macro is given.
+    const given = !typed && /^[A-Z][A-Z_\d]+$/.test(name) && inner.match(/^\s*([A-Za-z_]\w*)\s*(?:,\s*([A-Za-z_]\w*)\s*)?(?:,|$)/);
+    if (given) return [/TEST/.test(name) && given[2] ? `${given[1]}.${given[2]}` : given[1], m.index, false];
+    return [name, m.index + m[0].indexOf(m[2]), !!m[1]];
+  }
+  return macro;
+}
+
+// Every function and type with a body: { name, kind, line, top (first line of its header), end }.
+function cDefs(text) {
+  // A string keeps its quotes, so extern "C" can still be told; everything keeps its place.
+  let code = text.replace(C_LITERAL, (m) => (m[0] === '"' ? `"${blankText(m.slice(1, -1))}"` : blankText(m)));
+  const marks = [];
+  code = code.replace(/^[ \t]*#(?:\\\r?\n|[^\n])*/gm, (m, at) => { marks.push([at, m.match(/#\s*(\w*)/)[1], at + m.length]); return blankText(m); });
+  const starts = [0];
+  for (let k = code.indexOf('\n'); k >= 0; k = code.indexOf('\n', k + 1)) starts.push(k + 1);
+  const lineOf = (at) => { let a = 0, b = starts.length - 1; while (a < b) { const c = (a + b + 1) >> 1; if (starts[c] <= at) a = c; else b = c - 1; } return a + 1; };
+  const out = [], branches = [];
+  // Open braces. inside: declarations can stand there (a namespace, a class). from: where the
+  // current declaration starts. values: braces inside it that hold values, not a body.
+  let scopes = [], from = 0, paren = 0, next = 0, values = [];
+  const declares = () => !scopes.length || scopes[scopes.length - 1].inside;
+  const tokens = /[{}();]/g;
+  for (let m = tokens.exec(code); m; m = tokens.exec(code)) {
+    const at = m.index;
+    // Each branch of an #if starts from the braces that were open before it, so a brace opened in
+    // both branches counts once.
+    for (; next < marks.length && marks[next][0] < at; next++) {
+      const [, word, after] = marks[next];
+      if (word.startsWith('if')) branches.push([scopes.slice(), paren]);
+      else if (word === 'endif') branches.pop();
+      else if (word.startsWith('el') && branches.length) { const [s, p] = branches[branches.length - 1]; scopes = s.slice(); paren = p; if (declares()) from = Math.max(from, after); }
+    }
+    if (m[0] === '}') {
+      const s = scopes.pop();
+      if (s?.def) s.def.end = lineOf(at);
+      if (s?.typedef) { const n = code.slice(at + 1, at + 200).match(/^\s*\**\s*([A-Za-z_]\w*)/); if (n) out.push({ ...s.typedef, name: n[1], end: lineOf(at) }); }
+      if (s?.value) values.push([s.value, at + 1]);
+      else if (declares()) from = at + 1;
+      if (declares()) values = values.filter((v) => v[0] >= from);
+      continue;
+    }
+    if (!declares()) { if (m[0] === '{') scopes.push({}); continue; }
+    if (m[0] === '(') { paren++; continue; }
+    if (m[0] === ')') { paren = Math.max(0, paren - 1); continue; }
+    if (m[0] === ';') { if (!paren) from = at + 1; continue; }
+    if (paren) { scopes.push({ value: at }); continue; }
+    // The header with every run of whitespace as one space (blanked comments and macros can be
+    // thousands of characters) and values in braces left out; where[k] is column k's place in the file.
+    let raw = '';
+    const where = [];
+    for (let k = from, skip = 0; k < at; k++) {
+      while (skip < values.length && values[skip][1] <= k) skip++;
+      if (skip < values.length && k >= values[skip][0]) { k = values[skip][1] - 1; continue; }
+      const space = /\s/.test(code[k]);
+      if (space && (!raw || raw.endsWith(' '))) continue;
+      raw += space ? ' ' : code[k]; where.push(k);
+    }
+    const head = raw.replace(/\b(?:public|private|protected)\s*:(?!:)/g, blankText).replace(/\btemplate\s*<(?:[^<>]|<(?:[^<>]|<[^<>]*>)*>)*>/g, blankText);
+    const top = lineOf(where[head.length - head.trimStart().length] ?? at);
+    if (/(?:\bnamespace\b[^()=]*|\bextern\s*"\s*"\s*)$/.test(head)) { scopes.push({ inside: true }); from = at + 1; continue; }
+    const flat = head.replace(/\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*\)/g, blankText); // without parameter lists
+    // int a[] = { ... }, and the a{1} in a constructor's `: a{1}, b(2) {`, are values.
+    const value = /(?<!\boperator\s*[^\w\s]{0,2})=\s*$|(?<!\boperator\s*\[\s*|new|delete)\]\s*$/.test(flat) || /(?<!operator\s*[<>=!+\-*/%&|^]?)=(?!=)/.test(flat) || /\)[^:;]*[^:]:(?!:)[^;]*[\w>]\s*$/.test(head) && /:(?!:)[^;]*[\w>]\s*$/.test(flat.trimEnd()) && head.includes('(');
+    if (value) { scopes.push({ value: at || 1 }); continue; }
+    const type = head.trimEnd().endsWith(')') ? null : head.match(/\b(class|struct|union|enum)\b(?:\s+(?:class|struct)\b)?(?:\s*(?:\[\[[^\]]*\]\]|(?:__attribute__|__declspec|alignas)\s*\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*\)|[A-Z][A-Z_\d]*(?:\([^()]*\))?(?=\s+[A-Za-z_])))*\s*((?:[A-Za-z_]\w*\s*(?:<[^{}()]*>)?\s*::\s*)*[A-Za-z_]\w*)?\s*(?:<[^{}()]*>)?\s*(?:final\s*)?(?::(?!:)[^()]*)?$/);
+    if (type) {
+      const def = { kind: 'class', line: lineOf(where[type.index]), top, end: 0 };
+      const named = type[2] && { ...def, name: type[2].split('::').pop().trim() };
+      if (named) out.push(named);
+      const inside = type[1] !== 'enum';
+      scopes.push({ inside, def: named, typedef: !named && /\btypedef\b/.test(head) && def });
+      if (inside) from = at + 1;
+      continue;
+    }
+    const fn = cFunction(head);
+    if (!fn) { scopes.push({}); continue; }
+    const def = { name: fn[0], kind: fn[2] || scopes.some((s) => s.def) ? 'method' : 'function', line: lineOf(where[fn[1]]), top, end: 0 };
+    out.push(def);
+    scopes.push({ def });
+  }
+  for (const d of out) if (!d.end) d.end = starts.length; // a brace the scan couldn't match
+  return out.sort((a, b) => a.line - b.line);
+}
+
+// Functions without a name of their own: a callback, a lambda, a closure, a block. They get the
+// name of what holds them (`handler = func(...)`, `onClose: (e) => ...`, `export default`), or of
+// the call they are given to and its label: it "adds an item", emitter.on "close". Inside a named
+// function their code is that function's, so only those with a name or a label are listed there.
+const BLOCK_WORDS = /^(if|for|while|switch|when|catch|return|synchronized|with|using|elsif|until|match|unless|guard|else|do|try)$/;
+function unnamedFunctions(text, file, found) {
+  const lang = langOf(file);
+  if (!lang || /\.[ch]$/i.test(file) && !/[=(,]\s*\[[^[\]\n]*\]\s*[({]/.test(text)) return []; // C has none, and most headers don't
+  const code = maskCode(text, lang), n = code.length;
+  const starts = [0];
+  for (let k = code.indexOf('\n'); k >= 0; k = code.indexOf('\n', k + 1)) starts.push(k + 1);
+  const search = (list, at) => { let a = 0, b = list.length - 1; while (a < b) { const c = (a + b + 1) >> 1; if (list[c] <= at) a = c; else b = c - 1; } return a; };
+  const lineOf = (at) => search(starts, at) + 1;
+  // Every bracket with its partner and the bracket around it, in one pass.
+  const pair = new Map(), around = new Map(), places = [], open = [];
+  for (const m of code.matchAll(/[()[\]{}]/g)) {
+    const at = m.index;
+    places.push(at);
+    if ('([{'.includes(m[0])) { around.set(at, open.length ? open[open.length - 1] : -1); open.push(at); continue; }
+    const want = m[0] === ')' ? '(' : m[0] === ']' ? '[' : '{';
+    let k = open.length - 1;
+    while (k >= 0 && code[open[k]] !== want) k--;
+    if (k < 0) continue;
+    pair.set(at, open[k]); pair.set(open[k], at); open.length = k;
+  }
+  const holder = (at) => { // the bracket open around a place
+    if (!places.length || places[0] >= at) return -1;
+    const b = places[search(places, at - 1)];
+    return '([{'.includes(code[b]) ? b : pair.has(b) ? around.get(pair.get(b)) : -1;
+  };
+  const back = (at) => { while (at > 0 && /\s/.test(code[at - 1])) at--; return at; };
+  const tail = (at, size = 300) => code.slice(Math.max(0, at - size), at);
+  // Where an expression body ends: at the comma, semicolon or bracket that closes it, or at a line
+  // end the next line doesn't carry on from.
+  const exprEnd = (at) => {
+    for (let k = at; k < n; k++) {
+      const c = code[k];
+      if ('([{'.includes(c)) { if (!pair.has(k)) return k; k = pair.get(k); continue; }
+      if (',;)]}'.includes(c)) return k - 1;
+      if (c === '\n' && /\S/.test(code.slice(at, k)) && !/(?:=>|->|[=+*&|?:<([{.\-\\])\s*$/.test(code.slice(Math.max(at, k - 80), k)) && !/^\s*(?:[.?:&|+*,)\]}]|\/[/*])/.test(code.slice(k, k + 200))) return k - 1;
+    }
+    return n - 1;
+  };
+  const bodyEnd = (at) => { while (at < n && /\s/.test(code[at])) at++; return code[at] === '{' && pair.has(at) ? pair.get(at) : exprEnd(at); };
+  const list = []; // [start, end]
+  const each = (re, f) => { for (const m of code.matchAll(re)) f(m, m.index + m[0].length); };
+  // (args) => body, x -> body: from where its parameters start.
+  const arrows = (re) => each(re, (m, body) => {
+    let at = back(m.index);
+    if (lang === 'js' && code[at - 1] !== ')' || lang === 'js' && /\)\s*:\s*$/.test(tail(pair.get(at - 1) ?? 0, 60))) { // a return type: (a): Promise<X> =>
+      const t = tail(pair.get(at - 1) !== undefined ? pair.get(at - 1) : at).match(/\)\s*:\s*[\w$.<>[\]|&\s,'"]*$/);
+      if (t) at = at - (at - (pair.get(at - 1) !== undefined ? pair.get(at - 1) : at)) - t[0].length + 1;
+    }
+    let start;
+    if (code[at - 1] === ')') { start = pair.get(at - 1); if (start === undefined) return; } else { const w = tail(at, 80).match(/[A-Za-z_$][\w$]*$/); if (!w) return; start = at - w[0].length; }
+    const g = tail(start, 80).match(/<[^<>()]*>\s*$/); if (g && lang === 'js') start -= g[0].length;
+    const w = tail(start, 40).match(/(^|[^\w$])(async|static|fn|case|return)?\s*$/);
+    if (!w && code[start] === '(') return; // name(args) => body: it has a name
+    if (w?.[2] === 'case') return;
+    if (w?.[2] && w[2] !== 'return') start -= w[0].length - w[1].length;
+    list.push([start, bodyEnd(body)]);
+  });
+  if (['js', 'cs', 'dart', 'php'].includes(lang) || /\.scala$/i.test(file)) arrows(/=>/g);
+  if (/\.(java|groovy)$/i.test(file)) arrows(/->/g);
+  if (lang === 'js' || lang === 'php') {
+    each(/\bfunction\b\s*[&*]?\s*(\w*)\s*\(/g, (m, after) => {
+      const close = pair.get(after - 1);
+      if (close === undefined) return;
+      const b = code.slice(close + 1, close + 300).match(/^[^{;]*\{/);
+      if (b && pair.has(close + b[0].length)) list.push([m.index - (tail(m.index, 12).match(/(?:async|static)\s+$/)?.[0].length || 0), pair.get(close + b[0].length), m[1]]);
+    });
+  }
+  if (lang === 'go') each(/\bfunc\s*\(/g, (m, after) => {
+    const close = pair.get(after - 1);
+    if (close === undefined || /(^|\n)$/.test(tail(m.index, 1))) return;
+    const b = code.slice(close + 1, close + 300).match(/^[ \t]*(?:\((?:[^()]|\([^()]*\))*\)|(?:[\w.*[\]]|<-|(?:interface|struct)\{\})+(?:[ \t]+[\w.*[\]]+)*)?[ \t]*\{/);
+    if (b && pair.has(close + b[0].length)) list.push([m.index, pair.get(close + b[0].length)]);
+  });
+  if (lang === 'cs') each(/\bdelegate\s*(?:\([^()]*\))?\s*\{/g, (m, after) => { if (pair.has(after - 1)) list.push([m.index, pair.get(after - 1)]); });
+  if (lang === 'dart') each(/\)\s*(?:async\*?|sync\*)?\s*\{/g, (m, after) => {
+    const start = pair.get(m.index);
+    if (start !== undefined && /(?:[(,=:[{?]|=>|\breturn)\s*$/.test(tail(start, 20)) && pair.has(after - 1)) list.push([start, pair.get(after - 1)]);
+  });
+  if (lang === 'c') each(/(?<=(?:[=(,{?:]|\breturn)\s*)\[[^[\]\n]*\]\s*(?:\((?:[^(){};]|\([^()]*\))*\)\s*)?(?:(?:mutable|noexcept|constexpr)\s*|->\s*[\w:<>*&]+\s*)*\{/g, (m, after) => { if (pair.has(after - 1)) list.push([m.index, pair.get(after - 1)]); });
+  if (lang === 'rs') each(/(?<==\s*)(?:move\s*)?\|[^|\n]*\|\s*(?:->\s*[\w<>:&]+\s*)?/g, (m, body) => list.push([m.index, bodyEnd(body)]));
+  if (lang === 'py') each(/\blambda\b[^:\n]*:/g, (m, body) => list.push([m.index, exprEnd(body)]));
+  // val f = { ... }, and a block after a labelled call: test("adds an item") { ... }
+  if (/\.(kts?|swift|groovy|gradle|scala)$/i.test(file)) each(/(=\s*|"\s*|\)\s*)\{/g, (m, after) => {
+    if (!pair.has(after - 1) || m[1][0] === '=' && /\.scala$/i.test(file)) return;
+    if (m[1][0] === '=') { list.push([after - 1, pair.get(after - 1)]); return; }
+    let from = m.index; // where the label's call opens
+    if (m[1][0] === ')') { from = pair.get(m.index); if (from === undefined || !/^\s*"/.test(code.slice(from + 1, from + 40))) return; }
+    const call = m[1][0] === ')' && tail(from, 80).match(/([A-Za-z_][\w.]*)\s*$/)?.[1];
+    if (m[1][0] === ')' ? call && !BLOCK_WORDS.test(call) : /(?:^|\n)[ \t]*"[^"\n]*$/.test(tail(m.index))) list.push([after - 1, pair.get(after - 1), '', call || '', m[1][0] === ')' ? from + 1 : tail(m.index).lastIndexOf('\n') + 1 + Math.max(0, m.index - 300)]);
+  });
+  const out = [];
+  const label = (at) => { const m = text.slice(at, at + 200).match(/^\s*(?:[\w$]+\s*[:=]\s*)?(["'`])((?:\\.|(?!\1)[^\\\n])*)\1/); return m && m[2].trim() ? m[2].trim().slice(0, 80) : ''; };
+  const words = (callee, l) => [callee, l && `"${l}"`].filter(Boolean).join(' ');
+  if (lang === 'rb') {
+    // Blocks end at the `end` that stands under their first line.
+    const lines = code.split('\n'), orig = text.split('\n');
+    lines.forEach((l, i) => {
+      const m = l.match(/^(\s*)([A-Za-z_][\w.:]*[?!]?)\b.*\bdo\b\s*(?:\|[^|]*\|)?\s*$/), held = l.match(/^\s*(?:scope\s+:)?([A-Za-z_@][\w.]*)\s*(?:=|,)\s*(?:->|lambda\b|proc\b|Proc\.new\b)/);
+      if (held) { const at = starts[i] + l.search(/->|lambda\b|proc\b|Proc\.new\b/), b = code.indexOf('{', at); const end = b >= 0 && b < starts[i] + l.length && pair.has(b) ? lineOf(pair.get(b)) : i + 1; out.push({ name: held[1].replace(/^@+/, ''), kind: 'function', line: i + 1, end }); return; }
+      if (!m || BLOCK_WORDS.test(m[2])) return;
+      let end = i + 1;
+      while (end < lines.length && !(/^\s*end\b/.test(lines[end]) && indentOf(lines[end]) <= m[1].length)) end++;
+      const l1 = label(starts[i] + m[1].length + m[2].length + (orig[i][m[1].length + m[2].length] === '(' ? 1 : 0)) || orig[i].slice(m[1].length + m[2].length).match(/^[ (]+:?([A-Z][\w:]*|:\w+)/)?.[1] || '';
+      if (l1) out.push({ name: words(m[2], l1), kind: 'callback', line: i + 1, end: Math.min(lines.length, end + 1) });
+    });
+  }
+  for (const [start, end, own, call, labelAt] of list) {
+    const last = lineOf(end), before = tail(start), put = (name, kind, at = start) => out.push({ name, kind, line: lineOf(at), end: last });
+    if (labelAt !== undefined) { const l = label(labelAt); if (l) put(words(call, l), 'callback', labelAt); continue; }
+    if (own && !(lang === 'js' && /(^|\n)\s*$|export\s+(default\s+)?$/.test(before))) { put(own, 'function'); continue; }
+    if (own) continue; // a plain declaration, found by its line
+    // Held by a name: x = ..., x := ..., a.b.c = ..., const x: Type = ..., btn.Click += ...
+    let m = before.match(/(?<![=!<>])(?::|\+)?=\s*$/);
+    if (m) {
+      const left = before.slice(0, m.index).split(/[;{}]\s*|\n\s*\n/).pop();
+      const name = (left.match(/\b(?:const|let|var|val|static|final|private|public|internal|lazy)\s+(?:mut\s+)?([A-Za-z_$][\w$]*)\s*:(?!:)/) || left.match(/^\s*([A-Za-z_$][\w$]*)\s*:(?!:)\s*[^\n]*$/) || left.match(/([A-Za-z_$][\w$]*(?:(?:\.|->|::)[A-Za-z_$][\w$]*)*)\s*$/) || [])[1];
+      if (name) put(/^(module\.)?exports$/.test(name) && lang === 'js' ? 'default' : lang === 'cs' && /\+/.test(m[0]) ? name : name.split(/\.|->|::/).pop().replace(/^\$/, ''), 'function');
+      continue;
+    }
+    if (/\bexport\s+default\s*$/.test(before)) { put('default', 'function'); continue; }
+    // Held by a key: onClose: ..., "add": ..., 'add' => ...
+    m = before.match(/(?:^|[{,([\n])\s*(?:([A-Za-z_$][\w$]*)|(["'])[^"'\n]*\2)\s*(?::|=>)\s*$/);
+    if (m && ['js', 'py', 'go', 'dart', 'php'].includes(lang)) {
+      const key = m[1] || text.slice(start - before.length + m.index, start).match(/(["'])([^"'\n]*)\1/)?.[2];
+      if (key) put(key, 'function');
+      continue;
+    }
+    // Given to a call.
+    const h = holder(start);
+    if (h < 0 || code[h] !== '(') continue;
+    const callee = tail(h, 120).match(/([A-Za-z_$][\w$]*(?:(?:\.|::|->|\?\.)[A-Za-z_$][\w$]*)*)\s*(?:<[^()]*>)?\s*$/)?.[1];
+    if (!callee || BLOCK_WORDS.test(callee) || callee === 'function') continue;
+    const l = label(h + 1);
+    if (l) out.push({ name: words(callee, l), kind: 'callback', line: lineOf(h), end: last, call: lineOf(h) });
+    else if (last - lineOf(start) >= 2) out.push({ name: `${callee} callback`, kind: 'callback', line: lineOf(start), end: last, call: lineOf(h), plain: true });
+  }
+  const funcs = found.filter((s) => ['function', 'method', 'constructor'].includes(s.kind) && !(lang === 'dart' && s.name === 'main'));
+  const taken = new Map(found.map((s) => [s.line, s])), keep = [];
+  for (const u of out.sort((a, b) => a.line - b.line || b.end - a.end)) {
+    const route = taken.get(u.call ?? u.line);
+    if (route?.kind === 'route') { route.end = Math.max(route.end, u.end); continue; } // the route's own handler
+    if (taken.has(u.line)) continue;
+    const nested = funcs.some((o) => o.line <= u.line && o.end >= u.end);
+    if (nested && (u.plain || u.line === u.end)) continue;
+    const s = { name: u.name, kind: u.kind, line: u.line, end: u.end, indent: 0 };
+    if (nested) s.nested = true;
+    taken.set(u.line, s); keep.push(s);
+  }
+  return keep;
+}
+
 // The definitions in one file's text.
 export function scanText(text, file) {
   const lines = text.split('\n');
@@ -288,12 +609,15 @@ export function scanText(text, file) {
     keys.unshift({ name: path.basename(file), kind: 'file', line: 1, end: lines.length, hash: hash(text), doc: '', calls: [], words: [] });
     return keys;
   }
-  const found = [], js = /\.(m?[jt]sx?|cjs)$/i.test(file);
-  for (let i = 0; i < lines.length; i++) {
+  const found = [], js = /\.(m?[jt]sx?|cjs)$/i.test(file), c = C_FILE.test(file);
+  if (c) for (const d of cDefs(text)) found.push({ ...d, indent: indentOf(lines[d.line - 1]) });
+  for (let i = c ? lines.length : 0; i < lines.length; i++) {
     const l = lines[i];
     if (l.length > 400 || !l.trim() || lineComment.test(l) && !/^\s*create\s/i.test(l)) continue;
     let d = defAt(l, file);
     if (js && (!d || d[1] === 'const')) d = tsDef(lines, i) || d;
+    // describe('x', function () { is a call given a function, not a method called describe.
+    if (js && d?.[1] === 'method' && /(?:\bfunction\b[\s*]*\w*\s*\([^()]*\)|=>)\s*\{\s*$/.test(l) && !/^\s*[\w$#\s]+=/.test(l)) d = null;
     if (d) found.push({ name: d[0], kind: d[1], line: i + 1, indent: indentOf(l), open: d[2] });
   }
   // A constructor-shaped line counts only when its class is defined in the same file (Dart
@@ -307,7 +631,8 @@ export function scanText(text, file) {
   for (let k = 0; k < found.length; k++) {
     const s = found[k];
     let end = lines.length;
-    if (s.kind === 'route' || s.kind === 'key' || s.kind === 'table' && !/\(/.test(lines[s.line - 1])) end = s.line;
+    if (c) end = s.end;
+    else if (s.kind === 'route' || s.kind === 'key' || s.kind === 'table' && !/\(/.test(lines[s.line - 1])) end = s.line;
     else if (!py && (end = s.open ? braceEnd(lines, s.open[0], js, s.open[1]) : braceEnd(lines, s.line - 1, js)) > 0) { /* found */ }
     else if (/;\s*$/.test(lines[s.line - 1]) && !py) end = s.line;
     else {
@@ -322,18 +647,6 @@ export function scanText(text, file) {
     }
     while (end > s.line && !lines[end - 1].trim()) end--;
     s.end = end;
-    const body = lines.slice(s.line - 1, s.end);
-    // The hash is of the code alone: a comment edit doesn't make a fact about it stale.
-    s.hash = hash(codeOnly(body, py).join(py ? '\n' : ''));
-    s.doc = docAbove(lines, s.line - 1);
-    const calls = new Set(), words = new Set();
-    for (const b of body.slice(1)) {
-      if (lineComment.test(b)) continue;
-      for (const m of b.matchAll(/([A-Za-z_$][\w$]*)\s*\(/g)) if (!KEYWORDS.has(m[1]) && m[1] !== s.name) calls.add(m[1]);
-      for (const m of b.matchAll(/[A-Za-z_$][\w$]{3,}/g)) for (const w of tokens(splitWords(m[0]))) if (w.length > 2) words.add(lightStem(w));
-    }
-    s.calls = [...calls].slice(0, 16);
-    s.words = [...words].slice(0, 40);
   }
   // Inside a method, a line shaped like a constructor is a call to one (Dart's `const _AddOption(`
   // in a widget tree), not a definition.
@@ -353,7 +666,23 @@ export function scanText(text, file) {
   for (const s of found) {
     if (found.some((o) => o !== s && o.line < s.line && o.end >= s.line && o.kind !== 'class' && s.kind !== 'method')) s.nested = true;
   }
-  for (const s of found) { delete s.indent; delete s.open; }
+  found.push(...unnamedFunctions(text, file, found));
+  found.sort((a, b) => a.line - b.line);
+  for (const s of found) {
+    const body = lines.slice(s.line - 1, s.end);
+    // The hash is of the code alone: a comment edit doesn't make a fact about it stale.
+    s.hash = hash(codeOnly(body, py).join(py ? '\n' : ''));
+    s.doc = docAbove(lines, (s.top || s.line) - 1);
+    const calls = new Set(), words = new Set();
+    for (const b of body.length > 1 ? body.slice(1) : body) {
+      if (lineComment.test(b)) continue;
+      for (const m of b.matchAll(/([A-Za-z_$][\w$]*)\s*\(/g)) if (!KEYWORDS.has(m[1]) && m[1] !== s.name) calls.add(m[1]);
+      for (const m of b.matchAll(/[A-Za-z_$][\w$]{3,}/g)) for (const w of tokens(splitWords(m[0]))) if (w.length > 2) words.add(lightStem(w));
+    }
+    s.calls = [...calls].slice(0, 16);
+    s.words = [...words].slice(0, 40);
+  }
+  for (const s of found) { delete s.indent; delete s.open; delete s.top; }
   // The file itself, for code outside any definition (scripts, configs, migrations): found by its
   // name and the comment at its top.
   const head = [];
