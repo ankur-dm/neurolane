@@ -10,6 +10,7 @@ import path from 'node:path';
 import { hash, globMatch } from './store.mjs';
 import { repoFiles } from './layout.mjs';
 import { parseWeighted, lightStem, tokens } from './graph.mjs';
+import { redact } from './redact.mjs';
 
 // The scanner's own source decides the cache format: a change to how code is read rescans every file.
 const FORMAT = hash(fs.readFileSync(fileURLToPath(import.meta.url), 'utf8'));
@@ -605,7 +606,7 @@ export function scanText(text, file) {
   const lines = text.split('\n');
   if (CONFIG_EXT.test(file)) {
     const keys = configKeys(lines, file);
-    for (const k of keys) { k.end = k.line; k.hash = hash(lines[k.line - 1].trim()); k.doc = docAbove(lines, k.line - 1); k.calls = []; k.words = []; delete k.indent; }
+    for (const k of keys) { k.end = k.line; k.hash = hash(lines[k.line - 1].trim()); k.doc = redact(docAbove(lines, k.line - 1), file); k.calls = []; k.words = []; delete k.indent; }
     keys.unshift({ name: path.basename(file), kind: 'file', line: 1, end: lines.length, hash: hash(text), doc: '', calls: [], words: [] });
     return keys;
   }
@@ -672,7 +673,8 @@ export function scanText(text, file) {
     const body = lines.slice(s.line - 1, s.end);
     // The hash is of the code alone: a comment edit doesn't make a fact about it stale.
     s.hash = hash(codeOnly(body, py).join(py ? '\n' : ''));
-    s.doc = docAbove(lines, (s.top || s.line) - 1);
+    s.doc = redact(docAbove(lines, (s.top || s.line) - 1), '.md');
+    if (s.kind === 'callback') s.name = redact(s.name);
     const calls = new Set(), words = new Set();
     for (const b of body.length > 1 ? body.slice(1) : body) {
       if (lineComment.test(b)) continue;

@@ -18,7 +18,7 @@ import { writeViewer } from './engine/viewer.mjs';
 import { analyzeLayout, formatLayout, repoFiles, writeLayout, LAYOUT_ID } from './engine/layout.mjs';
 import { VERSION } from './engine/version.mjs';
 import { loadRules, addRules, setRule, placeRule, parseProposals, nextFocus, worksheet, markLooked, runAgent, findCode, ruleLine } from './engine/learn.mjs';
-import { buildAll } from './engine/build.mjs';
+import { buildAll, READ } from './engine/build.mjs';
 import { sessionFromEnv, recordAsk, trailStats } from './engine/trail.mjs';
 import { fetchRepo, isLink, parseLink } from './engine/links.mjs';
 import { publishLane, relatedPeers, formatPeers, collectPeers } from './engine/peers.mjs';
@@ -328,6 +328,11 @@ function unlink(brain, from, to, f) {
   const syn = brain.loadSynapses();
   const before = syn.length;
   const keep = syn.filter((s) => !(s.from === from && s.to === to && (!f.type || s.type === f.type)));
+  // A link the build read from the code stays out: the next build must not add it again.
+  if (syn.some((s) => !keep.includes(s) && String(s.note || '').endsWith(READ))) {
+    const n = brain.get(from);
+    if (n && !n.no_link?.includes(to)) { n.no_link = [...(n.no_link || []), to]; brain.saveNode(n); }
+  }
   syn.length = 0; syn.push(...keep);
   brain.saveSynapses();
   return `Removed ${before - keep.length} synapse(s).`;

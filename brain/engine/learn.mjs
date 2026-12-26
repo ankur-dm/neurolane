@@ -18,6 +18,7 @@ import { allSymbols, splitWords, isCodeFile, HASH_V } from './codeindex.mjs';
 import { loadCalls } from './calls.mjs';
 import { repoFiles } from './layout.mjs';
 import { TESTY, parseFact } from './ask.mjs';
+import { redact } from './redact.mjs';
 
 const RULE_MAX = 300, WHY_MAX = 300;
 const file = (brain) => path.join(brain.dir, 'rules.jsonl');
@@ -78,37 +79,53 @@ function wholeFile(brain, code, rel) {
     return s;
   } catch { return null; }
 }
+const isFile = (brain, code, f) => byFile(code).has(f) || !!wholeFile(brain, code, f);
 const inside = (list, line) => list.filter((s) => s.kind !== 'file' && s.line <= line && s.end >= line).sort((a, b) => (a.end - a.line) - (b.end - b.line))[0];
-// "path:name", "path:Class.name", "path:12", "path", or a name only one place in the repo defines.
+// "path:name", "path:Class.name", "path:12", "path:12 name" (as the worksheet and ask write a place),
+// "path", or a name only one place in the repo defines. A name may hold anything, a colon too.
 // Returns the symbols it means: none (unknown) or several (ambiguous) are both the caller's to refuse.
 export function findCode(brain, code, written) {
   const files = byFile(code);
-  const w = String(written).trim().replace(/^@/, '').replace(/\(\)$/, '');
+  const w = String(written).trim().replace(/^@/, '');
   if (wholeFile(brain, code, w)) return [files.get(w)[0]];
-  const cut = w.lastIndexOf(':');
-  const f = cut > 0 ? w.slice(0, cut) : null, name = cut > 0 ? w.slice(cut + 1) : w;
-  if (f && files.has(f) && /^\d+$/.test(name)) { const s = inside(files.get(f), Number(name)); return s ? [s] : [files.get(f)[0]]; }
+  const cuts = [...w.matchAll(/:/g)].map((m) => m.index).filter((i) => i > 0);
+  const cut = cuts.find((i) => isFile(brain, code, w.slice(0, i))) ?? cuts.find((i) => /[/.]/.test(w.slice(0, i))) ?? -1;
+  const f = cut > 0 ? w.slice(0, cut) : null, name = (cut > 0 ? w.slice(cut + 1) : w).trim();
+  const at = name.match(/^(\d+)(?:-\d+)?(?:\s+(.+))?$/);
+  if (f && files.has(f) && at) {
+    const list = files.get(f), line = Number(at[1]), n = at[2]?.replace(/:$/, '');
+    return [n && list.find((x) => x.line === line && x.kind !== 'file' && (x.name === n || n.endsWith(`.${x.name}`))) || inside(list, line) || list[0]];
+  }
   if (f && wholeFile(brain, code, f)?.whole) return [files.get(f)[0]]; // no definitions known there: the file
-  const pick = (pool) => {
-    const exact = pool.filter((s) => s.kind !== 'file' && s.name === name);
-    if (exact.length || !/[.#]/.test(name)) return exact;
-    const parts = name.split(/[.#]/), last = parts.pop(), outer = parts.pop();
-    return pool.filter((s) => s.kind !== 'file' && s.name === last && files.get(s.file).some((c) => c.name === outer && c !== s && c.line <= s.line && c.end >= s.end));
+  const pick = (pool, n = name) => {
+    const exact = pool.filter((s) => s.kind !== 'file' && s.name === n);
+    if (!exact.length && /\w\(.*\)$/.test(n)) return pick(pool, n.replace(/\(.*\)$/, '')); // charge(), charge(order)
+    if (exact.length || !/[.#]|::/.test(n)) return exact;
+    const parts = n.split(/[.#]|::/), last = parts.pop(), outer = parts.pop();
+    const mine = pool.filter((s) => s.kind !== 'file' && s.name === last);
+    const held = mine.filter((s) => files.get(s.file).some((c) => c.name === outer && c !== s && c.line <= s.line && c.end >= s.end));
+    return held.length || !mine.length ? held : mine.filter((s) => loadCalls(brain, code).classOf(s) === outer); // a method written outside its class
   };
   if (f && files.has(f)) { const hit = pick(files.get(f)); if (hit.length) return hit; }
   // The file moved, or none was given: a name defined once still leads there.
   const all = pick(allSymbols(code)).filter((s) => !TESTY(s.file));
   return f && all.length > 1 ? [] : all;
 }
-// A name several definitions in one file share is written with its class, or its line when that is all there is.
-function nameOf(code, s) {
+// A name several definitions in one file share is written with its class. Overloads still share that:
+// rules keep the name (a line moves with every edit) and tell them apart by hash.
+function nameOf(brain, code, s) {
   if (s.kind === 'file') return s.file;
   const list = byFile(code).get(s.file), same = list.filter((x) => x.name === s.name && x.kind !== 'file');
   if (same.length < 2) return `${s.file}:${s.name}`;
-  const cls = list.filter((c) => c.kind === 'class' && c !== s && c.line <= s.line && c.end >= s.end).pop();
-  return cls ? `${s.file}:${cls.name}.${s.name}` : `${s.file}:${s.name}`;
+  const cls = list.filter((c) => c.kind === 'class' && c !== s && c.line <= s.line && c.end >= s.end).pop()?.name || loadCalls(brain, code).classOf(s);
+  return cls ? `${s.file}:${cls}.${s.name}` : `${s.file}:${s.name}`;
 }
-const stamp = (code, s) => `${nameOf(code, s)}#v${HASH_V}.${s.hash.slice(0, 8)}`;
+// The name to show an agent: one that leads back to this definition and no other.
+export function placeName(brain, code, s) {
+  const name = nameOf(brain, code, s), hit = findCode(brain, code, name);
+  return hit.length === 1 && hit[0] === s ? name : `${s.file}:${s.line} ${s.name}`;
+}
+const stamp = (brain, code, s) => `${nameOf(brain, code, s)}#v${HASH_V}.${s.hash.slice(0, 8)}`;
 const unstamp = (at) => { const m = String(at).match(/^(.*)#v(\d+)\.([0-9a-f]+)$/); return m ? { name: m[1], v: Number(m[2]), hash: m[3] } : { name: String(at), v: 0, hash: '' }; };
 // Where a rule's code is now, and whether it changed since the rule was written.
 export function placeRule(brain, code, r) {
@@ -117,8 +134,9 @@ export function placeRule(brain, code, r) {
   for (const a of r.at) {
     const u = unstamp(a), hit = findCode(brain, code, u.name);
     if (!hit.length) { gone.push(u.name); continue; }
-    syms.push(...hit);
-    if (u.v === HASH_V && !hit.some((s) => s.hash.startsWith(u.hash))) changed = true;
+    const same = u.v === HASH_V ? hit.filter((s) => s.hash.startsWith(u.hash)) : [];
+    for (const s of same.length ? same : hit) if (!syms.includes(s)) syms.push(s);
+    if (u.v === HASH_V && !same.length) changed = true;
   }
   return { syms, gone, changed };
 }
@@ -160,24 +178,27 @@ export function parseProposals(text) {
   return out;
 }
 
+// Several forms of one method: a promise about its name is about each of them.
+const overloads = (brain, code, hit) => hit.length > 1 && loadCalls(brain, code).classOf(hit[0]) && new Set(hit.map((s) => nameOf(brain, code, s))).size === 1;
+
 export function addRules(brain, code, proposals, { handed = [] } = {}) {
   const store = loadRules(brain), res = { added: [], merged: [], refused: [], notes: [] };
   for (const p of proposals) {
     const no = (why) => res.refused.push({ rule: oneLine(p?.rule || JSON.stringify(p), 100), why });
     if (!p || typeof p !== 'object' || p.bad) { no('not valid JSON'); continue; }
     if (typeof p.rule !== 'string' || !p.rule.trim()) { no('no "rule" text'); continue; }
-    const text = oneLine(p.rule, 10_000);
+    const text = redact(oneLine(p.rule, 10_000), '.md');
     if (text.length > RULE_MAX) { no(`longer than ${RULE_MAX} characters: say one promise in one sentence`); continue; }
     const at = (Array.isArray(p.at) ? p.at : p.at ? [p.at] : []).map(String);
     if (!at.length) { no('no "at": name the code that must keep it'); continue; }
     const syms = [], unknown = [];
-    for (const a of at) { const hit = findCode(brain, code, a); if (hit.length === 1) syms.push(hit[0]); else unknown.push(hit.length ? `${a} (in ${hit.length} places: write path:Class.name or path:line)` : `${a} (not in the code)`); }
+    for (const a of at) { const hit = findCode(brain, code, a); if (hit.length === 1 || overloads(brain, code, hit)) syms.push(...hit); else unknown.push(hit.length ? `${a} (in ${hit.length} places: write ${hit.slice(0, 4).map((s) => placeName(brain, code, s)).join(' or ')})` : `${a} (not in the code)`); }
     if (!syms.length) { no(`none of its code was found: ${unknown.join(', ')}`); continue; }
     if (unknown.length) res.notes.push(`left out ${unknown.join(', ')}`);
     const ev = checkEvidence(brain, code, Array.isArray(p.from) ? p.from : p.from ? [p.from] : [], handed);
     if (ev.bad.length) res.notes.push(`evidence not found, left out: ${ev.bad.join(', ')}`);
     const from = ev.ok.length ? ev.ok : ['sense'];
-    const names = [...new Set(syms.map((s) => stamp(code, s)))].slice(0, 8);
+    const names = [...new Set(syms.map((s) => stamp(brain, code, s)))].slice(0, 8);
     const w = wordSet(text), bare = new Set(names.map((n) => unstamp(n).name));
     const twin = store.rules.find((r) => { const s = alike(w, wordSet(r.rule)); return s >= 0.85 || s >= 0.6 && r.at.some((a) => bare.has(unstamp(a).name)); });
     if (twin) {
@@ -188,7 +209,7 @@ export function addRules(brain, code, proposals, { handed = [] } = {}) {
       res.merged.push(twin);
       continue;
     }
-    const r = { id: `r${hash(`${text}|${[...bare].sort().join('|')}`).slice(0, 7)}`, rule: text, ...(p.why ? { why: oneLine(p.why, WHY_MAX) } : {}), at: names, from, state: 'assumed', on: today() };
+    const r = { id: `r${hash(`${text}|${[...bare].sort().join('|')}`).slice(0, 7)}`, rule: text, ...(p.why ? { why: redact(oneLine(p.why, WHY_MAX), '.md') } : {}), at: names, from, state: 'assumed', on: today() };
     store.rules.push(r);
     res.added.push(r);
   }
@@ -201,9 +222,9 @@ export function setRule(brain, code, id, act, note) {
   const store = loadRules(brain), r = store.rules.find((x) => x.id === id);
   if (!r) throw new UserError(`No learned rule "${id}". See: learn --list`);
   if (act !== 'keep') { r.state = act === 'ok' ? 'confirmed' : 'rejected'; delete r.note; }
-  if (note) r.note = oneLine(note, WHY_MAX);
+  if (note) r.note = redact(oneLine(note, WHY_MAX), '.md');
   // Saying it holds is saying it about the code as it is now.
-  if (act !== 'drop') r.at = r.at.map((a) => { const hit = findCode(brain, code, unstamp(a).name); return hit.length === 1 ? stamp(code, hit[0]) : a; });
+  if (act !== 'drop') r.at = [...new Set(r.at.flatMap((a) => { const hit = placeRule(brain, code, { at: [a] }).syms; return hit.length ? hit.map((s) => stamp(brain, code, s)) : [a]; }))];
   saveRules(brain, store);
   return r;
 }
@@ -323,7 +344,7 @@ function passages(brain, handed) {
     try { const st = fs.lstatSync(abs); if (!st.isFile() || st.size > TEXT_MAX && !handed.includes(name)) return; buf = fs.readFileSync(abs); } catch { return; }
     if (buf.subarray(0, 8000).includes(0)) return;
     total += buf.length;
-    const lines = buf.toString('utf8').split('\n');
+    const lines = redact(buf.toString('utf8'), name).split('\n');
     for (let i = 0; i < lines.length;) {
       while (i < lines.length && !lines[i].trim()) i++;
       const from = i, part = [];
@@ -360,9 +381,11 @@ function saidAbout(corpus, s, handed, max) {
 
 const lookedFile = (brain) => path.join(brain.stateDir, 'learned.json');
 const loadLooked = (brain) => { try { return JSON.parse(fs.readFileSync(lookedFile(brain), 'utf8')); } catch { return {}; } };
+// Overloads share a name, so what was looked at is kept by name and hash for those.
+const lookedKeys = (brain, code, s) => { const n = nameOf(brain, code, s); return [n, `${n}#${s.hash}`]; };
 export function markLooked(brain, code, syms) {
   const st = loadLooked(brain);
-  for (const s of syms) st[nameOf(code, s)] = s.hash;
+  for (const s of syms) for (const k of lookedKeys(brain, code, s)) st[k] = s.hash;
   fs.mkdirSync(brain.stateDir, { recursive: true });
   fs.writeFileSync(lookedFile(brain), JSON.stringify(st));
 }
@@ -374,7 +397,7 @@ export function nextFocus(brain, code, { within = null, n = 6 } = {}) {
   const ruled = new Set(loadRules(brain).rules.flatMap((r) => placeRule(brain, code, r).syms));
   const churn = new Map();
   for (const f of (brain.git(['log', '-n', '400', '--format=', '--name-only', '--no-renames']) || '').split('\n')) if (f) churn.set(f, (churn.get(f) || 0) + 1);
-  const ok = (s) => ['function', 'method', 'constructor'].includes(s.kind) && !s.nested && !TESTY(s.file) && !GENERATED.test(s.file) && s.end - s.line >= 2 && !ruled.has(s) && looked[nameOf(code, s)] !== s.hash;
+  const ok = (s) => ['function', 'method', 'constructor'].includes(s.kind) && !s.nested && !TESTY(s.file) && !GENERATED.test(s.file) && s.end - s.line >= 2 && !ruled.has(s) && !lookedKeys(brain, code, s).some((k) => looked[k] === s.hash);
   const score = (s) => {
     const into = calls.to(s), callers = into.filter((l) => !TESTY(l.sym.file)).length, tests = into.length - callers;
     const size = s.end - s.line;
@@ -398,19 +421,19 @@ export const QUESTIONS = `Ask of this code what someone who knows the product wo
 - Order, units, limits, empty, repeated or half-finished: what do the callers rely on?`;
 const FORMAT_HELP = `Reply with one JSON object per line and nothing else:
 {"rule":"<one promise in one plain sentence, max 40 words>","at":["path:name", ...],"why":"<what goes wrong if it is broken>","from":["path:line","commit <sha>", ...]}
-- "at" is the code that must keep it. "from" is what you read that shows it; "sense" when only common sense does.
+- "at" is the code that must keep it, written as after ## or as in "used by". "from" is what you read that shows it; "sense" when only common sense does.
 - Write what must stay true, not what a line does today. Where one place does otherwise, write the rule the others follow.
 - Leave out what any reader sees at once and what is true of all software. No rule is a fine answer; three good ones beat ten.`;
 
 const clip = (s, n) => (s.length > n ? `${s.slice(0, n - 3)}...` : s);
 export function worksheet(brain, code, focus, { handed = [], budget = 3500, reply = 'json' } = {}) {
   const calls = loadCalls(brain, code), cache = new Map(), used = [];
-  const lines = (f) => { if (!cache.has(f)) { let t = ''; try { t = fs.readFileSync(path.join(brain.root, f), 'utf8'); } catch { /* gone */ } cache.set(f, t.split('\n')); } return cache.get(f); };
+  const lines = (f) => { if (!cache.has(f)) { let t = ''; try { t = fs.readFileSync(path.join(brain.root, f), 'utf8'); } catch { /* gone */ } cache.set(f, redact(t, f).split('\n')); } return cache.get(f); };
   const src = (f, n) => clip((lines(f)[n - 1] || '').trim(), 160);
   const corpus = passages(brain, handed), told = new Set(), out = [], subjects = new Map();
   let left = budget * 4;
   for (const s of focus) {
-    const part = [`## ${nameOf(code, s)} (lines ${s.line}-${s.end})`];
+    const part = [`## ${placeName(brain, code, s)} (lines ${s.line}-${s.end})`];
     const all = lines(s.file);
     let a = s.line;
     // The comment and markers right above it belong to it, whatever the language writes them with.
@@ -430,7 +453,7 @@ export function worksheet(brain, code, focus, { handed = [], budget = 3500, repl
       const log = (brain.git(['log', '-n', '60', '--no-merges', '--format=%h %s', '--', s.file]) || '').split('\n').filter(Boolean);
       const mine = wordSet(`${s.name} ${s.doc || ''}`);
       const score = (l) => { let k = 0; for (const w of wordSet(l)) if (mine.has(w)) k++; return k; };
-      const pick = log.map((l, i) => [l, score(l), i]).sort((x, y) => y[1] - x[1] || x[2] - y[2]).slice(0, 4).map(([l]) => clip(l, 140));
+      const pick = log.map((l, i) => [l, score(l), i]).sort((x, y) => y[1] - x[1] || x[2] - y[2]).slice(0, 4).map(([l]) => clip(redact(l, '.md'), 140));
       subjects.set(s.file, true);
       if (pick.length) part.push('history of the file:', ...pick.map((l) => `  commit ${l}`));
     }

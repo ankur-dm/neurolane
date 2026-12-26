@@ -1389,7 +1389,7 @@ test('learn --add checks what a rule names: code, evidence, repeats and rejected
   const bad = add({ rule: 'No such code.', at: ['pay.ts:nope'] }, { rule: 'No place.' }, { at: ['pay.ts:charge'] }, { rule: 'Run twice is safe.', at: ['two.ts:run'] }, '{"rule": broken}', { rule: 'x '.repeat(400), at: ['pay.ts:charge'] });
   assert.equal(bad.status, 1);
   assert.equal(bad.stdout.match(/^x refused/gm).length, 6, bad.stdout);
-  assert.match(bad.stdout, /in 2 places: write path:Class\.name/);
+  assert.match(bad.stdout, /in 2 places: write two\.ts:A\.run or two\.ts:B\.run/);
   assert.ok(!fs.existsSync(path.join(s.dir, 'brain/rules.jsonl')), 'nothing kept');
   const ok = add({ rule: 'An order is never charged more than its total.', at: ['pay.ts:3'], from: ['gone.md:3', '../../etc/passwd', 'commit 1234567'] }, { rule: 'Running B twice is safe.', at: ['two.ts:B.run'], from: ['two.ts:7'] }, { rule: 'A page is shown only to its owner.', at: ['site/[id]/page.zig'] });
   assert.match(ok.stdout, /evidence not found, left out: gone\.md:3, \.\.\/\.\.\/etc\/passwd, commit 1234567/);
@@ -1618,4 +1618,104 @@ test('unnamed functions are named by what holds them or the call they are given 
   }
   const cut = scanText("describe('Cart', function () {\n  it('adds', () => {\n    addItem(1);\n  });\n});\n", 'b.js').slice(1);
   assert.deepEqual(cut.map((s) => [s.kind, s.name, s.line, s.end]), [['callback', 'describe "Cart"', 1, 5], ['callback', 'it "adds"', 2, 4]]);
+});
+
+// ---------- problems the first full builds found in 0.8.0 ----------
+const LEAK = /zq7secret/;
+test('secrets are hidden by name or by look, in any format, and nothing else is', async () => {
+  const { redact } = await import('../engine/redact.mjs');
+  const hidden = {
+    '.bot.json': ['  "token": "123456789:zq7secretAbCd",', '{"bot":{"botToken":"zq7secret-x","chat":1}}', '{"note":"zq7secretA8f3K2m9Q4x7B1c6D5"}', '"password": "my zq7secret phrase",'],
+    'a.yml': ['password: zq7secret and more', 'db_password: |\n  zq7secret\n  zq7secret\nnext: 1', '- name: DB_PASSWORD\n  value: zq7secret', 'url: postgres://bob:zq7secret@db/x', '{user: a, password: zq7secret, b: c}'],
+    'a.xml': ['<password>zq7secret</password>', '<add key="ApiToken" value="zq7secret"/>', '<add cs="Server=x;Password=zq7secret;Db=y"/>'],
+    'a.properties': ['spring.datasource.password=zq7secret'],
+    '.npmrc': ['//r.org/:_authToken=zq7secret'],
+    Dockerfile: ['ENV DB_PASS=zq7secret'],
+    'a.sh': ['export API_TOKEN=zq7secret'],
+    'a.ts': ['const password: string = "zq7secret";', 'const t = process.env.BOT_TOKEN || "zq7secret";', 'headers.set("X-Api-Key", "zq7secret")', 'fetch(u, { headers: { Authorization: "Bearer zq7secret" } })'],
+    'a.py': ['os.environ.get("DB_PASSWORD", "zq7secret")', 'def f(password="zq7secret"):'],
+    'a.go': ['token := "zq7secret"'],
+    'a.sql': ["ALTER USER x IDENTIFIED BY 'zq7secret'"],
+    'a.md': ['Log in with password: zq7secret and go', 'API key: `zq7secret`', 'curl --token zq7secret x', '-----BEGIN RSA PRIVATE KEY-----\nzq7secret\nzq7secret\n-----END RSA PRIVATE KEY-----'],
+  };
+  for (const [f, list] of Object.entries(hidden)) for (const t of list) {
+    const r = redact(t, f);
+    assert.doesNotMatch(r, LEAK, `${f}: ${t}`);
+    assert.equal(r.split('\n').length, t.split('\n').length, 'line numbers stay right');
+  }
+  const kept = {
+    'a.ts': ['const token = getToken(user);', 'function f(token: string, password: string): void {', 'if (token === "identifier") next();', 'token_budget: 1200, maxTokens = 4096', 'const secret = process.env.SECRET;', 'import x from "../../components/Header2/UserProfileCard3/index"'],
+    'a.yml': ['password: ${DB_PASSWORD}', 'max_tokens: 4000'],
+    'a.py': ['self.password = password', 'return check(token, "(")'],
+    'a.md': ['Password: at least 8 characters, one digit', 'The token expires after 30 minutes.', 'https://x.org/a/commit/1b524053f2a9d7c8e6b5a4f3e2d1c0b9a8f7e6d5'],
+  };
+  for (const [f, list] of Object.entries(kept)) for (const t of list) assert.equal(redact(t, f), t, f);
+  const t0 = Date.now();
+  for (const t of ['password'.repeat(40000), 'token: a'.repeat(40000), '"'.repeat(200000), 'a:'.repeat(100000)]) for (const f of ['a.md', 'a.json']) redact(t, f);
+  assert.ok(Date.now() - t0 < 5000, 'one very long line does not hang it');
+});
+
+test('no worksheet, answer or kept rule carries a secret from config, code, docs or history', () => {
+  const s = sandbox(); s.neurolane('init', '--vision', 'A shop');
+  files(s, { '.bot.json': '{\n  "chargeOrder": {\n    "botToken": "123456789:zq7secret"\n  }\n}\n',
+    'pay.ts': '// chargeOrder signs with apiKey: "zq7secret"\nexport function chargeOrder(order, amount) {\n  const apiKey = "zq7secret";\n  const total = order.total;\n  return send(apiKey, total - amount);\n}\n',
+    'shop.ts': 'import { chargeOrder } from "./pay";\nexport function checkout(cart) {\n  const o = cart.order;\n  return chargeOrder(o, { password: "zq7secret" });\n}\n',
+    'docs/pay.md': 'To try chargeOrder use password: zq7secret in the test shop.\n' });
+  s.git('add', '-Af'); s.git('commit', '-qm', 'chargeOrder: password=zq7secret for the demo');
+  const w = s.neurolane('learn', 'pay.ts:chargeOrder');
+  for (const re of [/\.bot\.json:1 .*"botToken": "<hidden>"/, /const apiKey = "<hidden>"/, /password: "<hidden>"/, /docs\/pay\.md:1 To try chargeOrder/, /commit \w+ chargeOrder: password=<hidden>/]) assert.match(w, re);
+  assert.doesNotMatch(w, LEAK);
+  assert.doesNotMatch(s.neurolane('ask', 'where is chargeOrder'), LEAK);
+  s.neurolane('learn', '--add', '{"rule":"The demo shop only accepts password: zq7secret1","why":"token=zq7secret","at":["pay.ts:chargeOrder"]}');
+  assert.match(fs.readFileSync(path.join(s.dir, 'brain/rules.jsonl'), 'utf8'), /<hidden>/);
+  assert.doesNotMatch(fs.readFileSync(path.join(s.dir, 'brain/rules.jsonl'), 'utf8'), LEAK);
+});
+
+test('building again adds no more links, and one that was taken out stays out', () => {
+  const s = sandbox(); s.neurolane('init', '--vision', 'A shop');
+  // One module leans on six others: a build keeps the three it uses most.
+  const mods = ['a', 'b', 'c', 'd', 'e', 'f'];
+  for (const m of mods) { files(s, { [`src/${m}/${m}.ts`]: `export function ${m}One(x) {\n  const y = x;\n  return y;\n}\nexport function ${m}Two(x) {\n  const y = x;\n  return y;\n}\n` }); }
+  files(s, { 'src/hub/hub.ts': `${mods.map((m) => `import { ${m}One, ${m}Two } from "../${m}/${m}";`).join('\n')}\nexport function run(x) {\n${mods.map((m) => `  ${m}One(x);\n  ${m}Two(x);`).join('\n')}\n}\n` });
+  for (const m of [...mods, 'hub']) s.neurolane('add', `be.${m}`, '--kind', 'impl-be', '--parent', 'vision', '--title', m, '--summary', `The ${m}`, '--paths', `src/${m}/**`);
+  const links = () => (fs.readFileSync(path.join(s.dir, 'brain/synapses.yaml'), 'utf8').match(/from: be\.hub\n\s+to: be\.\w/g) || []).map((x) => x.slice(-4));
+  assert.match(s.neurolane('build', '--all'), /Linked 3 pair/);
+  const first = links();
+  for (let i = 0; i < 3; i++) assert.doesNotMatch(s.neurolane('build', '--all'), /Linked/);
+  assert.deepEqual(links(), first);
+  s.neurolane('unlink', 'be.hub', first[0], '--type', 'depends_on');
+  assert.doesNotMatch(s.neurolane('build', '--all'), /Linked/);
+  assert.deepEqual(links(), first.slice(1));
+});
+
+test('every name a worksheet or an answer shows is taken back as the code of a rule', async () => {
+  const s = sandbox(); s.neurolane('init', '--vision', 'A shop');
+  files(s, {
+    'Pay.java': 'class Pay {\n  int charge(Order o) {\n    int t = o.total;\n    return t;\n  }\n  int charge(Order o, int tip) {\n    int t = o.total + tip;\n    return t;\n  }\n}\n',
+    'srv.go': 'package a\n\nfunc (s *Shop) Run(x int) int {\n\ty := x\n\treturn y\n}\n\nfunc (c *Cart) Run(x int) int {\n\ty := x + 1\n\treturn y\n}\n',
+    'app.js': "app.get('/users/:id', async (req, res) => {\n  const u = load(req);\n  res.send(u);\n});\nit('pays: twice', () => {\n  const a = 1;\n  check(a);\n});\n",
+    'two.js': 'if (a) {\n  function pick(x) {\n    const y = x;\n    return y;\n  }\n} else {\n  function pick(x) {\n    const y = x + 1;\n    return y;\n  }\n}\n',
+  });
+  const { Brain } = await import('../engine/store.mjs');
+  const { loadCodeIndex, allSymbols } = await import('../engine/codeindex.mjs');
+  const { findCode, placeName, worksheet } = await import('../engine/learn.mjs');
+  const b = new Brain(path.join(s.dir, 'brain')), code = loadCodeIndex(b);
+  const syms = allSymbols(code).filter((x) => x.kind !== 'file' && !x.file.startsWith('brain/'));
+  assert.ok(syms.length >= 9);
+  for (const x of syms) for (const w of [placeName(b, code, x), `${x.file}:${x.line} ${x.name}`]) assert.deepEqual(findCode(b, code, w).map((h) => [h.file, h.line, h.name]), [[x.file, x.line, x.name]], w);
+  const heads = [...worksheet(b, code, syms.filter((x) => /charge|Run|pick/.test(x.name))).text.matchAll(/^## (.+) \(lines/gm)].map((m) => m[1]);
+  assert.equal(heads.length, 6);
+  const add = (r) => spawnSync('node', ['brain/neurolane.mjs', 'learn', '--add', JSON.stringify(r)], { cwd: s.dir, encoding: 'utf8' }).stdout;
+  const RULES = ['Money taken equals the total.', 'A tip is never dropped.', 'Shops open once.', 'Carts close late.', 'Choosing keeps order.', 'Zero stays allowed here.'];
+  heads.forEach((h, i) => assert.match(add({ rule: RULES[i], at: [h] }), /^\+ r/, h));
+  assert.match(add({ rule: 'Every form of paying writes a receipt.', at: ['Pay.java:Pay.charge'] }), /^\+ r\w+ .*\[Pay\.java:Pay\.charge/, 'a method with several forms is all of them');
+  assert.match(add({ rule: 'Nothing runs at night.', at: ['srv.go:Run'] }), /refused.*write srv\.go:Shop\.Run or srv\.go:Cart\.Run/, 'a refusal names what to write');
+  // Told apart by hash: a change to one form leaves the rule about the other alone.
+  files(s, { 'Pay.java': fs.readFileSync(path.join(s.dir, 'Pay.java'), 'utf8').replace('o.total + tip', 'o.total - tip') });
+  const list = s.neurolane('learn', '--list').split('\n');
+  assert.doesNotMatch(list.find((l) => l.includes(RULES[0])), /changed/);
+  assert.match(list.find((l) => l.includes(RULES[1])), /code changed since/);
+  const id = list.find((l) => l.includes(RULES[1])).match(/r\w{7}/)[0];
+  s.neurolane('learn', '--keep', id);
+  assert.doesNotMatch(s.neurolane('learn', '--list').split('\n').find((l) => l.includes(RULES[1])), /changed/);
 });
