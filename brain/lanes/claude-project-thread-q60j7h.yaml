@@ -1,6 +1,6 @@
 name: claude-project-thread-q60j7h
 branch: claude/project-thread-q60j7h
-status: open
+status: promoted
 opened: 2026-12-25
 ask: "Fix three build problems: worksheets print secrets, each build adds more automatic links, a suggested function name is refused"
 validation:
@@ -40,3 +40,5 @@ links: []
 removals: []
 files: []
 updates: [impl-be.learn]
+merged: 2026-12-26
+promoted: 2026-12-26

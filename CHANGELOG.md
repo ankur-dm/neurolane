@@ -4,6 +4,8 @@ All notable changes to neurolane are recorded here. The format follows [Keep a C
 
 ## [Unreleased]
 
+## [0.8.1] - 2026-12-26
+
 ### Fixed
 
 - `learn` and `build --all` no longer print secrets. Values that are named like a secret (password, token, API key, a login in a link) or that look like random characters show as `<hidden>` in worksheets, whatever they come from: config, code, docs, material handed over or commit messages. The same goes for code comments in `ask` and for the text of a rule before it is kept in `brain/rules.jsonl`. A secret already in the repo stays there: replace it.
@@ -171,7 +173,8 @@ First tagged release.
 - `version` (also `--version`) prints the installed release.
 - Versioned releases: `scripts/release/bump.mjs` and `scripts/release/build.mjs`, and a GitHub Actions workflow that publishes `.tar.gz` and `.zip` archives with `SHA256SUMS` as soon as a new version lands on main (or a `vX.Y.Z` tag is pushed).
 
-[Unreleased]: https://github.com/ankur-dm/neurolane/compare/v0.8.0...HEAD
+[Unreleased]: https://github.com/ankur-dm/neurolane/compare/v0.8.1...HEAD
+[0.8.1]: https://github.com/ankur-dm/neurolane/compare/v0.8.0...v0.8.1
 [0.8.0]: https://github.com/ankur-dm/neurolane/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/ankur-dm/neurolane/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/ankur-dm/neurolane/compare/v0.5.1...v0.6.0

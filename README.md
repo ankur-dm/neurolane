@@ -125,6 +125,7 @@ stateDiagram-v2
 | **v0.6.0** | Agents use the brain on every task without being asked: at session start, in subagents and next to code searches, in Claude Code, Codex, Gemini CLI and Copilot CLI. `doctor` shows the hooks really run. |
 | **v0.7.0** | One `ask` call answers a question with the exact code lines and the notes that explain them; facts tied to code are flagged when that code changes. |
 | **v0.8.0** | "Build the brain" does everything in one go, team rules are worked out from the project and follow the links between functions, and `ask` lists far more of the right code. |
+| **v0.8.1** | Passwords, tokens and keys are hidden in what neurolane prints, building again no longer piles up links, and every name neurolane suggests is accepted in a rule. |
 
 See [`CHANGELOG.md`](CHANGELOG.md) for the full list.
 
@@ -356,7 +357,7 @@ flowchart LR
 Pick a version from [Releases](https://github.com/ankur-dm/neurolane/releases) and pin it. From the root of the repo you want to map:
 
 ```sh
-V=v0.8.0
+V=v0.8.1
 curl -fsSL https://github.com/ankur-dm/neurolane/releases/download/$V/neurolane-$V.tar.gz \
   | tar -xz --strip-components=1 neurolane-$V/brain
 node brain/neurolane.mjs init --vision "One or two sentences about the product"
@@ -388,7 +389,7 @@ Skills use the [Agent Skills](https://agentskills.io) `SKILL.md` format. For an 
 Upgrades replace only the CLI, engine, skills and hooks. Your neurons, lanes, synapses and `schema.yaml` stay as they are.
 
 ```sh
-V=v0.8.0
+V=v0.8.1
 rm -rf brain/engine brain/setup brain/git-hooks
 curl -fsSL https://github.com/ankur-dm/neurolane/releases/download/$V/neurolane-$V.tar.gz \
   | tar -xz --strip-components=1 neurolane-$V/brain
